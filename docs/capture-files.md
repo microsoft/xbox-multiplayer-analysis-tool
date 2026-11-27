@@ -56,7 +56,16 @@ protection and the completion message says so. The answer covers only that expor
 
 A `.SAZ` export also keeps XMAT's own values as session flags: the request number,
 connection id, exact request and response times, scheme, request path (with its
-query) and client IP address. XMAT's import restores each value whose flag is
+query) and client IP address. For a non-CONNECT HTTP or HTTPS request with an
+origin-form target (`/path?query`), it writes an absolute request-line URL using
+the exported `Host` header, so Fiddler recognizes HTTPS. It does not normalize
+the path or query. A missing, duplicated, folded or invalid Host leaves the target
+unchanged; XMAT does not guess from the stored host/port columns. CONNECT,
+already-absolute targets, `*`, unknown schemes and invalid URLs are unchanged.
+The `x-xmat-request-target-form=origin` flag lets XMAT restore the original
+origin-form request line. Ordinary exports also record `x-xmat-request-host` and
+`x-xmat-request-port` for those rows, preserving the stored columns even when
+they differ from the Host header. XMAT's import restores each value whose flag is
 present and valid, and otherwise reads the archive as Fiddler wrote it.
 
 A `.SAZ` export writes each message's start line and headers as Latin-1, one byte per
@@ -313,6 +322,12 @@ request numbers, connection ids, times and schemes, but not the client IP addres
 the raw request path, the client process or response trailers. It keeps each session's
 header history (see [Header history](#header-history)), so exporting it again keeps
 what is known.
+
+The same absolute-request-line conversion runs **after sanitization**, using only
+the sanitized Host (including `redacted.invalid` when the session was made opaque).
+It records the origin-form marker but not the original host/port columns or raw
+target. XMAT import restores the sanitized origin-form line and path, with the
+host and optional port from the sanitized header; it never restores removed data.
 
 ### Sessions with an unknown header history
 

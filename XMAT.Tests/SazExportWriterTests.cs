@@ -27,6 +27,7 @@ namespace XMAT.Tests
         private const string RequestTimeFlag = "x-xmat-request-timestamp";
         private const string ResponseTimeFlag = "x-xmat-response-timestamp";
         private const string SchemeFlag = "x-xmat-scheme";
+        private const string TargetFormFlag = "x-xmat-request-target-form";
         private const string PathFlag = "x-xmat-request-path";
         private const string ClientIpFlag = "x-xmat-clientip";
         private const string TrailersFlag = "x-xmat-response-trailers";
@@ -48,6 +49,105 @@ namespace XMAT.Tests
         public SazExportWriterTests()
         {
             Directory.CreateDirectory(_directory);
+        }
+
+        [Theory]
+        [InlineData("https", "example.test", "example.test", "443")]
+        [InlineData("http", "example.test", "example.test", "80")]
+        [InlineData("https", "example.test:8443", "example.test", "8443")]
+        [InlineData("http", "example.test:8080", "example.test", "8080")]
+        [InlineData("https", "[2001:db8::1]:8443", "2001:db8::1", "8443")]
+        [InlineData("HTTPS", "EXAMPLE.test:443", "EXAMPLE.test", "443")]
+        [InlineData("https", "example.test:8443", "EXAMPLE.test", "09443")]
+        public void OriginFormExport_IsAbsoluteForFiddlerAndRestoresExactStoredValues(
+            string scheme, string authority, string storedHost, string storedPort)
+        {
+            const string target = "/a/%2e/../caf\u00E9?keep=%2f+A&x=%41";
+            string headers = $"POST {target} HTTP/1.1\r\nhOsT:\t{authority}\t\r\nX-Repeat: a\r\nX-Repeat: b\r\n\r\n";
+            RawExportRow row = Row(1, 1, ProcessCaptures.Device, change: values =>
+            {
+                values[WebServiceCaptureMethod.FieldKey_RequestScheme] = scheme;
+                values[WebServiceCaptureMethod.FieldKey_RequestHost] = storedHost;
+                values[WebServiceCaptureMethod.FieldKey_RequestPort] = storedPort;
+                values[WebServiceCaptureMethod.FieldKey_RequestPath] = "/stored?keep=%2B";
+                values[WebServiceCaptureMethod.FieldKey_RequestMethod] = "POST";
+                values[WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders] = headers;
+                values[WebServiceCaptureMethod.FieldKey_RequestBody] = Convert.ToBase64String("body"u8);
+            });
+
+            string path = Write(false, row).Path;
+            Dictionary<string, byte[]> entries = ProcessCaptures.Entries(path);
+            string absoluteHeaders = headers.Insert("POST ".Length, scheme + "://" + authority);
+            Assert.Equal(Encoding.Latin1.GetBytes(absoluteHeaders + "body"), entries["raw/1_c.txt"]);
+            Assert.Equal("origin", Flags(path).GetValueOrDefault(TargetFormFlag));
+            ProxyConnectionModel imported = Assert.Single(FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
+            Assert.Equal(headers, imported.RequestLineAndHeaders);
+            Assert.Equal((scheme, storedHost, storedPort, "/stored?keep=%2B"),
+                (imported.Scheme, imported.Host, imported.Port, imported.Path));
+        }
+
+        [Theory]
+        [InlineData("CONNECT", "example.test:443", "https")]
+        [InlineData("GET", "https://example.test/path?keep=%2F", "https")]
+        [InlineData("GET", "http://example.test/path", "https")]
+        [InlineData("OPTIONS", "*", "https")]
+        [InlineData("GET", "/path", "")]
+        [InlineData("GET", "/path", "ftp")]
+        [InlineData("GET", "/bad%ZZ", "https")]
+        [InlineData("GET", "/path#fragment", "https")]
+        [InlineData("GET", "/bad\\path", "https")]
+        public void Export_DoesNotRewriteUnsupportedRequestTargets(string method, string target, string scheme)
+        {
+            string headers = $"{method} {target} HTTP/1.1\r\nHost: example.test\r\n\r\n";
+            RawExportRow row = Row(1, 1, ProcessCaptures.Device, change: values =>
+            {
+                values[WebServiceCaptureMethod.FieldKey_RequestScheme] = scheme;
+                values[WebServiceCaptureMethod.FieldKey_RequestMethod] = method;
+                values[WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders] = headers;
+            });
+
+            string path = Write(false, row).Path;
+            Assert.StartsWith(headers, Encoding.Latin1.GetString(ProcessCaptures.Entries(path)["raw/1_c.txt"]));
+            Assert.False(Flags(path).ContainsKey(TargetFormFlag));
+        }
+
+        [Theory]
+        [InlineData("")]
+        [InlineData("Host: \r\n")]
+        [InlineData("Host: example.test:0\r\n")]
+        [InlineData("Host: example.test:65536\r\n")]
+        [InlineData("Host: user@example.test\r\n")]
+        [InlineData("Host: example.test/other\r\n")]
+        [InlineData("Host: example.test\\other\r\n")]
+        [InlineData("Host: example.test\r\nHost: example.test\r\n")]
+        [InlineData("Host: example.test\r\n continued\r\n")]
+        public void OriginFormExport_WithoutOneUsableHostDoesNotGuessFromStoredAuthority(string hostHeaders)
+        {
+            string headers = "POST /path HTTP/1.1\r\n" + hostHeaders + "\r\n";
+            RawExportRow row = Row(1, 1, ProcessCaptures.Device, change: values =>
+            {
+                values[WebServiceCaptureMethod.FieldKey_RequestScheme] = "https";
+                values[WebServiceCaptureMethod.FieldKey_RequestHost] = "example.test";
+                values[WebServiceCaptureMethod.FieldKey_RequestPort] = "443";
+                values[WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders] = headers;
+            });
+
+            string path = Write(false, row).Path;
+            Assert.StartsWith(headers, Encoding.Latin1.GetString(ProcessCaptures.Entries(path)["raw/1_c.txt"]));
+            Assert.False(Flags(path).ContainsKey(TargetFormFlag));
+        }
+
+        [Fact]
+        public void Import_AbsoluteFiddlerTargetWithoutOriginMarkerKeepsExistingBehavior()
+        {
+            const string headers = "POST https://EXAMPLE.test:8443/path?keep=%2F HTTP/1.1\r\nHost: example.test\r\n\r\n";
+            string path = Path.Join(_directory, "fiddler-absolute.saz");
+            SazArchive.WriteRaw(path, Encoding.Latin1.GetBytes(headers), "HTTP/1.1 200 OK\r\n\r\n"u8.ToArray());
+
+            ProxyConnectionModel imported = Assert.Single(FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
+            Assert.Equal(headers, imported.RequestLineAndHeaders);
+            Assert.Equal(("https", "example.test", "8443", "/path?keep=%2F"),
+                (imported.Scheme, imported.Host, imported.Port, imported.Path));
         }
 
         [Fact]
@@ -140,6 +240,7 @@ namespace XMAT.Tests
         [InlineData(ConnectionIdFlag, "nine")]
         [InlineData(RequestTimeFlag, "yesterday")]
         [InlineData(SchemeFlag, "1http")]
+        [InlineData(TargetFormFlag, "unknown")]
         [InlineData(PathFlag, "")]
         [InlineData(ClientIpFlag, "")]
         [InlineData(TruncatedAtFlag, "-16")]
@@ -258,7 +359,7 @@ namespace XMAT.Tests
 
         // Each message's encoding is chosen and recorded on its own. A request or response whose start line or headers have
         // a character above U+00FF is written as UTF-8 under its flag, and an import reads back exactly the stored text,
-        // unmarked; a message without such a character stays Latin-1.
+        // unmarked; a message without such a character stays Latin-1. Only the exported target gains Fiddler's absolute prefix.
         [Theory]
         [InlineData(true, false)]
         [InlineData(false, true)]
@@ -295,7 +396,8 @@ namespace XMAT.Tests
             ProxyConnectionModel imported = Assert.Single(FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
 
             Assert.Equal(
-                (request ? Encoding.UTF8 : Encoding.Latin1).GetBytes(requestHeaders + "body"),
+                (request ? Encoding.UTF8 : Encoding.Latin1).GetBytes(
+                    requestHeaders.Insert("POST ".Length, "https://example.test") + "body"),
                 entries["raw/1_c.txt"]);
             Assert.Equal(
                 (response ? Encoding.UTF8 : Encoding.Latin1).GetBytes(responseHeaders + "ok"),
