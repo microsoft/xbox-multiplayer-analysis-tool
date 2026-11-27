@@ -357,9 +357,6 @@ namespace XMAT.Tests
             Assert.DoesNotContain(FrameFlags(entries, 2).Keys, key => key is RequestEncodingFlag or ResponseEncodingFlag);
         }
 
-        // Each message's encoding is chosen and recorded on its own. A request or response whose start line or headers have
-        // a character above U+00FF is written as UTF-8 under its flag, and an import reads back exactly the stored text,
-        // unmarked; a message without such a character stays Latin-1. Only the exported target gains Fiddler's absolute prefix.
         [Theory]
         [InlineData(true, false)]
         [InlineData(false, true)]
