@@ -157,16 +157,27 @@ namespace XMAT.Tests
                 tabs.SelectedIndex = 1;
                 WpfTestHost.Pump();
 
-                List<string> Names(AutomationPeer tab) => (tab.GetChildren() ?? new List<AutomationPeer>())
-                    .Select(peer => peer.GetName()).ToList();
-                var items = UIElementAutomationPeer.CreatePeerForElement(tabs).GetChildren().OfType<TabItemAutomationPeer>().ToList();
+                // WPF rebuilds a peer's children for a screen reader as the selection changes. With no automation client
+                // connected, as on the build agents, it keeps the children it found first, so the test rebuilds them.
+                List<TabItemAutomationPeer> Items()
+                {
+                    AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(tabs);
+                    peer.ResetChildrenCache();
+                    return peer.GetChildren().OfType<TabItemAutomationPeer>().ToList();
+                }
+                List<string> Names(AutomationPeer tab)
+                {
+                    tab.ResetChildrenCache();
+                    return (tab.GetChildren() ?? new List<AutomationPeer>()).Select(peer => peer.GetName()).ToList();
+                }
+                var items = Items();
                 Assert.Equal(2, items.Count);
                 Assert.Contains("Inside second", Names(items[1]));
                 Assert.DoesNotContain("Inside first", Names(items[0]));
 
                 tabs.SelectedIndex = 0;
                 WpfTestHost.Pump();
-                items = UIElementAutomationPeer.CreatePeerForElement(tabs).GetChildren().OfType<TabItemAutomationPeer>().ToList();
+                items = Items();
                 Assert.Contains("Inside first", Names(items[0]));
                 Assert.DoesNotContain("Inside second", Names(items[1]));
             });
