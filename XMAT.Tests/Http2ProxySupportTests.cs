@@ -1865,6 +1865,70 @@ namespace XMAT.Tests
         }
 
         [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ForwardProxy_CompletesSecureWebSocketCloseHandshake(bool originCloses)
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            var originExecution = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var origin = await LoopbackOrigin.StartAsync(context =>
+            {
+                Task execution = RespondAsync(context);
+                originExecution.TrySetResult(execution);
+                return execution;
+            }, useTls: true, useWebSockets: true);
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            using ClientWebSocket client = CreateProxiedWebSocket(proxy.Port);
+            await client.ConnectAsync(new Uri($"wss://127.0.0.1:{origin.Port}/socket"), timeout.Token);
+            await client.SendAsync("ping"u8.ToArray(), WebSocketMessageType.Text, true, timeout.Token);
+            var buffer = new byte[64];
+            WebSocketReceiveResult echo = await client.ReceiveAsync(buffer, timeout.Token);
+            Assert.Equal(WebSocketMessageType.Text, echo.MessageType);
+            Assert.Equal("ping", Encoding.UTF8.GetString(buffer, 0, echo.Count));
+
+            if (originCloses)
+            {
+                WebSocketReceiveResult close = await client.ReceiveAsync(buffer, timeout.Token);
+                Assert.Equal(WebSocketMessageType.Close, close.MessageType);
+                Assert.Equal(WebSocketCloseStatus.NormalClosure, close.CloseStatus);
+                Assert.Equal("origin complete", close.CloseStatusDescription);
+                await client.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,
+                    close.CloseStatusDescription, timeout.Token);
+            }
+            else
+            {
+                await client.CloseAsync(WebSocketCloseStatus.NormalClosure, "client complete", timeout.Token);
+            }
+
+            Task originCompletion = await originExecution.Task.WaitAsync(timeout.Token);
+            await originCompletion.WaitAsync(timeout.Token);
+            Assert.Equal(WebSocketState.Closed, client.State);
+
+            async Task RespondAsync(HttpContext context)
+            {
+                using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
+                var received = new byte[64];
+                WebSocketReceiveResult message = await socket.ReceiveAsync(received, timeout.Token);
+                await socket.SendAsync(new ArraySegment<byte>(received, 0, message.Count),
+                    message.MessageType, true, timeout.Token);
+                if (originCloses)
+                {
+                    await socket.CloseAsync(WebSocketCloseStatus.NormalClosure, "origin complete", timeout.Token);
+                }
+                else
+                {
+                    WebSocketReceiveResult close = await socket.ReceiveAsync(received, timeout.Token);
+                    Assert.Equal(WebSocketMessageType.Close, close.MessageType);
+                    Assert.Equal(WebSocketCloseStatus.NormalClosure, close.CloseStatus);
+                    Assert.Equal("client complete", close.CloseStatusDescription);
+                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure,
+                        close.CloseStatusDescription, timeout.Token);
+                }
+                Assert.Equal(WebSocketState.Closed, socket.State);
+            }
+        }
+
+        [Theory]
         [InlineData(WebSocketMessageType.Text, 0)]
         [InlineData(WebSocketMessageType.Text, 20001)]
         [InlineData(WebSocketMessageType.Binary, 20001)]

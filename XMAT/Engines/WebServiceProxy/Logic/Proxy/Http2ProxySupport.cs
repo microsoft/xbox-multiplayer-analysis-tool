@@ -943,19 +943,19 @@ namespace XMAT.WebServiceCapture.Proxy
                 using WebSocket downstream =
                     await context.WebSockets.AcceptWebSocketAsync(upstream.SubProtocol).ConfigureAwait(false);
 
-                // WebSockets leave HTTP framing after the handshake, so relay messages
-                // directly until either peer closes and then stop the opposite pump.
+                // Canceling a pending receive aborts its socket, so let both peers
+                // complete a normal close handshake before stopping either relay.
                 using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                     cancellationToken);
 
-                Task downstreamToUpstream = RelayWebSocketAsync(
+                Task<bool> downstreamToUpstream = RelayWebSocketAsync(
                     downstream,
                     upstream,
                     tunnel,
                     clientRequest,
                     fromHost: false,
                     relayCancellation.Token);
-                Task upstreamToDownstream = RelayWebSocketAsync(
+                Task<bool> upstreamToDownstream = RelayWebSocketAsync(
                     upstream,
                     downstream,
                     tunnel,
@@ -963,9 +963,29 @@ namespace XMAT.WebServiceCapture.Proxy
                     fromHost: true,
                     relayCancellation.Token);
 
-                await Task.WhenAny(downstreamToUpstream, upstreamToDownstream).ConfigureAwait(false);
-                relayCancellation.Cancel();
-                await Task.WhenAll(downstreamToUpstream, upstreamToDownstream).ConfigureAwait(false);
+                Task bothRelays = Task.WhenAll(downstreamToUpstream, upstreamToDownstream);
+                try
+                {
+                    Task<bool> firstCompleted = await Task.WhenAny(downstreamToUpstream, upstreamToDownstream)
+                        .ConfigureAwait(false);
+                    if (await firstCompleted.ConfigureAwait(false))
+                    {
+                        try
+                        {
+                            await bothRelays.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                                .ConfigureAwait(false);
+                        }
+                        catch (TimeoutException)
+                        {
+                            Log(tunnel.ConnectionId, LogLevel.WARN, "Timed out waiting for the WebSocket close handshake.");
+                        }
+                    }
+                }
+                finally
+                {
+                    await relayCancellation.CancelAsync().ConfigureAwait(false);
+                    await bothRelays.ConfigureAwait(false);
+                }
             }
             finally
             {
@@ -1017,7 +1037,7 @@ namespace XMAT.WebServiceCapture.Proxy
             }
         }
 
-        private async Task RelayWebSocketAsync(
+        private async Task<bool> RelayWebSocketAsync(
             WebSocket source,
             WebSocket destination,
             InterceptedTunnelContext tunnel,
@@ -1043,7 +1063,7 @@ namespace XMAT.WebServiceCapture.Proxy
                             result.CloseStatus.GetValueOrDefault(WebSocketCloseStatus.NormalClosure),
                             result.CloseStatusDescription,
                             cancellationToken).ConfigureAwait(false);
-                        return;
+                        return true;
                     }
 
                     await destination.SendAsync(
@@ -1083,6 +1103,7 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 Log(tunnel.ConnectionId, LogLevel.ERROR, $"WebSocket relay failed: {ex.Message}");
             }
+            return false;
         }
 
         private void Log(int connectionId, LogLevel level, string message)
