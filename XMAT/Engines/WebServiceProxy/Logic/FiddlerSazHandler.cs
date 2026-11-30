@@ -515,11 +515,9 @@ namespace XMAT.WebServiceCapture
         private static bool HasOriginTargetFlag(XDocument metadata)
         {
             bool found = false;
-            foreach (XElement flag in metadata?.Element("Session")?.Element("SessionFlags")?.Descendants() ??
-                Enumerable.Empty<XElement>())
+            foreach (XElement flag in (metadata?.Element("Session")?.Element("SessionFlags")?.Descendants() ??
+                Enumerable.Empty<XElement>()).Where(flag => (string)flag.Attribute("N") == RequestTargetFormFlag))
             {
-                if ((string)flag.Attribute("N") != RequestTargetFormFlag)
-                    continue;
                 if ((string)flag.Attribute("V") != "origin")
                     return false;
                 found = true;
