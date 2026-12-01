@@ -36,6 +36,37 @@ namespace XMAT.Tests
         }
 
         [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void OriginFormSanitizedExport_UsesOnlySanitizedHostAndRestoresSanitizedTarget(bool opaque)
+        {
+            var evidence = Export("text/plain", "keep=visible", requestBody: true,
+                target: "/public/%41?access_token=scheme-canary&keep=%2F+A",
+                extraRequestHeaders: opaque ? "Authorization\r\n folded-canary\r\n" : "");
+            string authority = opaque ? "redacted.invalid" : "example.test";
+            string entry = Encoding.Latin1.GetString(evidence.Entries["raw/1_c.txt"]);
+            string prefix = "POST https://" + authority;
+            Assert.StartsWith(prefix + "/", entry);
+            Assert.Contains("Host: " + authority, entry, StringComparison.Ordinal);
+            Assert.DoesNotContain("scheme-canary", evidence.DecodedContent, StringComparison.Ordinal);
+            Assert.DoesNotContain("folded-canary", evidence.DecodedContent, StringComparison.Ordinal);
+            if (opaque)
+                Assert.DoesNotContain("example.test", evidence.DecodedContent, StringComparison.Ordinal);
+            else
+                Assert.Contains("/public/%41?", entry, StringComparison.Ordinal);
+
+            using var request = new MemoryStream(evidence.Entries["raw/1_c.txt"]);
+            using var metadata = new MemoryStream(evidence.Entries["raw/1_m.xml"]);
+            using var response = new MemoryStream(evidence.Entries["raw/1_s.txt"]);
+            ProxyConnectionModel imported = FiddlerSazHandler.FromFiddlerFrame(1, request, metadata, response);
+            string headers = entry[..(entry.IndexOf("\r\n\r\n", StringComparison.Ordinal) + 4)];
+            string originHeaders = "POST " + headers[prefix.Length..];
+            Assert.Equal(originHeaders, imported.RequestLineAndHeaders);
+            Assert.Equal(("https", authority, ""), (imported.Scheme, imported.Host, imported.Port));
+            Assert.Equal(originHeaders.Split(' ')[1], imported.Path);
+        }
+
+        [Theory]
         [InlineData("{\"profileUsers\":[{\"id\":\"2533274900000027\",\"settings\":[]}]}", "2533274900000027")]
         [InlineData("{\"profileUsers\":[{\"id\":2533274900000027}],\"message\":\"2533274900000027\"}", "2533274900000027")]
         [InlineData("{\"profileUsers\":[{\"settings\":[{\"id\":\"AppDisplayName\",\"value\":\"DisplayCanary\"}]}]}", "DisplayCanary")]
@@ -212,7 +243,7 @@ namespace XMAT.Tests
 
             Assert.Equal(0, evidence.Summary.OmittedBodies);
             Assert.Equal(body, Encoding.UTF8.GetString(Body(evidence, true)));
-            Assert.StartsWith("POST /public/%41%2Bpath?keep=A%2BB+C HTTP/1.1",
+            Assert.StartsWith("POST https://example.test/public/%41%2Bpath?keep=A%2BB+C HTTP/1.1",
                 Encoding.ASCII.GetString(evidence.Entries["raw/1_c.txt"]));
         }
 
@@ -2465,7 +2496,7 @@ namespace XMAT.Tests
                 {
                     "x-clientip", "x-xmat-request-body-omitted", "x-xmat-response-body-omitted", "x-xmat-request-number",
                     "x-xmat-connection-id", "x-xmat-request-timestamp", "x-xmat-response-timestamp", "x-xmat-scheme",
-                    "x-xmat-headers-uninspectable",
+                    "x-xmat-headers-uninspectable", "x-xmat-request-target-form",
                 }));
                 if (flags.ContainsKey("x-xmat-request-body-omitted"))
                 {

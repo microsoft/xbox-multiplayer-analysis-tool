@@ -88,6 +88,39 @@ namespace XMAT.Tests
             });
         }
 
+        // The AutoResponder tab takes the inspector tab style of whichever look is showing, like the tabs beside it, and
+        // a read-only (imported) capture can't use it.
+        [Fact]
+        public void AutoResponderTab_FollowsTheLooksInspectorTabStyleAndIsDisabledForReadOnlyCaptures()
+        {
+            _application.Run(window =>
+            {
+                var view = new CaptureConnectionView { AutoScroll = false, DataContext = new Context(Proxy(9000)) };
+                WpfTestHost.Show(window, view);
+                var tab = (TabItem)view.FindName("AutoResponderTab");
+                var bypassTab = (TabItem)view.FindName("BypassListTab");
+                var styles = new List<Style>();
+                foreach (bool newLook in new[] { false, true })
+                {
+                    ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                    window.Resources = look;
+                    WpfTestHost.Pump();
+                    Assert.Same(window.FindResource("InspectorTabItemStyle"), tab.Style);
+                    Assert.Same(bypassTab.Style, tab.Style);
+                    styles.Add(tab.Style);
+                }
+
+                Assert.NotSame(styles[0], styles[1]);
+                Assert.True(tab.IsEnabled);
+
+                view.DataContext = new Context(Proxy(9001, true)) { IsReadOnly = true };
+                WpfTestHost.Pump();
+                Assert.False(tab.IsEnabled);
+                view.DataContext = null;
+            });
+        }
+
         [Fact]
         public void ActionsMenuAndBottomBar_UseSelectedCaptureInsteadOfKeyboardFocus()
         {

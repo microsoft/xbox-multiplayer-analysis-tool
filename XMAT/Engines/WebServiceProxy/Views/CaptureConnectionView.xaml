@@ -16,6 +16,7 @@
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="booleanToVisibilityConverter" />
         <local:ProxyStatusIsErrorConverter x:Key="proxyStatusIsErrorConverter" />
+        <app:InvertBooleanConverter x:Key="invertBooleanConverter" />
         <app:HttpStatusMeaningConverter x:Key="statusMeaningConverter" />
         <local:ProcessDisplayConverter x:Key="processDisplayConverter" />
         <local:ResponseCaptureNoticeConverter x:Key="responseCaptureNoticeConverter" />
@@ -444,6 +445,12 @@
             </TabItem>
             <TabItem x:Name="BlockListTab" Header="Block List" Style="{DynamicResource InspectorTabItemStyle}">
                 <local:BlockListView BlockList="{Binding CaptureController.BlockList}"/>
+            </TabItem>
+            <!-- The look supplies the tab's style, so read-only captures disable it through IsEnabled rather than a trigger. -->
+            <TabItem x:Name="AutoResponderTab" Header="AutoResponder" Style="{DynamicResource InspectorTabItemStyle}"
+                     IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}">
+                <local:AutoResponderView Rules="{Binding CaptureController.AutoResponder}"
+                                         SelectedCapture="{Binding SelectedItem, ElementName=ConnectionList}"/>
             </TabItem>
             <TabItem x:Name="BypassListTab" Header="Bypass List" Style="{DynamicResource InspectorTabItemStyle}">
                 <local:BypassListView BypassList="{Binding CaptureController.BypassList}"/>
