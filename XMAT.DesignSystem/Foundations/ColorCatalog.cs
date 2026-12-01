@@ -95,6 +95,13 @@ namespace XMAT.DesignSystem
                 new ColorRole("SQL_CommentBrush", "SQL comments"),
                 new ColorRole("SQL_NumberBrush", "SQL number literals"),
             }),
+            new ColorRoleGroup("Script editor", new[]
+            {
+                new ColorRole("CodeKeywordBrush", "Script keywords and type names"),
+                new ColorRole("CodeStringBrush", "Script string and character literals"),
+                new ColorRole("CodeCommentBrush", "Script comments and preprocessor directives"),
+                new ColorRole("CodeNumberBrush", "Script number literals"),
+            }),
             new ColorRoleGroup("Buttons", new[]
             {
                 new ColorRole("ButtonTextBrush", "Button text. It's the text color, except in high contrast, which gives buttons their own text color"),
@@ -150,6 +157,10 @@ namespace XMAT.DesignSystem
         {
             new ContrastGroup("SQL syntax", TextContrast,
                 new[] { "SQL_KeywordBrush", "SQL_StringBrush", "SQL_CommentBrush", "SQL_NumberBrush" }
+                    .Select(color => new ContrastPair(color, "SurfacePanelBrush"))
+                    .ToList()),
+            new ContrastGroup("Script syntax", TextContrast,
+                new[] { "CodeKeywordBrush", "CodeStringBrush", "CodeCommentBrush", "CodeNumberBrush" }
                     .Select(color => new ContrastPair(color, "SurfacePanelBrush"))
                     .ToList()),
             new ContrastGroup("Text", TextContrast,
