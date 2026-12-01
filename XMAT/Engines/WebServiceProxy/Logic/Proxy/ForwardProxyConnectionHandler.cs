@@ -1022,6 +1022,7 @@ namespace XMAT.WebServiceCapture.Proxy
         {
             await Task.Delay(rule.DelayMilliseconds, cancellationToken).ConfigureAwait(false);
             ServerResponse response = rule.CreateResponse(request);
+            response.Headers["Connection"] = "close";
             if (string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
                 response.BodyBytes = Array.Empty<byte>();
             try

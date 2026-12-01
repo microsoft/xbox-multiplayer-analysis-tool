@@ -49,11 +49,24 @@ namespace XMAT.Tests.Proxy
         [InlineData("https://example.com", "https://example.com/")]
         [InlineData("https://example.com?x=1", "https://example.com/?x=1")]
         [InlineData("https://*.example.com?x=*", "https://api.example.com/?x=1")]
+        [InlineData("https://*.example.test", "https://api.example.test/")]
+        [InlineData("https://*.example.test:443", "https://api.example.test/")]
+        [InlineData("http://*.example.test:80", "http://api.example.test/")]
+        [InlineData("https://*.example.test:443?x=*", "https://api.example.test/?x=1")]
+        [InlineData("https://*.example.test:8443", "https://api.example.test:8443/")]
         public void Rules_NormalizeLiteralAuthority(string pattern, string requestUrl)
         {
             var rules = new AutoResponderRules();
             rules.Add(new AutoResponderRule(pattern, "GET", 200, "", "", 0));
             Assert.NotNull(rules.Match("GET", new Uri(requestUrl)));
+        }
+
+        [Fact]
+        public void WildcardAuthority_DoesNotMatchDifferentPort()
+        {
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule("https://*.example.test:443", "GET", 200, "", "", 0));
+            Assert.Null(rules.Match("GET", new Uri("https://api.example.test:8443/")));
         }
 
         [Theory]
@@ -118,6 +131,46 @@ namespace XMAT.Tests.Proxy
             Assert.Throws<ArgumentException>(() => rules.Export());
         }
 
+        [Fact]
+        public void RuleSets_ExportEnforcesExactEncodedByteLimit()
+        {
+            const int limit = 4 * 1024 * 1024;
+            var empty = new AutoResponderRules();
+            empty.Add(new AutoResponderRule("https://example.com/", "GET", 200, "X-Fill: ", "", 0));
+            int padding = limit - Encoding.UTF8.GetByteCount(empty.Export());
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule("https://example.com/", "GET", 200, "X-Fill: " + new string('a', padding), "", 0));
+            string json = rules.Export();
+            Assert.Equal(limit, Encoding.UTF8.GetByteCount(json));
+            var restored = new AutoResponderRules();
+            restored.Import(json);
+            Assert.Equal(rules.Items[0].HeadersText, Assert.Single(restored.Items).HeadersText);
+            rules.Replace(rules.Items[0], new AutoResponderRule("https://example.com/", "GET", 200,
+                "X-Fill: " + new string('a', padding + 1), "", 0));
+            Assert.Throws<ArgumentException>(() => rules.Export());
+        }
+
+        [Fact]
+        public void RuleSets_ExportRoundTripsEscapesAndSurrogatePairsAcrossChunks()
+        {
+            string body = new string('a', 4095) + "\U0001F600\"\\\n\u00e9";
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule("https://example.com/", "GET", 200, "", body, 0));
+            var restored = new AutoResponderRules();
+            restored.Import(rules.Export());
+            Assert.Equal(body, Assert.Single(restored.Items).BodyText);
+        }
+
+        [Fact]
+        public void RuleSets_ExportCountsEscapedBytes()
+        {
+            var rules = new AutoResponderRules();
+            string body = new string('\u00e9', 500000);
+            for (int i = 0; i < 2; i++)
+                rules.Add(new AutoResponderRule($"https://example.com/{i}", "GET", 200, "", body, 0));
+            Assert.Throws<ArgumentException>(() => rules.Export());
+        }
+
         [Theory]
         [InlineData("", "GET", 200, "", 0)]
         [InlineData("https://example.com/*", "BAD METHOD", 200, "", 0)]
@@ -167,10 +220,46 @@ namespace XMAT.Tests.Proxy
             Assert.Equal(HttpStatusCode.TooManyRequests, response.StatusCode);
             Assert.Equal("try later", await response.Content.ReadAsStringAsync());
             Assert.Equal("4", response.Headers.GetValues("Retry-After").Single());
+            if (route == "http11") Assert.True(response.Headers.ConnectionClose);
             Assert.Equal(0, calls);
             ServerResponse captured = await WaitForCapturedResponseAsync(proxy);
             Assert.Equal("429", captured.Status);
             Assert.Equal("try later", Encoding.UTF8.GetString(captured.BodyBytes));
+        }
+
+        [Theory]
+        [InlineData("http11")]
+        [InlineData("https11")]
+        [InlineData("https2")]
+        public async Task UnauthorizedPreset_ReturnsAuthenticationChallenge(string route)
+        {
+            (Version version, bool tls) = Route(route);
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            string url = (tls ? "https" : "http") + "://api.example.test/";
+            proxy.Proxy.AutoResponder.Add(AutoResponderRule.FromScenario(AutoResponderScenario.Unauthorized,
+                (tls ? "https" : "http") + "://*.example.test"));
+            using HttpClient client = proxy.CreateClient();
+            using var request = NewRequest(HttpMethod.Get, url, version);
+            using HttpResponseMessage response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            Assert.Equal("Basic realm=\"XMAT\"", Assert.Single(response.Headers.WwwAuthenticate).ToString());
+        }
+
+        [Fact]
+        public async Task WildcardRootMock_ClosesConnectionAndSubsequentRequestReachesOrigin()
+        {
+            await using var origin = await LoopbackOrigin.StartAsync();
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            proxy.Proxy.AutoResponder.Add(new AutoResponderRule($"http://*:{origin.Port}", "GET", 200, "", "mock", 0));
+            using HttpClient client = proxy.CreateClient();
+            using (HttpResponseMessage response = await client.GetAsync(origin.Url("/")))
+            {
+                Assert.Equal("mock", await response.Content.ReadAsStringAsync());
+                Assert.True(response.Headers.ConnectionClose);
+                Assert.Empty(origin.Requests);
+            }
+            Assert.Equal("origin-ok", await client.GetStringAsync(origin.Url("/other")));
+            Assert.Single(origin.Requests);
         }
 
         [Theory]

@@ -105,8 +105,18 @@ namespace XMAT.WebServiceCapture.Models
                     !string.IsNullOrEmpty(origin.Query) || !string.IsNullOrEmpty(origin.Fragment))
                     throw new ArgumentException("The URL pattern has an invalid authority.", nameof(pattern));
                 authority = origin.GetLeftPart(UriPartial.Authority);
-                if (path.Length == 0) path = "/";
             }
+            else
+            {
+                int portSeparator = authority.LastIndexOf(':');
+                int schemeEnd = authority.IndexOf("://", StringComparison.Ordinal);
+                if (portSeparator > schemeEnd + 2 &&
+                    int.TryParse(authority.AsSpan(portSeparator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int port) &&
+                    (port == 80 && authority.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                     port == 443 && authority.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
+                    authority = authority[..portSeparator];
+            }
+            if (path.Length == 0) path = "/";
             _pattern = new Regex("^(?i:" + Regex.Escape(authority).Replace("\\*", "[^/?#]*") + ")" +
                 Regex.Escape(path).Replace("\\*", ".*") + "$",
                 RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -140,7 +150,7 @@ namespace XMAT.WebServiceCapture.Models
         public static AutoResponderRule FromScenario(AutoResponderScenario scenario, string pattern) => scenario switch
         {
             AutoResponderScenario.Throttled => new(pattern, "*", 429, "Retry-After: 30\r\nContent-Type: application/json", "{\"error\":\"throttled\"}", 0),
-            AutoResponderScenario.Unauthorized => new(pattern, "*", 401, "Content-Type: application/json", "{\"error\":\"unauthorized\"}", 0),
+            AutoResponderScenario.Unauthorized => new(pattern, "*", 401, "WWW-Authenticate: Basic realm=\"XMAT\"\r\nContent-Type: application/json", "{\"error\":\"unauthorized\"}", 0),
             AutoResponderScenario.Unavailable => new(pattern, "*", 503, "Retry-After: 30\r\nContent-Type: application/json", "{\"error\":\"service unavailable\"}", 0),
             AutoResponderScenario.Delayed => new(pattern, "*", 200, "Content-Type: application/json", "{}", 5000),
             _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
@@ -153,6 +163,7 @@ namespace XMAT.WebServiceCapture.Models
     {
         private sealed record RuleData(string Pattern, string Method, int Status, string Headers, string Body, int DelayMilliseconds, bool BodyIsBase64);
         private sealed record RuleFile(int Version, RuleData[] Rules);
+        private const int MaximumFileBytes = 4 * 1024 * 1024;
         private static readonly JsonSerializerOptions FileOptions = new() { PropertyNamingPolicy = JsonNamingPolicy.CamelCase, WriteIndented = true };
         private readonly object _gate = new();
         private readonly ObservableCollection<AutoResponderRule> _items = new();
@@ -204,15 +215,50 @@ namespace XMAT.WebServiceCapture.Models
                     rules[i] = new(rule.Pattern, rule.Method, rule.Status, rule.HeadersText, rule.BodyText, rule.DelayMilliseconds, rule.BodyIsBase64);
                 }
             }
-            string json = JsonSerializer.Serialize(new RuleFile(1, rules), FileOptions);
-            if (Encoding.UTF8.GetByteCount(json) > 4 * 1024 * 1024)
-                throw new ArgumentException("The rule file exceeds 4 MiB.");
-            return json;
+            var json = new StringBuilder();
+            void Append(string value)
+            {
+                // JsonSerializer's default encoder emits ASCII, so character and UTF-8 byte counts agree.
+                if (value.Length > MaximumFileBytes - json.Length)
+                    throw new ArgumentException("The rule file exceeds 4 MiB.");
+                json.Append(value);
+            }
+            void AppendString(string value)
+            {
+                Append("\"");
+                for (int offset = 0; offset < value.Length;)
+                {
+                    int length = Math.Min(4096, value.Length - offset);
+                    if (offset + length < value.Length && char.IsHighSurrogate(value[offset + length - 1]) &&
+                        char.IsLowSurrogate(value[offset + length]))
+                        length--;
+                    string encoded = JsonSerializer.Serialize(value.Substring(offset, length));
+                    Append(encoded[1..^1]);
+                    offset += length;
+                }
+                Append("\"");
+            }
+            Append("{\n  \"version\": 1,\n  \"rules\": [");
+            for (int i = 0; i < rules.Length; i++)
+            {
+                RuleData rule = rules[i];
+                Append(i == 0 ? "\n    {\n      \"pattern\": " : ",\n    {\n      \"pattern\": ");
+                AppendString(rule.Pattern);
+                Append(",\n      \"method\": "); AppendString(rule.Method);
+                Append(",\n      \"status\": "); Append(rule.Status.ToString(CultureInfo.InvariantCulture));
+                Append(",\n      \"headers\": "); AppendString(rule.Headers);
+                Append(",\n      \"body\": "); AppendString(rule.Body);
+                Append(",\n      \"delayMilliseconds\": "); Append(rule.DelayMilliseconds.ToString(CultureInfo.InvariantCulture));
+                Append(",\n      \"bodyIsBase64\": "); Append(rule.BodyIsBase64 ? "true" : "false");
+                Append("\n    }");
+            }
+            Append(rules.Length == 0 ? "]\n}" : "\n  ]\n}");
+            return json.ToString();
         }
 
         public void Import(string json)
         {
-            if (json == null || Encoding.UTF8.GetByteCount(json) > 4 * 1024 * 1024)
+            if (json == null || Encoding.UTF8.GetByteCount(json) > MaximumFileBytes)
                 throw new ArgumentException("The rule file is missing or larger than 4 MiB.", nameof(json));
             RuleFile file;
             try { file = JsonSerializer.Deserialize<RuleFile>(json, FileOptions); }

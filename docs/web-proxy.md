@@ -191,7 +191,7 @@ the first match wins. URL paths are case-sensitive; host and scheme are not. Dis
 the checkbox to temporarily forward requests normally without removing the rules.
 
 The starter scenarios fill the editor with a 429 throttling response, 401
-authentication failure, 503 service failure, or a 200 response delayed by five
+authentication failure with a `Basic realm="XMAT"` challenge, 503 service failure, or a 200 response delayed by five
 seconds. Adjust the fields before adding the rule. A delay can trigger a client's
 timeout but does not itself simulate a disconnect. **Update selected** replaces a
 rule without changing its position. **Use selected response** copies a complete
