@@ -38,12 +38,15 @@ when the script changes the copy or sets **Continue** to `false`.
 
 ## Write and enable a script
 
-1. Select an event and edit its script.
+1. Select an event and edit its script. The editor highlights C# syntax and shows
+   line numbers. **Tab** indents with four spaces and **Shift+Tab** unindents;
+   both work on several selected lines.
 2. Use **Params** to inspect or modify **Request** and **Response**. Set
    **Continue** to `false` to cancel the request or response.
 3. Click a property in the right-hand list for its description, or double-click to
    insert its name at the cursor.
-4. Click **Enable** and check **Script Compilation Status**.
+4. Click **Enable** and check **Script Compilation Status**. Double-click an error
+   or warning to select its code in the editor.
 
 The button shows **Compiling...** and cannot be clicked again while compilation is
 running. A script turns on only after compiling without errors. The editor and
@@ -104,8 +107,11 @@ changes since the last save.
 
 ## Limitations
 
-The editor is a text box without syntax highlighting, IntelliSense, or completion.
+The editor has no IntelliSense or completion.
 Not all .NET namespaces and objects are available.
+
+The editor uses AvalonEdit 6.3.1.120, which is MIT-licensed; its notice is included
+with the application.
 
 For collecting logs when compilation or execution fails, see
 [Troubleshooting](troubleshooting.md#collect-debug-logs).

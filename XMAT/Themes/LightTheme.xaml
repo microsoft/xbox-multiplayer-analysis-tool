@@ -46,6 +46,12 @@
     <SolidColorBrush x:Key="TextBoxForegroundBrush"         Color="Black"/>
     <SolidColorBrush x:Key="TextBoxBorderBrush"             Color="#FFABADB3"/>
 
+    <!-- Code editor syntax -->
+    <SolidColorBrush x:Key="CodeKeywordBrush"               Color="#FF0000AA"/>
+    <SolidColorBrush x:Key="CodeStringBrush"                Color="#FFA31515"/>
+    <SolidColorBrush x:Key="CodeCommentBrush"               Color="#FF007A32"/>
+    <SolidColorBrush x:Key="CodeNumberBrush"                Color="#FF006B6B"/>
+
     <!-- GridSplitter -->
     <SolidColorBrush x:Key="GridSplitterBrush"              Color="#FFC0C0C0"/>
 
