@@ -214,12 +214,15 @@ namespace XMAT.WebServiceCapture.Proxy
             ArgumentNullException.ThrowIfNull(request);
             ArgumentNullException.ThrowIfNull(uri);
 
+            bool http3 = request.Version == "HTTP/3" && uri.Scheme == Uri.UriSchemeHttps;
             var message = new HttpRequestMessage
             {
                 Method = new HttpMethod(request.Method),
                 RequestUri = uri,
-                Version = HttpVersion.Version20,
-                VersionPolicy = HttpVersionPolicy.RequestVersionOrLower,
+                Version = http3 ? HttpVersion.Version30 : HttpVersion.Version20,
+                VersionPolicy = http3
+                    ? HttpVersionPolicy.RequestVersionExact
+                    : HttpVersionPolicy.RequestVersionOrLower,
                 Content = CreateContent(
                     request.BodyBytes ?? Array.Empty<byte>(),
                     knownLength: !request.UnknownLengthBody)
@@ -339,7 +342,7 @@ namespace XMAT.WebServiceCapture.Proxy
     }
 
     /// <summary>
-    /// Handles HTTP/1.1 and HTTP/2 requests after Kestrel has terminated TLS
+    /// Handles HTTP/1.1, HTTP/2 and HTTP/3 requests after Kestrel has terminated TLS
     /// and decoded the wire protocol.
     /// </summary>
     internal sealed class InterceptedProxyApplication
@@ -419,9 +422,10 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
-            // Kestrel sees the loopback relay as its client. Its remote port is
-            // the stable key back to XMAT's original device connection.
-            if (!_tunnels.TryGet(context.Connection.RemotePort, out var tunnel))
+            // Native QUIC supplies trusted connection context directly; intercepted TCP
+            // uses the loopback relay's remote port to find the original device connection.
+            var tunnel = context.Features.Get<InterceptedTunnelContext>();
+            if (tunnel == null && !_tunnels.TryGet(context.Connection.RemotePort, out tunnel))
             {
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;
                 return;

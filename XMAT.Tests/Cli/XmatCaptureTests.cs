@@ -154,9 +154,10 @@ namespace XMAT.Tests.Cli
         }
 
         [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task SuppliedAuthorityCapturesHttpsBodiesWithoutGuiStorage(bool http2)
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        public async Task SuppliedAuthorityCapturesHttpsBodiesWithoutGuiStorage(int httpVersion)
         {
             using var directory = new CliTestDirectory();
             GuiStorageProbe gui = GuiStorageProbe.Capture();
@@ -169,21 +170,29 @@ namespace XMAT.Tests.Cli
             byte[] body = new byte[32 * 1024];
             Array.Fill(body, (byte)42);
             await using var origin = await LoopbackOrigin.StartAsync(
-                context => context.Response.Body.WriteAsync(body).AsTask(), useTls: true);
+                context => context.Response.Body.WriteAsync(body).AsTask(), useTls: true, useHttp3: httpVersion == 3);
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "3", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", httpVersion == 3 ? "10" : "3", "--out", "capture.xmatcap",
                 "--root-pfx", "root.pfx", "--down-kbps", "1000");
-            await WaitForListenerAsync(child, port);
-            using var client = Client(port);
-            using var message = new HttpRequestMessage(HttpMethod.Post, origin.Url("/secure"))
+            await child.WaitForCaptureReadinessAsync();
+            using var client = httpVersion == 3 ? new HttpClient(new HttpClientHandler
             {
-                Version = http2 ? HttpVersion.Version20 : HttpVersion.Version11,
+                UseProxy = false,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+            }) : Client(port);
+            using var message = new HttpRequestMessage(HttpMethod.Post,
+                httpVersion == 3 ? $"https://127.0.0.1:{port}/secure" : origin.Url("/secure"))
+            {
+                Version = httpVersion == 3 ? HttpVersion.Version30 : httpVersion == 2 ? HttpVersion.Version20 : HttpVersion.Version11,
                 VersionPolicy = HttpVersionPolicy.RequestVersionExact,
                 Content = new ByteArrayContent(body),
             };
+            if (httpVersion == 3)
+                message.Headers.Host = $"localhost:{origin.Port}";
             using HttpResponseMessage response = await client.SendAsync(message);
+            Assert.Equal(message.Version, response.Version);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(0, run);
@@ -192,6 +201,11 @@ namespace XMAT.Tests.Cli
                 row => row.Str(WebServiceCaptureMethod.FieldKey_RequestMethod) == "POST");
             Assert.Equal(body, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_RequestBody)));
             Assert.Equal(body, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
+            if (httpVersion == 3)
+            {
+                Assert.StartsWith("POST /secure HTTP/3", row.Str(WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders));
+                Assert.StartsWith("HTTP/3 200", row.Str(WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders));
+            }
             Assert.Equal(new[] { "capture.xmatcap", "root.pfx" }, directory.Entries());
             gui.AssertUnchanged();
         }
@@ -426,7 +440,8 @@ namespace XMAT.Tests.Cli
         {
             Proxy = new WebProxy($"http://127.0.0.1:{port}"),
             ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
-        }) { Timeout = TimeSpan.FromSeconds(10) };
+        })
+        { Timeout = TimeSpan.FromSeconds(10) };
 
         private static int AvailablePort()
         {

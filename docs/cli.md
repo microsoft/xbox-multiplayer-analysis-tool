@@ -92,6 +92,16 @@ key files. This is separate from trust-store installation. There is no implicit 
 Scripts, automatic device configuration, process attribution, WebSocket payload archiving and interactive stop/save
 are not part of this foreground command.
 
+With `--root-pfx` on a QUIC-capable PC, the same capture also listens for **native HTTP/3 on UDP at
+the configured port**. Without a CA it remains TCP-only; there is no opaque native QUIC tunnel.
+The client must route QUIC to XMAT while preserving the real origin authority and TLS SNI and trusting
+the supplied CA; an HTTP proxy setting alone is insufficient. The origin leg requires actual HTTP/3
+and reports a captured `502` instead of silently falling back to TCP. See [native HTTP/3 capture](web-proxy.md#native-http3-capture)
+for prerequisites, a routing example and limitations. Native QUIC bypasses every network-shaping mode
+and has no process attribution. Unsupported QUIC adds the warning `capture.http3.unavailable` while
+leaving HTTP/1.1 and HTTP/2 available. A UDP bind failure is `capture.listen.unavailable` and stops
+startup; it does not silently disable the requested listener.
+
 For example, `xmat capture --port 8888 --duration-seconds 120 --out shaped.xmatcap --shape min
 --body-timeout-seconds 1800` applies the min preset while preserving a bounded total upload deadline.
 See [network shaping](web-proxy.md#network-shaping) for rates, RTT semantics and scope.

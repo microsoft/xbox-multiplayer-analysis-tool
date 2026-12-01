@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
@@ -57,8 +58,12 @@ namespace XMAT.Tests.Proxy
             Func<HttpContext, Task> respond = null,
             bool useTls = false,
             IPAddress listenAddress = null,
-            bool useWebSockets = false)
+            bool useWebSockets = false,
+            bool useHttp3 = false)
         {
+            if (useHttp3 && !useTls)
+                throw new ArgumentException("HTTP/3 requires TLS.", nameof(useTls));
+
             IPAddress address = listenAddress ?? IPAddress.Loopback;
             var requests = new ConcurrentQueue<ObservedRequest>();
             X509Certificate2 certificate = useTls ? ProxyTestHarness.CreateCertificate() : null;
@@ -67,6 +72,8 @@ namespace XMAT.Tests.Proxy
                 {
                     web.ConfigureKestrel(o => o.Listen(address, 0, listen =>
                     {
+                        if (useHttp3)
+                            listen.Protocols = HttpProtocols.Http3;
                         if (certificate != null)
                         {
                             listen.UseHttps(certificate);

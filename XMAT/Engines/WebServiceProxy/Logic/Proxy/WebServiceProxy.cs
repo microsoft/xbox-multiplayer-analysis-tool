@@ -8,11 +8,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
+using System.Net.Quic;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -28,6 +30,7 @@ namespace XMAT.WebServiceCapture.Proxy
         public NetworkShapingController Shaping { get; set; }
         public int BodyTimeoutSeconds { get; set; }
         public IPAddress ListenAddress { get; set; }
+        public bool DisableHttp3 { get; set; }
     }
 
     internal class WebServiceProxy : IWebServiceProxy
@@ -548,6 +551,12 @@ namespace XMAT.WebServiceCapture.Proxy
                 _logger,
                 requestReadPolicy: requestPolicy,
                 stoppingToken: _cts.Token);
+            var http3Application = new Http3ProxyApplication(
+                this, interceptedApplication.InvokeAsync, _logger, _cts.Token);
+            bool http3Supported = QuicListener.IsSupported;
+            bool http3Enabled = http3Supported && !options.DisableHttp3;
+            if (!http3Supported && !options.DisableHttp3)
+                _logger.Log(0, LogLevel.WARN, "Native HTTP/3 capture is unavailable because this platform does not support QUIC; HTTP/1.1 and HTTP/2 remain available.");
             _interceptedHost = new InterceptedHttpHost(
                 SelectInterceptedCertificate,
                 interceptedApplication.InvokeAsync);
@@ -570,7 +579,16 @@ namespace XMAT.WebServiceCapture.Proxy
                             }
                             listenOptions.UseConnectionHandler<ForwardProxyConnectionHandler>();
                         });
+                        if (http3Enabled)
+                        {
+                            serverOptions.Limits.MinRequestBodyDataRate = null;
+                            serverOptions.Limits.MaxRequestBodySize = null;
+                            serverOptions.Listen(options.ListenAddress ?? IPAddress.Any, _port, listenOptions =>
+                                http3Application.ConfigureListener(listenOptions, SelectHttp3Certificate));
+                        }
                     });
+                    if (http3Enabled)
+                        webBuilder.UseQuic();
                     webBuilder.UseSockets(socketOptions =>
                     {
                         socketOptions.CreateBoundListenSocket = CreateExclusiveListenSocket;
@@ -587,13 +605,15 @@ namespace XMAT.WebServiceCapture.Proxy
                             services, requestPolicy);
                         services.AddSingleton<ForwardProxyConnectionHandler>();
                     });
-                    webBuilder.Configure(app => { });
+                    webBuilder.Configure(app => app.Run(http3Application.InvokeAsync));
                 })
                 .Build();
             _host = host;
 
             _logger.Log(0, LogLevel.INFO, $"Kestrel proxy starting on port {_port}");
             await host.StartAsync(startCts.Token).ConfigureAwait(false);
+            if (http3Enabled)
+                _logger.Log(0, LogLevel.INFO, $"Native HTTP/3 capture listening on UDP port {_port}; clients must route QUIC to this endpoint.");
             StartupFaultInjection?.Invoke("PublicStarted");
             startCts.Token.ThrowIfCancellationRequested();
         }
@@ -658,6 +678,17 @@ namespace XMAT.WebServiceCapture.Proxy
                 : tunnel?.ConnectRequest.Host ?? "localhost";
             return InterceptedCertificateOverride?.Invoke(certificateHost) ??
                 Certificates.GetCertificateForHost(certificateHost);
+        }
+
+        private X509Certificate2 SelectHttp3Certificate(string hostName)
+        {
+            if (!HostAuthority.TryNormalizeHost(hostName, out string host) ||
+                BypassList?.IsBypassed(host) == true)
+            {
+                _logger.Log(0, LogLevel.WARN, "Rejected native HTTP/3 TLS interception: a non-bypassed SNI host name is required.");
+                throw new InvalidOperationException("Native HTTP/3 requires a non-bypassed SNI host name.");
+            }
+            return InterceptedCertificateOverride?.Invoke(host) ?? Certificates.GetCertificateForHost(host);
         }
 
         // Concurrent callers share one stop operation, and the first caller's progress wins.

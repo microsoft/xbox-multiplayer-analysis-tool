@@ -8,6 +8,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Quic;
 using System.Net.Sockets;
 using System.Security;
 using System.Security.Cryptography;
@@ -127,6 +128,12 @@ namespace XMAT.Operations.Captures
             try
             {
                 var diagnostics = new List<OperationDiagnostic>();
+                if (request.RootPfx != null && !QuicListener.IsSupported)
+                {
+                    diagnostics.Add(new OperationDiagnostic(
+                        "capture.http3.unavailable", OperationDiagnosticSeverity.Warning,
+                        "Native HTTP/3 capture is unavailable because this platform does not support QUIC; HTTP/1.1 and HTTP/2 remain available."));
+                }
                 var publisher = new CaptureExportPublisher();
                 PublishedCapture publication = await publisher.PublishAsync(
                     request.OutputPath, false, false, _ => { },
@@ -172,6 +179,7 @@ namespace XMAT.Operations.Captures
                                 {
                                     Port = request.Port,
                                     ListenAddress = request.ListenAddress ?? IPAddress.Loopback,
+                                    DisableHttp3 = request.RootPfx == null,
                                     LogFilePath = log,
                                     CurrentLogLevel = LogLevel.NONE,
                                     Shaping = shaping,
