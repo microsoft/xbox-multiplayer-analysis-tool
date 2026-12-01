@@ -20,6 +20,11 @@ jobs:
 
     env:
       Solution_Name: XboxMultiplayerAnalysisTool.sln
+      XMAT_Workspace: C:\xmat-ci\${{ github.run_id }}\${{ github.run_attempt }}\${{ matrix.configuration }}
+
+    defaults:
+      run:
+        working-directory: ${{ env.XMAT_Workspace }}
 
     steps:
     - name: Harden Runner
@@ -31,6 +36,19 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         fetch-depth: 0
+        persist-credentials: false
+
+    # Private output intentionally requires NTFS; hosted runners are moving D: to ReFS.
+    - name: Prepare NTFS workspace
+      working-directory: ${{ github.workspace }}
+      run: |
+        $volume = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:XMAT_Workspace))
+        Write-Host "Build/test volume: $($volume.Name) $($volume.DriveFormat)"
+        if ($volume.DriveFormat -ne 'NTFS') { throw 'XMAT private-output tests require an NTFS workspace.' }
+        if (Test-Path -LiteralPath $env:XMAT_Workspace) { throw 'The run-owned workspace already exists.' }
+        New-Item -ItemType Directory -Path $env:XMAT_Workspace -Force -ErrorAction Stop | Out-Null
+        Get-ChildItem -LiteralPath $env:GITHUB_WORKSPACE -Force |
+          Copy-Item -Destination $env:XMAT_Workspace -Recurse -Force -ErrorAction Stop
 
     # Install the .NET Core workload
     - name: Install .NET Core
@@ -84,7 +102,7 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: CoverageReport_${{ matrix.configuration }}
-        path: TestResults/CoverageReport/
+        path: ${{ env.XMAT_Workspace }}\TestResults\CoverageReport\
 
     # Ship the command line (xmat.exe) next to the GUI and check that it runs from the artifact folder
     - name: Add xmat.exe to the build artifact
@@ -111,6 +129,6 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: XMAT_CI_Build_${{ env.Configuration }}
-        path: XMAT\bin\x64\${{ env.Configuration }}\net10.0-windows10.0.17763.0\win-x64\
+        path: ${{ env.XMAT_Workspace }}\XMAT\bin\x64\${{ env.Configuration }}\net10.0-windows10.0.17763.0\win-x64\
       env:
         Configuration: ${{ matrix.configuration }}

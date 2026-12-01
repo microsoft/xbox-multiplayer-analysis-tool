@@ -70,14 +70,15 @@ namespace XMAT.Tests.Proxy
         }
 
         [Theory]
-        [InlineData("GET", "")]
-        [InlineData("POST", "native-quic-upload")]
-        public async Task NativeHttp3_CapturesRequestsAndResponsesOnBothQuicLegs(string method, string body)
+        [InlineData("GET", "", "127.0.0.1")]
+        [InlineData("GET", "", "[::1]")]
+        [InlineData("POST", "native-quic-upload", "localhost")]
+        public async Task NativeHttp3_CapturesRequestsAndResponsesOnBothQuicLegs(string method, string body, string originAddress)
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await using var origin = await StartHttp3OriginAsync();
             using HttpClient client = CreateNativeClient();
-            using (var probe = new HttpRequestMessage(HttpMethod.Get, $"https://localhost:{origin.Port}/probe")
+            using (var probe = new HttpRequestMessage(HttpMethod.Get, $"https://{originAddress}:{origin.Port}/probe")
             {
                 Version = HttpVersion.Version30,
                 VersionPolicy = HttpVersionPolicy.RequestVersionExact

@@ -65,20 +65,40 @@ namespace XMAT.Tests.Proxy
                 throw new ArgumentException("HTTP/3 requires TLS.", nameof(useTls));
 
             IPAddress address = listenAddress ?? IPAddress.Loopback;
+            int port = 0;
+            if (useHttp3 && listenAddress == null)
+            {
+                using var reservation = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    DualMode = true
+                };
+                reservation.Bind(new IPEndPoint(IPAddress.IPv6Any, 0));
+                port = ((IPEndPoint)reservation.LocalEndPoint).Port;
+            }
             var requests = new ConcurrentQueue<ObservedRequest>();
             X509Certificate2 certificate = useTls ? ProxyTestHarness.CreateCertificate() : null;
             IHost host = Host.CreateDefaultBuilder()
                 .ConfigureWebHostDefaults(web =>
                 {
-                    web.ConfigureKestrel(o => o.Listen(address, 0, listen =>
+                    web.ConfigureKestrel(o =>
                     {
-                        if (useHttp3)
-                            listen.Protocols = HttpProtocols.Http3;
-                        if (certificate != null)
+                        void ConfigureListener(ListenOptions listen)
                         {
-                            listen.UseHttps(certificate);
+                            if (useHttp3)
+                                listen.Protocols = HttpProtocols.Http3;
+                            if (certificate != null)
+                            {
+                                listen.UseHttps(certificate);
+                            }
                         }
-                    }));
+
+                        // QUIC does not retry the other address family when localhost resolves
+                        // to an address that does not match the listener's IP filter.
+                        if (useHttp3 && listenAddress == null)
+                            o.ListenLocalhost(port, ConfigureListener);
+                        else
+                            o.Listen(address, 0, ConfigureListener);
+                    });
                     web.Configure(app =>
                     {
                         if (useWebSockets)
@@ -114,7 +134,7 @@ namespace XMAT.Tests.Proxy
                 .Features.Get<IServerAddressesFeature>();
             return new LoopbackOrigin(
                 host,
-                new Uri(addresses.Addresses.Single()).Port,
+                addresses.Addresses.Select(value => new Uri(value).Port).Distinct().Single(),
                 requests,
                 certificate,
                 address);
