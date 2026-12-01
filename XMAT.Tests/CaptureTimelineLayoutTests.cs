@@ -344,8 +344,11 @@ namespace XMAT.Tests
         public void Volume_WholeCaptureUsesWiderStepsThatAverageTheirSecondsWhenSecondsDontFit()
         {
             // 3 min 37 s: two requests in each of the first 30 seconds, then one per second, and one in the last second.
-            var models = Enumerable.Range(0, 30).SelectMany(index => new[] { index * 2, (index * 2) + 1 })
-                .Select(number => Create(number + 1, Origin.AddSeconds(number / 2)))
+            var models = Enumerable.Range(0, 30)
+                .SelectMany(second => new[]
+                {
+                    Create((second * 2) + 1, Origin.AddSeconds(second)), Create((second * 2) + 2, Origin.AddSeconds(second))
+                })
                 .Concat(Enumerable.Range(30, 170).Select(index => Create(index + 100, Origin.AddSeconds(index))))
                 .Append(Create(999, Origin.AddSeconds(216.5)))
                 .ToList();

@@ -193,7 +193,8 @@ namespace XMAT.WebServiceCapture
             var gaps = Math.Max(Math.Floor(width / MinimumPointSpacing), 0);
             foreach (var step in Steps)
             {
-                if (((seconds + step - 1) / step) - 1 <= gaps)
+                long points = (seconds + step - 1) / step;
+                if (points - 1 <= gaps)
                 {
                     return step;
                 }

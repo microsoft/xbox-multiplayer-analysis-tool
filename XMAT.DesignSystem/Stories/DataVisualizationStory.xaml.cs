@@ -136,7 +136,7 @@ namespace XMAT.DesignSystem
                     string host = HostShares[(number * 13) % HostShares.Length];
                     requests.Add(Request(
                         number + 1,
-                        CaptureStart.AddSeconds(second).AddMilliseconds(index * 1000 / count),
+                        CaptureStart.AddSeconds(second).AddMilliseconds(index * 1000.0 / count),
                         40 + ((number * 37) % 260),
                         status == "201" ? "POST" : "GET",
                         host,

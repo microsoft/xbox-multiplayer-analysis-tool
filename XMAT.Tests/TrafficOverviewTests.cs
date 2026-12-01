@@ -66,7 +66,7 @@ namespace XMAT.Tests
             foreach ((int at, int count) in new[] { (1, 3), (3, 2), (4, 4), (5, 1) })
             {
                 rows.AddRange(Enumerable.Range(0, count)
-                    .Select(index => Row(rows.Count + 1, second.AddSeconds(at).AddMilliseconds(100 * index))));
+                    .Select(index => Row(rows.Count + 1, second.AddSeconds(at).AddMilliseconds(100.0 * index))));
             }
 
             TrafficSummary capturing = TrafficSummary.Compute(rows, true, Now, TrafficOverview.MaxPoints);
@@ -551,7 +551,7 @@ namespace XMAT.Tests
             DateTime lastSecond = Now.AddMilliseconds(-Now.Millisecond).AddSeconds(-1);
             return statuses.Select((status, index) => Row(
                     index + 1,
-                    index < 38 ? lastSecond.AddMilliseconds(index * 20) : lastSecond.AddSeconds(-1 - index / 40),
+                    index < 38 ? lastSecond.AddMilliseconds(index * 20.0) : lastSecond.AddSeconds(-1 - Math.Floor(index / 40.0)),
                     hosts[(index * 7) % hosts.Count],
                     status))
                 .ToList();
