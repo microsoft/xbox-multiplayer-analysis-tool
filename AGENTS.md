@@ -3,6 +3,15 @@
 Read [CONTRIBUTING.md](CONTRIBUTING.md) for repository-wide architecture,
 headless-parity, compatibility, and testing requirements.
 
+For SAZ changes, follow [the interoperability checks](docs/capture-files.md#saz-interoperability-checks).
+Use the installed Fiddler Classic reader as-is; do not update, repair, or reinstall
+it for verification. Keep reproductions synthetic unless the user explicitly
+authorizes a local capture check.
+
+Keep code comments limited to non-obvious constraints. Prefer regression tests
+and documentation for behavior and rationale; comments are not evidence of a
+defect or permission to expand a change beyond its reproduced cause.
+
 For network-shaping work, read
 [the maintainer guide](docs/network-shaping-design.md) before changing code and
 [the user guide](docs/web-proxy.md#network-shaping) before changing behavior or

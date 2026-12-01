@@ -56,7 +56,16 @@ protection and the completion message says so. The answer covers only that expor
 
 A `.SAZ` export also keeps XMAT's own values as session flags: the request number,
 connection id, exact request and response times, scheme, request path (with its
-query) and client IP address. XMAT's import restores each value whose flag is
+query) and client IP address. For a non-CONNECT HTTP or HTTPS request with an
+origin-form target (`/path?query`), it writes an absolute request-line URL using
+the exported `Host` header, so Fiddler recognizes HTTPS. It does not normalize
+the path or query. A missing, duplicated, folded or invalid Host leaves the target
+unchanged; XMAT does not guess from the stored host/port columns. CONNECT,
+already-absolute targets, `*`, unknown schemes and invalid URLs are unchanged.
+The `x-xmat-request-target-form=origin` flag lets XMAT restore the original
+origin-form request line. Ordinary exports also record `x-xmat-request-host` and
+`x-xmat-request-port` for those rows, preserving the stored columns even when
+they differ from the Host header. XMAT's import restores each value whose flag is
 present and valid, and otherwise reads the archive as Fiddler wrote it.
 
 A `.SAZ` export writes each message's start line and headers as Latin-1, one byte per
@@ -314,6 +323,12 @@ the raw request path, the client process or response trailers. It keeps each ses
 header history (see [Header history](#header-history)), so exporting it again keeps
 what is known.
 
+The same absolute-request-line conversion runs **after sanitization**, using only
+the sanitized Host (including `redacted.invalid` when the session was made opaque).
+It records the origin-form marker but not the original host/port columns or raw
+target. XMAT import restores the sanitized origin-form line and path, with the
+host and optional port from the sanitized header; it never restores removed data.
+
 ### Sessions with an unknown header history
 
 A session whose header history is unknown is sanitized from the data that is stored,
@@ -450,6 +465,64 @@ explicitly decide which identifiers your sharing scenario requires removing.
 
 Sanitized capture export does **not** sanitize
 [analysis report exports](live-trace-analysis.md#export-an-analysis-report).
+
+## SAZ interoperability checks
+
+For maintainers changing SAZ import/export, verify the archive with the **installed
+Fiddler Classic reader**, not just XMAT's importer. Record Fiddler's file version
+and SHA-256 with the results. Do not update, repair, reinstall, or download Fiddler
+for this check. If it is unavailable, report the interop check as blocked.
+Loading its reader assembly does not require launching either GUI, enabling a
+proxy, or changing certificates.
+
+Use generated captures under an external temporary directory and delete them
+after each run. Never add real captures to tests, the repository, or reports.
+An explicitly authorized local check may report method, scheme, and host only;
+keep request paths, queries, headers, bodies, and tokens out of output.
+
+1. Generate a synthetic archive with `POST /probe HTTP/1.1`, `Host: example.test`,
+   an `x-xmat-scheme=https` session flag, and complete `SessionTimers` metadata
+   (as written by `FiddlerSazHandler`). Incomplete timer fixtures can make Classic
+   display an error dialog even with the reader's verbose argument set to false.
+   The installed reader should report
+   HTTP: the flag alone does not make an origin-form request HTTPS.
+2. Export it through the built `xmat.exe` with both `--format saz` and
+   `--format sanitized-saz`. The reader should now report HTTPS. Remove XMAT's
+   flags from a synthetic copy and confirm it still reports HTTPS; this isolates
+   the absolute request-line URL as the fix.
+3. Cover HTTP, non-default ports, IPv6, encoded paths/queries, and an opaque
+   sanitized session (`redacted.invalid`). Re-import into XMAT and check exact
+   original stored values for ordinary exports and sanitized values only for
+   sanitized exports. Keep unmarked Fiddler archives' import behavior unchanged.
+   CONNECT's display scheme is a separate behavior, not a failure of this check.
+
+Run the reader in **Windows PowerShell 5.1** (`powershell.exe`), not `pwsh`.
+Set `$archive` to a generated synthetic export outside the repository:
+
+```powershell
+$fiddler = Join-Path $env:LOCALAPPDATA 'Programs\Fiddler\Fiddler.exe'
+(Get-Item -LiteralPath $fiddler).VersionInfo.FileVersion
+(Get-FileHash -LiteralPath $fiddler -Algorithm SHA256).Hash
+$assembly = [Reflection.Assembly]::LoadFrom($fiddler)
+$reader = $assembly.GetType('Fiddler.Utilities').GetMethods() |
+    Where-Object { $_.Name -eq 'ReadSessionArchive' -and $_.GetParameters().Count -eq 2 }
+$sessions = $reader.Invoke($null, [object[]]@($archive, $false))
+$sessions | ForEach-Object {
+    '{0} {1} {2}' -f $_.RequestMethod, $_.oRequest.headers.UriScheme, $_.host
+}
+```
+
+Run the focused regression checks in both configurations, with the default
+in-repository build output:
+
+```powershell
+dotnet test XMAT.Tests\XMAT.Tests.csproj -c Debug -p:Platform=x64 --filter "FullyQualifiedName~SazExportWriterTests|FullyQualifiedName~SanitizedExportFormatTests|FullyQualifiedName~XmatExportTests|FullyQualifiedName~HeadlessParity"
+dotnet test XMAT.Tests\XMAT.Tests.csproj -c Release -p:Platform=x64 --filter "FullyQualifiedName~SazExportWriterTests|FullyQualifiedName~SanitizedExportFormatTests|FullyQualifiedName~XmatExportTests|FullyQualifiedName~HeadlessParity"
+```
+
+Tests and observed reader results establish compatibility. Keep longer explanations
+here rather than in code comments; do not extend the fix to unrelated UI or replay
+behavior without a separate requirement and reproduction.
 
 ## Import network traces from another PC
 
