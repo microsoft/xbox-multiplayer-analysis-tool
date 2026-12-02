@@ -12,12 +12,46 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Microsoft.AspNetCore.Server.Kestrel.Https;
 using XMAT.Operations.Processes;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
+    internal sealed class Http3ListenerFactory : IMultiplexedConnectionListenerFactory, IConnectionListenerFactorySelector
+    {
+        private readonly IMultiplexedConnectionListenerFactory _inner;
+        private readonly Logger _logger;
+
+        internal Http3ListenerFactory(IMultiplexedConnectionListenerFactory inner, Logger logger)
+        {
+            _inner = inner;
+            _logger = logger;
+        }
+
+        public bool CanBind(EndPoint endpoint) =>
+            _inner is not IConnectionListenerFactorySelector selector || selector.CanBind(endpoint);
+
+        public async ValueTask<IMultiplexedConnectionListener> BindAsync(
+            EndPoint endpoint, IFeatureCollection features = null, CancellationToken cancellationToken = default)
+        {
+            for (int attempt = 0; ; attempt++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    return await _inner.BindAsync(endpoint, features, cancellationToken).ConfigureAwait(false);
+                }
+                catch (AddressInUseException) when (attempt < 9)
+                {
+                    _logger.Log(0, LogLevel.DEBUG, $"Native HTTP/3 endpoint {endpoint} is still in use; retrying binding ({attempt + 1}/9).");
+                    await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
     // QUIC terminates at the public UDP endpoint, not inside a TCP CONNECT tunnel.
     // The resulting requests use the same capture application as intercepted HTTP/2.
     internal sealed class Http3ProxyApplication

@@ -6,6 +6,7 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Quic;
@@ -588,14 +589,22 @@ namespace XMAT.WebServiceCapture.Proxy
                                 http3Application.ConfigureListener(listenOptions, SelectHttp3Certificate));
                         }
                     });
-                    if (http3Enabled)
-                        webBuilder.UseQuic();
                     webBuilder.UseSockets(socketOptions =>
                     {
                         socketOptions.CreateBoundListenSocket = CreateExclusiveListenSocket;
                     });
                     webBuilder.ConfigureServices(services =>
                     {
+                        if (http3Enabled)
+                        {
+                            ServiceDescriptor quicFactory = services.Single(service =>
+                                service.ServiceType == typeof(IMultiplexedConnectionListenerFactory));
+                            Type factoryType = quicFactory.ImplementationType ??
+                                throw new InvalidOperationException("The QUIC transport factory registration has no implementation type.");
+                            services.Remove(quicFactory);
+                            services.AddSingleton<IMultiplexedConnectionListenerFactory>(provider => new Http3ListenerFactory(
+                                (IMultiplexedConnectionListenerFactory)ActivatorUtilities.CreateInstance(provider, factoryType), _logger));
+                        }
                         services.AddSingleton(Certificates);
                         services.AddSingleton(_httpClient);
                         services.AddSingleton(_logger);

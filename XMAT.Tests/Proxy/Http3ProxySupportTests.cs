@@ -348,6 +348,7 @@ namespace XMAT.Tests.Proxy
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await using var origin = await StartHttp3OriginAsync();
+            _output.WriteLine($"HTTP/3 restart endpoints: proxy {_port}, origin {origin.Port}.");
             for (int cycle = 0; cycle < 10; cycle++)
             {
                 if (cycle != 0)

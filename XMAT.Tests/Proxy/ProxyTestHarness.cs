@@ -194,43 +194,37 @@ namespace XMAT.Tests.Proxy
 
         internal static int GetAvailableProxyPort()
         {
-            var reservations = new List<Socket>();
+            var candidates = new HashSet<int>();
             SocketException lastConflict = null;
-            try
+            while (candidates.Count < 32)
             {
-                for (int attempt = 0; attempt < 32; attempt++)
+                // Avoid recycling one transport's port-zero choices when the other rejects them.
+                int port = RandomNumberGenerator.GetInt32(1024, 65536);
+                if (!candidates.Add(port))
+                    continue;
+
+                using var listener = new TcpListener(IPAddress.Any, port)
                 {
-                    var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
-                    {
-                        ExclusiveAddressUse = true
-                    };
-                    // Retain rejected candidates so UDP port-zero allocation cannot recycle them.
-                    reservations.Add(udp);
-                    udp.Bind(new IPEndPoint(IPAddress.Any, 0));
-                    int port = ((IPEndPoint)udp.LocalEndPoint).Port;
-                    using var listener = new TcpListener(IPAddress.Any, port)
-                    {
-                        ExclusiveAddressUse = true
-                    };
-                    try
-                    {
-                        listener.Start();
-                        return port;
-                    }
-                    catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
-                    {
-                        lastConflict = ex;
-                    }
+                    ExclusiveAddressUse = true
+                };
+                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    ExclusiveAddressUse = true
+                };
+                try
+                {
+                    listener.Start();
+                    udp.Bind(new IPEndPoint(IPAddress.Any, port));
+                    return port;
                 }
-                throw new IOException("Could not find a proxy port available for both TCP and UDP.", lastConflict);
-            }
-            finally
-            {
-                foreach (Socket reservation in reservations)
+                catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
                 {
-                    reservation.Dispose();
+                    lastConflict = ex;
                 }
             }
+            throw new IOException(
+                $"Could not find a proxy port available for both TCP and UDP. Checked ports: {string.Join(", ", candidates)}.",
+                lastConflict);
         }
 
         internal static X509Certificate2 CreateCertificate()
