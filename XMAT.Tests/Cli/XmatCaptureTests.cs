@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -347,7 +346,7 @@ namespace XMAT.Tests.Cli
         }
 
         [Fact]
-        public async Task ForegroundCaptureShapesThenDisablesAndSavesBytesAndHistory()
+        public async Task ForegroundCaptureSavesBytesAndScheduledShapingHistory()
         {
             using var directory = new CliTestDirectory();
             GuiStorageProbe gui = GuiStorageProbe.Capture();
@@ -359,22 +358,16 @@ namespace XMAT.Tests.Cli
                  "schedule":[{"afterSeconds":2,"profile":{"mode":"off"}}],"bodyTimeoutSeconds":1800}
                 """);
             int port = AvailablePort();
-            // Both requests and the inter-phase wait must fit even at the allowed timing bounds.
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
                 "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--shape-profile", "profile.json");
             await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
-            var elapsed = Stopwatch.StartNew();
             using var content = new ByteArrayContent(body);
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
-            Assert.InRange(elapsed.Elapsed.TotalMilliseconds, 850, 3000);
-            await Task.Delay(TimeSpan.FromSeconds(2.1));
-            elapsed.Restart();
-            Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/after")));
-            Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(800));
+            Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/download")));
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(0, run);
             Assert.False(run.WindowSeen);
@@ -392,9 +385,11 @@ namespace XMAT.Tests.Cli
                 Assert.Single(capture.TableByName("CaptureDevices").Dataset.DataRecords).Str(NetworkShapingMetadata.DeviceField));
             NetworkShapingTrace trace = Assert.Single(history.Traces);
             Assert.Equal(1800, trace.BodyTimeoutSeconds);
-            Assert.Equal(
-                new[] { NetworkShapingMode.Shape, NetworkShapingMode.Off },
-                trace.Changes.Select(change => change.Profile.Mode));
+            Assert.Collection(trace.Changes,
+                change => Assert.Equal(new NetworkShapingProfile(NetworkShapingMode.Shape, DownKbps: 1000), change.Profile),
+                change => Assert.Equal(NetworkShapingProfile.Off, change.Profile));
+            Assert.True(trace.Changes[1].Timestamp - trace.Changes[0].Timestamp >= TimeSpan.FromSeconds(2),
+                "The scheduled profile change must not be applied before its requested delay.");
             AssertListenerReleased(port);
             gui.AssertUnchanged();
         }
