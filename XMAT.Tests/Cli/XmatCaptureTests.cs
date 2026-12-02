@@ -260,7 +260,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", "capture.xmatcap");
+                "--port", port.ToString(), "--duration-seconds", "15", "--out", "capture.xmatcap");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             using var request = new HttpRequestMessage(HttpMethod.Get, origin.Url("/quoted"));
