@@ -241,6 +241,7 @@ namespace XMAT.Tests.Proxy
         {
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
             await _proxy.StopProxyAsync();
+            _port = ProxyTestHarness.GetAvailableProxyPort();
             using var occupied = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
             {
                 ExclusiveAddressUse = true
@@ -343,9 +344,48 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public async Task NativeHttp3_ImmediateSamePortRestartServesQuicTrafficRepeated10Times()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            await using var origin = await StartHttp3OriginAsync();
+            for (int cycle = 0; cycle < 10; cycle++)
+            {
+                if (cycle != 0)
+                {
+                    await _proxy.StartProxyAsync(new WebServiceProxyOptions
+                    {
+                        Port = _port,
+                        ListenAddress = IPAddress.Loopback,
+                        LogFilePath = _logPath,
+                        CurrentLogLevel = LogLevel.DEBUG
+                    }).WaitAsync(timeout.Token);
+                }
+
+                using HttpClient client = CreateNativeClient();
+                using HttpRequestMessage request = CreateNativeRequest(origin.Port, path: $"/restart-{cycle}");
+                using HttpResponseMessage response = await client.SendAsync(request, timeout.Token);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                Assert.Equal(HttpVersion.Version30, response.Version);
+                Assert.Equal("HTTP/3", response.Headers.GetValues("X-Origin-Protocol").Single());
+                Assert.Equal("native-origin", await response.Content.ReadAsStringAsync(timeout.Token));
+                await _proxy.StopProxyAsync().WaitAsync(timeout.Token);
+                Assert.Equal(ProxyState.Stopped, _proxy.State);
+                Assert.False(_proxy.HasOutstandingResources);
+            }
+
+            Assert.Equal(Enumerable.Range(0, 10).Select(cycle => $"/restart-{cycle}"),
+                _requests.Select(request => request.Path));
+            Assert.Equal(10, _responses.Count);
+            Assert.All(_requests, request => Assert.Equal("HTTP/3", request.Version));
+            Assert.All(_responses, response => Assert.Equal("HTTP/3", response.Version));
+            Assert.Equal(10, origin.Requests.Count);
+        }
+
+        [Fact]
         public async Task NativeHttp3_UdpBindFailureRollsBackTheTcpListener()
         {
             await _proxy.StopProxyAsync();
+            _port = ProxyTestHarness.GetAvailableProxyPort();
             using var occupied = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
             {
                 ExclusiveAddressUse = true
