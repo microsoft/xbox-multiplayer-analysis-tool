@@ -18,14 +18,7 @@ namespace XMAT.Tests.Proxy
     {
         private const string LogName = "xmat-lifecycle-tests.log";
 
-        private static int GetFreePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
+        private static int GetFreePort() => ProxyTestHarness.GetAvailableProxyPort();
 
         private static WebServiceProxyOptions Options(int port) => new()
         {
@@ -128,6 +121,12 @@ namespace XMAT.Tests.Proxy
                 Assert.Equal("origin-ok", await client.GetStringAsync($"http://127.0.0.1:{origin.Port}/r{cycle}"));
                 await proxy.StopProxyAsync();
                 Assert.Equal(ProxyState.Stopped, proxy.State);
+
+                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    ExclusiveAddressUse = true
+                };
+                udp.Bind(new IPEndPoint(IPAddress.Any, port));
             }
         }
 

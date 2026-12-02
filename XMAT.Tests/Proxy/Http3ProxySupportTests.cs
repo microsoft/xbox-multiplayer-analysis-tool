@@ -38,10 +38,7 @@ namespace XMAT.Tests.Proxy
         {
             Assert.True(QuicListener.IsSupported && QuicConnection.IsSupported,
                 "Native HTTP/3 tests require a QUIC-capable Windows installation and MsQuic.");
-            using var reservation = new TcpListener(IPAddress.Loopback, 0);
-            reservation.Start();
-            _port = ((IPEndPoint)reservation.LocalEndpoint).Port;
-            reservation.Stop();
+            _port = ProxyTestHarness.GetAvailableProxyPort();
             _proxy.InterceptedCertificateOverride = _ => _certificate;
             _proxy.ReceivedWebRequest += (_, args) => _requests.Enqueue(args.Request);
             _proxy.ReceivedWebResponse += (_, args) => _responses.Enqueue(args.Response);

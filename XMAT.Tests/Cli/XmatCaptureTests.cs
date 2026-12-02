@@ -172,9 +172,10 @@ namespace XMAT.Tests.Cli
             await using var origin = await LoopbackOrigin.StartAsync(
                 context => context.Response.Body.WriteAsync(body).AsTask(), useTls: true, useHttp3: httpVersion == 3);
             int port = AvailablePort();
+            // Leave room for readiness (15s) and the request (10s) before timed shutdown.
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", httpVersion == 3 ? "10" : "3", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", "30", "--out", "capture.xmatcap",
                 "--root-pfx", "root.pfx", "--down-kbps", "1000");
             await child.WaitForCaptureReadinessAsync();
             using var client = httpVersion == 3 ? new HttpClient(new HttpClientHandler
@@ -182,6 +183,7 @@ namespace XMAT.Tests.Cli
                 UseProxy = false,
                 ServerCertificateCustomValidationCallback = (_, _, _, _) => true
             }) : Client(port);
+            client.Timeout = TimeSpan.FromSeconds(10);
             using var message = new HttpRequestMessage(HttpMethod.Post,
                 httpVersion == 3 ? $"https://127.0.0.1:{port}/secure" : origin.Url("/secure"))
             {
@@ -443,12 +445,7 @@ namespace XMAT.Tests.Cli
         })
         { Timeout = TimeSpan.FromSeconds(10) };
 
-        private static int AvailablePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            return ((IPEndPoint)listener.LocalEndpoint).Port;
-        }
+        private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 
         private static void AssertListenerReleased(int port)
         {

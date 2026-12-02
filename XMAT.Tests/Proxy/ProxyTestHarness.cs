@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Connections;
@@ -189,6 +190,30 @@ namespace XMAT.Tests.Proxy
             await _intercepted.DisposeAsync();
             _upstream.Dispose();
             _certificate.Dispose();
+        }
+
+        internal static int GetAvailableProxyPort()
+        {
+            for (int attempt = 0; attempt < 32; attempt++)
+            {
+                using var listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    ExclusiveAddressUse = true
+                };
+                try
+                {
+                    udp.Bind(new IPEndPoint(IPAddress.Any, port));
+                    return port;
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+                {
+                    continue;
+                }
+            }
+            throw new IOException("Could not find a proxy port available for both TCP and UDP.");
         }
 
         internal static X509Certificate2 CreateCertificate()
