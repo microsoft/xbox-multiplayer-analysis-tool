@@ -59,9 +59,6 @@ Every new event must use fixed enums/explicit attribute mappings. Never add arbi
 exception objects, URLs, paths, traffic contents, or environment resource detectors. Preserve capture and
 analysis behavior. Verify both generated contracts and serialized payloads without production upload;
 SDK-added common fields and health events remain subject to SDK-team confirmation.
-`XMAT\Data\TelemetryUsage.kql` contains aggregate query templates against an owner-provided normalized
-`XmatTelemetry` view; its column mapping and deployment require the destination owner's approval.
-
 # Headless Parity
 
 Every capability that is not purely presentation must also work without the GUI, through the command-line tool

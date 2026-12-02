@@ -363,32 +363,8 @@ This is an illustrative wire event with **synthetic identifiers**:
 ```
 
 Register all 11 fully qualified event names with the shared attribute schema and optional fields above.
-Collector table names may replace dots with underscores and change casing; confirm the actual ingestion
-mapping with the data-source owner rather than assuming the original event name is the table name.
-Live collection requires an approved build and explicit user consent. The authorized shared team key does
-not establish the business-event destination or verify SDK-added fields.
-Local samples do not satisfy those approval gates.
-
-`XMAT\Data\TelemetryUsage.kql` expects an owner-defined normalized `XmatTelemetry` view. The collector
-mapping below is a provisional query contract, not a verified SDK ingestion layout:
-
-| Normalized column | Collector source | Local-sample source |
-|---|---|---|
-| `Timestamp` | `time` | `time` |
-| `EventName` | Suffix of `name` after `Microsoft.Gaming.Tooling.XMAT.` | Same |
-| `AppVersion` | `ext.app.ver` | `resources["ext.app.ver"]` |
-| `BuildChannel` | `data.BuildChannel` | `resources.BuildChannel` |
-| `SessionId`, `Feature`, `Operation`, `Outcome`, `DurationMs`, `Count`, `Stage`, `CaptureOrigin` | Corresponding `data` field | Same |
-
-The templates intentionally filter to `BuildChannel = Public`; local sample data will not appear in those
-results unless you deliberately adapt a query for local testing. Never relabel local samples as production.
-Launch and rolling-activity counts use session IDs, not devices or people. Returning-machine and
-machine-retention metrics are unavailable without a persistent identifier.
-Daily adoption joins feature events to their session's observed launch, so a session spanning midnight
-stays in its launch-day cohort. Analysis funnels distinguish live (`User`/`Restored`) from `Imported`
-origins; a mixed session is credited to both only if it analyzed both origins. These are session-level
-conversions, not proof that a particular captured request was analyzed. Loaded-file analysis does not
-count as live-capture conversion.
+Live collection requires explicit user consent. The authorized shared team key does not establish
+the business-event destination or verify SDK-added fields.
 
 ### Collector traffic and report navigation
 
@@ -531,25 +507,7 @@ be local-only and must cover SDK-added fields as well as XMAT's explicit attribu
   mode is saved in user preferences (upload consent is separate). Stop samples by closing
   that app launch. Delete only the specific sample file you generated when no longer needed.
 
-## Validating on the backend
-
-Build with `-p:TelemetryBuildChannel=Test` for backend validation. Choose **Yes** on first-run consent or
-under **Options > Product Telemetry**. Ordinary builds use `Public` unless another channel is specified.
-`Test` labels events; it does not change the destination. Do not copy the SDK's default key into source or logs,
-or distribute binaries until the feed owners confirm redistribution terms.
-
-The 11 business event names are `Microsoft.Gaming.Tooling.XMAT.` followed by `AppLaunched`, `AppReady`,
-`AppClosed`, `FeatureUsed`, `OperationStarted`, `OperationCompleted`, `OperationStage`,
-`CaptureFirstData`, `Counter`, `SessionSummary`, or `UnhandledFailure`. Filter the common
-`BuildChannel` field to `Test`. Common payload fields include `SchemaVersion`, `SessionId`, feature,
-operation, outcome, error category, durations, counts, buckets, app and OS metadata, and optional
-operation ID, capture context and host sandbox.
-
-Use the Gaming database on `https://gaming.westus.kusto.windows.net`; see the SDK health queries in
-`XMAT\Data\TelemetryUsage.kql`. Client lifecycle and drop/failure health records demonstrate SDK activity,
-not successful business-event delivery. The pass-through business-event table is not known: ask
-`[Xbox]\XBOX-Telemetry Reviewers` which table receives the XMAT events and request Gaming access. The
-business-event query in that file is a placeholder until the team confirms its table and columns.
+## Telemetry diagnostics
 
 For local diagnostics, capture Windows debug output with a debugger or Sysinternals DebugView and filter
 for `XMAT telemetry:`. `InitializationFailed` indicates SDK/environment initialization failed;
