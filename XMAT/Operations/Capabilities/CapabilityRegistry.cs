@@ -18,6 +18,10 @@ namespace XMAT.Operations.Capabilities
         internal const string MarkCaptureTextOperation = "XMAT.Operations.CaptureFiles.MarkCaptureTextOperation";
         internal const string FilterCaptureSessionsOperation = "XMAT.Operations.Captures.FilterCaptureSessionsOperation";
         internal const string ExportCaptureSessionsOperation = "XMAT.Operations.Export.ExportCaptureSessionsOperation";
+        internal const string CaptureProxyRoute =
+            "capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] " +
+            "[--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N] " +
+            "[--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]";
 
         private const string Owner = "XMAT-021";
         private const string MainWindowXaml = "Windows/MainWindow.xaml";
@@ -30,6 +34,7 @@ namespace XMAT.Operations.Capabilities
         private const string SourceAddressXaml = "Engines/WebServiceProxy/Windows/SourceAddressWindow.xaml";
         private const string PortChangeXaml = "Engines/WebServiceProxy/Windows/ProxyPortChangeWindow.xaml";
         private const string BlockListXaml = "Engines/WebServiceProxy/Views/BlockListView.xaml";
+        private const string AutoResponderXaml = "Engines/WebServiceProxy/Views/AutoResponderView.xaml";
         private const string BypassListXaml = "Engines/WebServiceProxy/Views/BypassListView.xaml";
         private const string CaptureViewXaml = "Engines/WebServiceProxy/Views/CaptureConnectionView.xaml";
         private const string HostListManagerXaml = "Engines/WebServiceProxy/Windows/HostListManagerWindow.xaml";
@@ -151,8 +156,10 @@ namespace XMAT.Operations.Capabilities
                     Click(AddDeviceXaml, "OkButton_Click"),
                     EnumValue(CaptureTypeEnum, "WebProxy"),
                 }),
-            Capability.Planned(
-                "capture.generic", "Capture an explicit-proxy (generic) device", "S5", Owner,
+            Capability.Supported(
+                "capture.generic", "Capture an explicit-proxy (generic) device", "S5",
+                cli: CaptureProxyRoute,
+                operation: "XMAT.Operations.Captures.CaptureProxyOperation",
                 gui: new[] { EnumValue(DeviceTypeEnum, "GenericProxyDevice") }),
             Capability.Planned(
                 "capture.local-pc", "Capture this PC", "S6", Owner,
@@ -221,6 +228,18 @@ namespace XMAT.Operations.Capabilities
             Capability.Planned(
                 "script.validate", "Validate a capture script without running it", "S8a", Owner,
                 gui: new[] { Command(ScriptCommandsPrefix + "ValidateScript") }),
+            Capability.Planned(
+                "capture.auto-responder", "Mock proxy responses with ordered rules", "S8a", Owner,
+                gui: new[]
+                {
+                    Click(AutoResponderXaml, "Add_Click"),
+                    Click(AutoResponderXaml, "Update_Click"),
+                    Click(AutoResponderXaml, "Remove_Click"),
+                    Click(AutoResponderXaml, "BodyFile_Click"),
+                    Click(AutoResponderXaml, "CapturedResponse_Click"),
+                    Click(AutoResponderXaml, "Save_Click"),
+                    Click(AutoResponderXaml, "Load_Click"),
+                }),
             // The lists last only for the session, but they change what the proxy captures, so they are not
             // presentation.
             Capability.Planned(
@@ -249,6 +268,16 @@ namespace XMAT.Operations.Capabilities
                     Preference(ProxyPreferences, "AutoStreamMediaAndEvents"),
                     Preference(ProxyPreferences, "StreamAllResponses"),
                     Preference(ProxyPreferences, "CaptureLimitMegabytes"),
+                }),
+            Capability.Supported(
+                "capture.network-shaping", "Shape capture bandwidth and latency", "S8a",
+                cli: CaptureProxyRoute,
+                operation: "XMAT.Operations.Captures.SetNetworkShapingOperation",
+                gui: new[]
+                {
+                    Command(ProxyCommandsPrefix + "NetworkShaping"),
+                    Window("XMAT.WebServiceCapture.NetworkShapingWindow"),
+                    Click("Engines/WebServiceProxy/Windows/NetworkShapingWindow.xaml", "Apply_Click"),
                 }),
 
             // Replay sends captured requests again, as captured or edited, from this PC through the shared ReplaySender,

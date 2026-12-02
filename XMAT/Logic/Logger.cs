@@ -67,8 +67,6 @@ namespace XMAT
                         {
                             foreach (string line in lines.GetConsumingEnumerable())
                             {
-                                if (level < CurrentLogLevel)
-                                    continue;
                                 writer.WriteLine(line);
                             }
                         }
@@ -84,6 +82,10 @@ namespace XMAT
 
         internal void Log(int id, LogLevel level, string value)
         {
+            if (level < CurrentLogLevel)
+            {
+                return;
+            }
             lock (_lifetimeLock)
             {
                 // Calls made during or after shutdown are intentionally ignored, before the queue is touched.
