@@ -84,16 +84,18 @@ namespace XMAT.Tests
             await using var fixture = new HostInstallation();
             await fixture.Store.SaveAsync(new() { Enabled = true }, 0);
             var start = new ProcessStartInfo(Path.Combine(fixture.Path, "XboxMultiplayerAnalysisTool.exe"))
-            { UseShellExecute = false, CreateNoWindow = true };
+            { UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true };
             foreach (var argument in new[] { "--agent-host", "--instance", Guid.NewGuid().ToString("D"), "--mode", "headless" })
                 start.ArgumentList.Add(argument);
             using var process = Process.Start(start);
+            var stderr = process.StandardError.ReadToEndAsync();
             fixture.Track(process);
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
             AgentInstanceRecord instance;
             while ((instance = fixture.Instances.Select().Instance) == null)
             {
-                Assert.False(process.HasExited, "The isolated test runtime exited before readiness.");
+                if (process.HasExited)
+                    Assert.Fail($"The isolated test runtime exited before readiness (exit {process.ExitCode}): {await stderr}");
                 await Task.Delay(20, timeout.Token);
             }
             fixture.Own(instance);
