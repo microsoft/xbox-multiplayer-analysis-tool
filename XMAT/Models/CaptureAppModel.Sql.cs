@@ -22,9 +22,10 @@ namespace XMAT.Models
                 if (_sqlQueryWorkspace == null)
                 {
                     _sqlQueryWorkspace = new(CaptureQueries, _dispatcher,
-                        () => CanBeginCaptureDataOperation && !IsCaptureFileLoadRunning,
+                        () => CanModifyCaptureData && !IsCaptureFileLoadRunning,
                         source => source.Kind == QuerySourceKind.Loaded ? LoadedCaptureFilePath : null,
-                        () => [LoadedCaptureFilePath]);
+                        () => [LoadedCaptureFilePath],
+                        () => !IsAnyCaptureRunning);
                     PropertyChanged += SqlWorkspace_CapturePropertyChanged;
                 }
                 return _sqlQueryWorkspace;

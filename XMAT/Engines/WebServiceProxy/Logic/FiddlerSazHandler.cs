@@ -62,6 +62,9 @@ namespace XMAT.WebServiceCapture
         private const string RequestTimestampFlag = "x-xmat-request-timestamp";
         private const string ResponseTimestampFlag = "x-xmat-response-timestamp";
         private const string SchemeFlag = "x-xmat-scheme";
+        private const string RequestTargetFormFlag = "x-xmat-request-target-form";
+        private const string RequestHostFlag = "x-xmat-request-host";
+        private const string RequestPortFlag = "x-xmat-request-port";
         private const string RequestPathFlag = "x-xmat-request-path";
         private const string ClientIpFlag = "x-xmat-clientip";
 
@@ -182,6 +185,7 @@ namespace XMAT.WebServiceCapture
             string scheme = string.Empty;
             string hostAndPort = string.Empty;
             string targetAuthority = null;
+            bool originTargetRestored = false;
             string method = string.Empty;
             string call = string.Empty;
             string requestHeaders = string.Empty;
@@ -234,10 +238,12 @@ namespace XMAT.WebServiceCapture
                         return null;
                     }
 
+                    var originalHeaderLines = HasOriginTargetFlag(xmldata) ? new StringBuilder() : null;
                     SazHeaderFields reqHeaders = ReadHeaders(
                         cFile,
                         ref requestHeaderBytes,
-                        ref skippedMalformedHeaderLines);
+                        ref skippedMalformedHeaderLines,
+                        originalHeaderLines);
                     string host = reqHeaders["Host"];
 
                     // REQUEST BODY
@@ -245,6 +251,7 @@ namespace XMAT.WebServiceCapture
 
                     // REQUEST HEADERS, as the export wrote them
                     requestHeaders = $"{firstLine}\r\n{reqHeaders}";
+                    string originalHeaders = originalHeaderLines == null ? null : $"{firstLine}\r\n{originalHeaderLines}";
                     if (requestEncoding == HeaderEncodingHint.Utf8)
                     {
                         if (TryDecodeUtf8(requestHeaders, out string decoded))
@@ -253,11 +260,22 @@ namespace XMAT.WebServiceCapture
                             requestHeaders = decoded;
                             _ = TryDecodeUtf8(firstLine, out firstLine);
                             _ = TryDecodeUtf8(host, out host);
+                            if (originalHeaders != null && !TryDecodeUtf8(originalHeaders, out originalHeaders))
+                                originalHeaders = null;
                         }
                         else
                         {
                             headersLost = true;
+                            originalHeaders = null;
                         }
+                    }
+                    if (originalHeaders != null &&
+                        TryRestoreOriginTarget(originalHeaders, out string restoredHeaders, out string restoredScheme))
+                    {
+                        requestHeaders = restoredHeaders;
+                        firstLine = requestHeaders[..requestHeaders.IndexOf("\r\n", StringComparison.Ordinal)];
+                        scheme = restoredScheme;
+                        originTargetRestored = true;
                     }
                     hostAndPort = host;
 
@@ -341,6 +359,8 @@ namespace XMAT.WebServiceCapture
             // Header lines this import left out could hold a secret that the other message echoes.
             headersLost |= skippedMalformedHeaderLines > 0;
             var provenanceFlags = new List<string>();
+            string exactHost = null;
+            string exactPort = null;
             if (metadataText != null)
             {
                 // Metadata that couldn't be read as XML above fails the frame here.
@@ -443,6 +463,10 @@ namespace XMAT.WebServiceCapture
                 }
                 string exactScheme = xmatFlags.GetValueOrDefault(SchemeFlag);
                 scheme = Uri.CheckSchemeName(exactScheme) ? exactScheme : scheme;
+                if (originTargetRestored)
+                {
+                    TryReadRecordedAuthority(xmatFlags, out exactHost, out exactPort);
+                }
                 string exactPath = xmatFlags.GetValueOrDefault(RequestPathFlag);
                 call = string.IsNullOrEmpty(exactPath) ? call : exactPath;
                 string exactClientIp = xmatFlags.GetValueOrDefault(ClientIpFlag);
@@ -474,6 +498,10 @@ namespace XMAT.WebServiceCapture
                 responseBody,
                 clientIP);
             model.SetImportedIdentity(requestNumber, connectionId);
+            if (exactHost != null)
+            {
+                model.SetImportedAuthority(exactHost, exactPort);
+            }
             model.SetClientProcess(clientProcess);
             model.SetResponseCaptureDetails(responseTrailers, responseBodyTruncatedAt);
             // What the archive carries never clears what this import observed, and an archive that carries nothing leaves
@@ -483,6 +511,142 @@ namespace XMAT.WebServiceCapture
                 ReadHeaderProvenance(provenanceFlags)));
 
             return model;
+        }
+
+        private static bool HasOriginTargetFlag(XDocument metadata)
+        {
+            bool found = false;
+            foreach (XElement flag in (metadata?.Element("Session")?.Element("SessionFlags")?.Descendants() ??
+                Enumerable.Empty<XElement>()).Where(flag => (string)flag.Attribute("N") == RequestTargetFormFlag))
+            {
+                if ((string)flag.Attribute("V") != "origin")
+                    return false;
+                found = true;
+            }
+            return found;
+        }
+
+        private static bool TryReadRecordedAuthority(
+            IReadOnlyDictionary<string, string> flags, out string host, out string port)
+        {
+            host = null;
+            port = null;
+            if (!flags.TryGetValue(RequestHostFlag, out string storedHost) || storedHost == null ||
+                !flags.TryGetValue(RequestPortFlag, out string storedPort) || storedPort == null ||
+                storedHost != storedHost.Trim() ||
+                (storedHost.Length != 0 &&
+                    !StoredAuthority.TryParse(StoredAuthority.Format(storedHost, null), out _, out _)) ||
+                (storedPort.Length != 0 &&
+                    (!int.TryParse(storedPort, NumberStyles.None, CultureInfo.InvariantCulture, out int number) ||
+                        number is < 1 or > 65535)))
+            {
+                return false;
+            }
+            host = storedHost;
+            port = storedPort;
+            return true;
+        }
+
+        // Only insert/remove the authority prefix: Uri's normalized PathAndQuery would change stored escapes and segments.
+        private static bool TryMakeAbsoluteTarget(string headers, string scheme, out string rewritten)
+        {
+            rewritten = headers;
+            if (!IsHttpScheme(scheme) ||
+                !TryRequestTargetBounds(headers, out int start, out int length) ||
+                headers[start] != '/' ||
+                !TryRequestHost(headers, out string authority))
+            {
+                return false;
+            }
+            string prefix = scheme + "://" + authority;
+            string target = headers.Substring(start, length);
+            if (!IsValidExportTarget(prefix + target, authority))
+                return false;
+            rewritten = headers.Insert(start, prefix);
+            return true;
+        }
+
+        private static bool TryRestoreOriginTarget(string headers, out string restored, out string scheme)
+        {
+            restored = headers;
+            scheme = null;
+            if (!TryRequestTargetBounds(headers, out int start, out int length) ||
+                !TryRequestHost(headers, out string authority))
+            {
+                return false;
+            }
+            string target = headers.Substring(start, length);
+            int delimiter = target.IndexOf("://", StringComparison.Ordinal);
+            if (delimiter <= 0 || !IsHttpScheme(target[..delimiter]))
+                return false;
+            string prefix = target[..delimiter] + "://" + authority;
+            if (!target.StartsWith(prefix + "/", StringComparison.Ordinal) ||
+                !IsValidExportTarget(target, authority))
+            {
+                return false;
+            }
+            restored = headers.Remove(start, prefix.Length);
+            scheme = target[..delimiter];
+            return true;
+        }
+
+        private static bool IsHttpScheme(string scheme) =>
+            string.Equals(scheme, "http", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(scheme, "https", StringComparison.OrdinalIgnoreCase);
+
+        private static bool IsValidExportTarget(string target, string authority) =>
+            authority.AsSpan().IndexOfAny("/\\?#@".AsSpan()) < 0 &&
+            StoredAuthority.TryParse(authority, out _, out _) &&
+            target.AsSpan().IndexOfAny('\\', '#') < 0 &&
+            Uri.TryCreate(target, UriKind.Absolute, out Uri uri) && uri.IsWellFormedOriginalString();
+
+        private static bool TryRequestTargetBounds(string headers, out int start, out int length)
+        {
+            start = length = 0;
+            if (string.IsNullOrEmpty(headers))
+                return false;
+            int end = headers.AsSpan().IndexOfAny('\r', '\n');
+            ReadOnlySpan<char> line = end < 0 ? headers.AsSpan() : headers.AsSpan(0, end);
+            int first = line.IndexOf(' ');
+            int last = line.LastIndexOf(' ');
+            if (first <= 0 || last <= first + 1 ||
+                !line[(last + 1)..].StartsWith("HTTP/", StringComparison.Ordinal) ||
+                line[..first].Equals("CONNECT", StringComparison.OrdinalIgnoreCase) ||
+                line[(first + 1)..last].IndexOfAny(' ', '\t') >= 0)
+            {
+                return false;
+            }
+            start = first + 1;
+            length = last - start;
+            return true;
+        }
+
+        private static bool TryRequestHost(string headers, out string authority)
+        {
+            authority = null;
+            var lines = headers.AsSpan().EnumerateLines();
+            lines.MoveNext();
+            bool previousWasHost = false;
+            while (lines.MoveNext())
+            {
+                ReadOnlySpan<char> line = lines.Current;
+                if (line.IsEmpty)
+                    break;
+                if (line[0] is ' ' or '\t')
+                {
+                    if (previousWasHost)
+                        return false;
+                    continue;
+                }
+                int colon = line.IndexOf(':');
+                previousWasHost = colon > 0 && line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase);
+                if (!previousWasHost)
+                    continue;
+                if (authority != null)
+                    return false;
+                authority = line[(colon + 1)..].Trim(" \t").ToString();
+            }
+            return !string.IsNullOrEmpty(authority);
         }
 
         // The x-xmat-headers-uninspectable flags of a frame: none is an unknown history; one value, or repeats of it, is
@@ -861,7 +1025,8 @@ namespace XMAT.WebServiceCapture
         private static SazHeaderFields ReadHeaders(
             BinaryReader reader,
             ref int rawHeaderBytes,
-            ref int skippedMalformedHeaderLines)
+            ref int skippedMalformedHeaderLines,
+            StringBuilder originalLines = null)
         {
             var headers = new SazHeaderFields();
             var headerLines = 0;
@@ -872,12 +1037,18 @@ namespace XMAT.WebServiceCapture
                     ConsumeHeaderSeparator(
                         reader,
                         ref rawHeaderBytes);
+                    originalLines?.Append("\r\n");
                     return headers;
                 }
 
+                int beforeBytes = rawHeaderBytes;
                 string line = ReadHeaderLine(
                     reader,
                     ref rawHeaderBytes);
+                originalLines?.Append(line);
+                // ReadLine retains a terminal CRLF at EOF but strips one when more bytes follow it.
+                if (rawHeaderBytes - beforeBytes > line.Length)
+                    originalLines?.Append("\r\n");
                 if (IsBlankHeadLine(line))
                 {
                     return headers;
@@ -1347,7 +1518,18 @@ namespace XMAT.WebServiceCapture
                     metadata.SetExact(ResponseTrailersFlag, responseTrailers);
                 }
 
-                byte[] requestHeaderBytes = HeaderBytes(request.Headers, out bool requestUtf8);
+                string exportedRequestHeaders = request.Headers;
+                if (!string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
+                    TryMakeAbsoluteTarget(request.Headers, scheme, out exportedRequestHeaders))
+                {
+                    metadata.SessionFlags[RequestTargetFormFlag] = "origin";
+                    if (!_sanitized)
+                    {
+                        metadata.SessionFlags[RequestHostFlag] = Text(values, WebServiceCaptureMethod.FieldKey_RequestHost);
+                        metadata.SessionFlags[RequestPortFlag] = Text(values, WebServiceCaptureMethod.FieldKey_RequestPort);
+                    }
+                }
+                byte[] requestHeaderBytes = HeaderBytes(exportedRequestHeaders, out bool requestUtf8);
                 byte[] responseHeaderBytes = null;
                 var responseUtf8 = false;
                 if (response is { } answered)

@@ -449,6 +449,8 @@ namespace XMAT.WebServiceCapture
         // The application's session host lists; stable for the controller's lifetime.
         public HostListPolicy HostListPolicy { get; }
         public BlockListModel BlockList => HostListPolicy.BlockList;
+
+        public AutoResponderRules AutoResponder { get; } = new();
         public BypassListModel BypassList => HostListPolicy.BypassList;
         public WebSocketMessageModel SelectedWebSocketMessage
         {
@@ -913,6 +915,7 @@ namespace XMAT.WebServiceCapture
             proxy.WebResponsePolicyAsync = WebProxy_ReceivedWebResponseAsync;
             if (proxy is WebServiceProxy streamingProxy)
             {
+                streamingProxy.AutoResponder = AutoResponder;
                 streamingProxy.WebResponseProgressAsync = WebProxy_WebResponseProgressAsync;
             }
             proxy.WebSocketMessage += WebProxy_WebSocketMessage;
@@ -2092,10 +2095,19 @@ namespace XMAT.WebServiceCapture
                         _captureCallbacks.ActiveOperationCount,
                         _uiUpdateQueue.PendingCount));
 
-                    var completed = await Task.WhenAny(
-                        callbacksDrained,
-                        timeoutTask,
-                        Task.Delay(ProgressUpdateInterval, timerCancellation.Token));
+                    using var updateCancellation = new CancellationTokenSource();
+                    Task completed;
+                    try
+                    {
+                        completed = await Task.WhenAny(
+                            callbacksDrained,
+                            timeoutTask,
+                            Task.Delay(ProgressUpdateInterval, updateCancellation.Token));
+                    }
+                    finally
+                    {
+                        await updateCancellation.CancelAsync();
+                    }
                     if (completed == timeoutTask)
                     {
                         throw new TimeoutException();
@@ -2170,25 +2182,24 @@ namespace XMAT.WebServiceCapture
             IProgress<WebProxyStopProgress> progress,
             Stopwatch stopStopwatch)
         {
-            using var timerCancellation = new CancellationTokenSource();
-            try
+            while (!uiUpdatesDrained.IsCompleted)
             {
-                while (!uiUpdatesDrained.IsCompleted)
+                progress?.Report(new WebProxyStopProgress(
+                    WebProxyStopPhase.DrainingUiUpdates,
+                    stopStopwatch.Elapsed,
+                    0,
+                    _uiUpdateQueue.PendingCount));
+                using var updateCancellation = new CancellationTokenSource();
+                try
                 {
-                    progress?.Report(new WebProxyStopProgress(
-                        WebProxyStopPhase.DrainingUiUpdates,
-                        stopStopwatch.Elapsed,
-                        0,
-                        _uiUpdateQueue.PendingCount));
-
                     await Task.WhenAny(
                         uiUpdatesDrained,
-                        Task.Delay(ProgressUpdateInterval, timerCancellation.Token));
+                        Task.Delay(ProgressUpdateInterval, updateCancellation.Token));
                 }
-            }
-            finally
-            {
-                await timerCancellation.CancelAsync();
+                finally
+                {
+                    await updateCancellation.CancelAsync();
+                }
             }
 
             await uiUpdatesDrained;

@@ -5,12 +5,50 @@
 using System.Text;
 using XMAT.AgentAccess;
 using XMAT.ApplicationServices;
+using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
+using XMAT.WebServiceCapture;
 
 namespace XMAT.Tests
 {
     public class AgentDataApplicationParityTests
     {
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RedactedProjectionUsesTrailerSecretsAndHeaderProvenance(bool uninspectable)
+        {
+            await using var runtime = new AgentRuntime();
+            var projection = new AgentCaptureProjection(new AgentDataPolicy(runtime), 1024 * 1024);
+            string[] names =
+            [
+                WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_RequestBody,
+                WebServiceCaptureMethod.FieldKey_ResponseBody,
+                WebServiceCaptureMethod.FieldKey_RequestMethod,
+                WebProxyCaptureSchema.ResponseTrailers,
+                WebProxyCaptureSchema.HeadersUninspectable,
+            ];
+            var columns = names.Select((name, index) => new QuerySchemaColumn(index, name, "TEXT", true, false, false)).ToArray();
+            var table = new QueryTable(WebServiceCaptureMethod.TableName, "table", columns);
+            const string secret = "trailer-secret-556";
+            object[] values =
+            [
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(secret)),
+                Convert.ToBase64String(Encoding.UTF8.GetBytes(secret)),
+                "GET",
+                uninspectable ? string.Empty : $"Authorization: {secret}\r\n",
+                uninspectable ? 1L : 0L,
+            ];
+            object[] result = projection.Project(table, values, CancellationToken.None);
+            Assert.Equal(string.Empty, result[5]);
+            Assert.DoesNotContain(secret, Encoding.UTF8.GetString(Convert.FromBase64String((string)result[2])));
+            Assert.DoesNotContain(secret, Encoding.UTF8.GetString(Convert.FromBase64String((string)result[3])));
+        }
+
         [Fact]
         public async Task RawDetailsRequireBothExactGrantsAndConnectionOwnershipAndBindCursorsToTheItem()
         {

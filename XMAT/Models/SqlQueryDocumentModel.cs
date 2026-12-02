@@ -94,9 +94,9 @@ namespace XMAT.Models
         public int MaximumResultMiB { get => _maximumResultMiB; set => SetProperty(ref _maximumResultMiB, value); }
         public bool IsBusy => _isBusy;
         public bool CanEditFiles => !_disposed && !_isBusy && !_suspended;
-        public bool CanRun => CanEditFiles && _workspace.CanSnapshot && _selectedSource?.IsAvailable == true &&
+        public bool CanRun => CanEditFiles && _workspace.CanSnapshotSource(_selectedSource) && _selectedSource?.IsAvailable == true &&
             !string.IsNullOrWhiteSpace(Text);
-        public bool CanRefreshSchema => CanEditFiles && _workspace.CanSnapshot && _selectedSource?.IsAvailable == true;
+        public bool CanRefreshSchema => CanEditFiles && _workspace.CanSnapshotSource(_selectedSource) && _selectedSource?.IsAvailable == true;
         public bool CanCancel => _isBusy && !_isCancelling;
         public bool CanReadResult => CanEditFiles && _result != null;
         public bool CanExportAll => CanReadResult;
@@ -106,7 +106,7 @@ namespace XMAT.Models
         public bool InspectorHasMore => CanReadResult && _inspectorHasMore;
         public string RunAvailability => _selectedSource?.IsAvailable != true
             ? Localization.GetLocalizedString("SQL_SOURCE_REQUIRED")
-            : !_workspace.CanSnapshot
+            : !_workspace.CanSnapshotSource(_selectedSource)
                 ? Localization.GetLocalizedString("SQL_STOP_CAPTURES")
                 : Localization.GetLocalizedString("SQL_RUN_TOOLTIP");
         public string MessageText { get => _messageText; private set => SetProperty(ref _messageText, value); }
@@ -205,7 +205,7 @@ namespace XMAT.Models
 
         public Task<bool> RefreshSchemaAsync() => _workspace.InvokeAsync(() =>
         {
-            if (!CanEditFiles || !_workspace.CanSnapshot || _selectedSource?.IsAvailable != true)
+            if (!CanEditFiles || !_workspace.CanSnapshotSource(_selectedSource) || _selectedSource?.IsAvailable != true)
             {
                 SchemaStatus = RunAvailability;
                 return Task.FromResult(false);

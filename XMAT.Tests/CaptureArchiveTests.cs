@@ -5,8 +5,10 @@
 using System.IO.Compression;
 using XMAT.DataAbstractionLayer;
 using XMAT.Models;
+using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.CaptureDeviceTestData;
 
 namespace XMAT.Tests
@@ -14,6 +16,103 @@ namespace XMAT.Tests
     [Collection(CaptureUiApplicationCollection.Name)]
     public class CaptureArchiveTests(CaptureUiApplicationFixture application)
     {
+        [Theory]
+        [InlineData(CaptureArchiveFormat.FiddlerSaz)]
+        [InlineData(CaptureArchiveFormat.SanitizedFiddlerSaz)]
+        public void SazArchivesPreserveDeviceShapingHistory(CaptureArchiveFormat format)
+        {
+            application.Run(_ =>
+            {
+                using var directory = new CaptureFileExportTests.DirectoryFixture();
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var controller = new NetworkShapingController();
+                controller.Apply(NetworkShapingProfile.Preset("min"));
+                var history = NetworkShapingMetadata.From(controller, 120);
+                var expected = NetworkShapingMetadata.Serialize(history);
+                database.CreateTable("CaptureDevices", new Field<long>("DeviceType"),
+                    new Field<string>("DeviceName"), new Field<long>("CaptureType"),
+                    new Field<string>(NetworkShapingMetadata.DeviceField));
+                database.TableByName("CaptureDevices").AddRow(0L, "first", (long)CaptureType.WebProxy, expected);
+                CaptureInvestigationTestData.AddWeb(database, 1, device: "first");
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var source = Complete(model.CaptureQueries.GetSourcesAsync()).Single();
+                var archive = Complete(model.CaptureFiles.CreateSazArchiveAsync(source.Id, format, "first", 1024 * 1024));
+                try
+                {
+                    var path = Path.Combine(directory.Path, "test.saz");
+                    using (var file = File.Create(path))
+                        Finish(archive.CopyToAsync(file, 1024 * 1024));
+                    var imported = FiddlerSazHandler.ImportSazFileWithDiagnostics(path, CancellationToken.None);
+                    Assert.Equal(expected, NetworkShapingMetadata.Serialize(imported.Shaping));
+                }
+                finally
+                {
+                    Finish(archive.DisposeAsync().AsTask());
+                    Finish(model.AgentAccess.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void DesktopSaveSupportsLongFilenameComponents()
+        {
+            application.Run(_ =>
+            {
+                using var directory = new CaptureFileExportTests.DirectoryFixture();
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var source = Complete(model.CaptureQueries.GetSourcesAsync()).Single();
+                var path = Path.Combine(directory.Path, new string('a', 220) + ".xmatcap");
+                try
+                {
+                    Finish(model.CaptureFiles.SaveDesktopAsync(source.Id, CaptureArchiveFormat.CaptureDatabase, path));
+                    Assert.True(File.Exists(path));
+                    Assert.Single(Directory.GetFiles(directory.Path));
+                }
+                finally { Finish(model.AgentAccess.DisposeAsync().AsTask()); }
+            });
+        }
+
+        [Fact]
+        public void NativeArchiveEnforcesBackupLimitBeforePublication()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                CaptureInvestigationTestData.AddWeb(database, 1, device: "first");
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var source = Complete(model.CaptureQueries.GetSourcesAsync()).Single();
+                try
+                {
+                    Assert.Equal(QueryError.ResultLimit, Assert.Throws<QueryException>(() => Complete(
+                        model.CaptureFiles.CreateArchiveAsync(source.Id, CaptureArchiveFormat.CaptureDatabase, 1))).Error);
+                    Assert.False(model.IsCaptureDataOperationRunning);
+                }
+                finally { Finish(model.AgentAccess.DisposeAsync().AsTask()); }
+            });
+        }
+
+        [Fact]
+        public void NativeArchiveCancellationReachesDatabaseBackup()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                using var cancellation = new CancellationTokenSource();
+                database.BackupFailureInjection = _ => cancellation.Cancel();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var source = Complete(model.CaptureQueries.GetSourcesAsync()).Single();
+                try
+                {
+                    Assert.ThrowsAny<OperationCanceledException>(() => Complete(
+                        model.CaptureFiles.CreateArchiveAsync(source.Id, CaptureArchiveFormat.CaptureDatabase,
+                            1024 * 1024, cancellation.Token)));
+                    Assert.False(model.IsCaptureDataOperationRunning);
+                }
+                finally { Finish(model.AgentAccess.DisposeAsync().AsTask()); }
+            });
+        }
+
         [Fact]
         public void NativeArchiveContainsAllSourceTablesAndDoesNotFollowLaterCaptureChanges()
         {

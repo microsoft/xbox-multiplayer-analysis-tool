@@ -11,6 +11,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
+using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 
@@ -102,6 +103,13 @@ namespace XMAT.AgentAccess
                     continue;
                 var name = column.Name;
                 var value = values[index];
+                if (http && name == WebProxyCaptureSchema.ResponseTrailers)
+                {
+                    output[index] = value == null ? null : string.Empty;
+                    if (value is string trailers && trailers.Length > 0)
+                        OmittedValues++;
+                    continue;
+                }
                 if (value is byte[] bytes && bytes.Length > 0)
                 {
                     output[index] = Array.Empty<byte>();
@@ -140,11 +148,16 @@ namespace XMAT.AgentAccess
             var requestBody = Index(table, WebServiceCaptureMethod.FieldKey_RequestBody);
             var responseBody = Index(table, WebServiceCaptureMethod.FieldKey_ResponseBody);
             var method = Index(table, WebServiceCaptureMethod.FieldKey_RequestMethod);
+            var trailers = Index(table, WebProxyCaptureSchema.ResponseTrailers);
+            var provenance = Index(table, WebProxyCaptureSchema.HeadersUninspectable);
             if (requestHeaders < 0 || responseHeaders < 0 || requestBody < 0 || responseBody < 0)
                 throw new QueryException(QueryError.ProjectionUnavailable, "A complete HTTP projection is unavailable.");
             var sanitizer = new SazSanitizer(cancellationToken);
             var sanitized = sanitizer.SanitizeSession(original[requestHeaders] as string, Decode(original[requestBody]),
-                original[responseHeaders] as string, Decode(original[responseBody]), method < 0 ? null : original[method] as string);
+                original[responseHeaders] as string, Decode(original[responseBody]), method < 0 ? null : original[method] as string,
+                trailers < 0 ? null : original[trailers] as string,
+                WebProxyCaptureSchema.HeaderProvenanceOf(provenance < 0 ? null :
+                    new Dictionary<string, object> { [WebProxyCaptureSchema.HeadersUninspectable] = original[provenance] }));
             output[requestHeaders] = original[requestHeaders] == null ? null : sanitized.Request.Headers ?? string.Empty;
             output[responseHeaders] = original[responseHeaders] == null ? null : sanitized.Response?.Headers ?? string.Empty;
             output[requestBody] = original[requestBody] == null ? null : Convert.ToBase64String(sanitized.Request.Body ?? []);

@@ -64,6 +64,35 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public async Task RunningCaptureBlocksActiveButNotLoadedSource()
+        {
+            var activeAvailable = false;
+            var globallyAvailable = true;
+            var sources = new Sources();
+            await using var workspace = new SqlQueryWorkspaceModel(sources,
+                canSnapshot: () => globallyAvailable, canSnapshotActive: () => activeAvailable);
+            await workspace.RefreshSourcesAsync();
+            var document = workspace.NewDocument();
+            document.Text = "SELECT 1";
+            Assert.False(document.CanRun);
+            Assert.False(document.CanRefreshSchema);
+            document.SelectedSource = workspace.Sources.Single(source => source.Kind == QuerySourceKind.Loaded);
+            Assert.True(document.CanRun);
+            Assert.True(document.CanRefreshSchema);
+            Assert.True(await document.RefreshSchemaAsync());
+            Assert.True(await document.RunAsync());
+            globallyAvailable = false;
+            workspace.NotifySnapshotAvailability();
+            Assert.False(document.CanRun);
+            Assert.False(document.CanRefreshSchema);
+            globallyAvailable = true;
+            activeAvailable = true;
+            document.SelectedSource = workspace.Sources.Single(source => source.Kind == QuerySourceKind.Active);
+            workspace.NotifySnapshotAvailability();
+            Assert.True(document.CanRun);
+        }
+
+        [Fact]
         public async Task SelectionExecutionCapturesSqlSourceOffsetAndOptionsBeforeEditingOrSourceChanges()
         {
             var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

@@ -17,6 +17,7 @@ namespace XMAT.Models
     {
         private readonly Dispatcher _dispatcher;
         private readonly Func<bool> _canSnapshot;
+        private readonly Func<bool> _canSnapshotActive;
         private readonly Func<QuerySourceDescriptor, string> _sourcePath;
         private CancellationTokenSource _sourceCancellation;
         private Task _refreshTask = Task.CompletedTask;
@@ -38,6 +39,8 @@ namespace XMAT.Models
         public ObservableCollection<SqlQueryHistoryEntry> History { get; } = [];
         public bool IsClosing => _isClosing;
         public bool CanSnapshot => !_disposed && !_isClosing && (_canSnapshot?.Invoke() ?? true);
+        internal bool CanSnapshotSource(SqlQuerySourceModel source) =>
+            CanSnapshot && (source?.Kind != QuerySourceKind.Active || (_canSnapshotActive?.Invoke() ?? true));
         public bool CanCreateDocument => !_disposed && !_isClosing;
         public string Message { get => _message; private set => SetProperty(ref _message, value); }
         public SqlQueryDocumentModel SelectedDocument
@@ -51,11 +54,13 @@ namespace XMAT.Models
             Dispatcher dispatcher = null,
             Func<bool> canSnapshot = null,
             Func<QuerySourceDescriptor, string> sourcePath = null,
-            Func<IReadOnlyList<string>> protectedPaths = null)
+            Func<IReadOnlyList<string>> protectedPaths = null,
+            Func<bool> canSnapshotActive = null)
         {
             Queries = queries ?? throw new ArgumentNullException(nameof(queries));
             _dispatcher = dispatcher;
             _canSnapshot = canSnapshot;
+            _canSnapshotActive = canSnapshotActive;
             _sourcePath = sourcePath;
             ProtectedPaths = protectedPaths;
         }

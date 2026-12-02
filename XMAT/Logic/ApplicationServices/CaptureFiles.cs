@@ -4,6 +4,7 @@
 
 using System;
 using System.IO;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
@@ -19,7 +20,7 @@ namespace XMAT.ApplicationServices
             Guid sourceId, CaptureArchiveFormat format, string path, CancellationToken cancellationToken = default)
         {
             await using var archive = await CreateArchiveAsync(sourceId, format, long.MaxValue, cancellationToken);
-            var temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), $".xmat-{Guid.NewGuid():N}.tmp");
             try
             {
                 await using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None,
@@ -49,7 +50,14 @@ namespace XMAT.ApplicationServices
                 ? sources.ReadSourceAsync<ICaptureArchive>(sourceId, database =>
                     StageAsync(sourceId, format, null, maximumBytes, path =>
                     {
-                        ((ICaptureDatabaseBackup)database).SaveToFile(path);
+                        try
+                        {
+                            ((ICaptureDatabaseBackup)database).SaveToFile(path, maximumBytes, cancellationToken);
+                        }
+                        catch (CaptureSaveException exception) when (exception.InnerException is CaptureBackupLimitException)
+                        {
+                            throw new QueryException(QueryError.ResultLimit, "The capture archive exceeds the approved output limit.");
+                        }
                         return null;
                     }, cancellationToken), cancellationToken)
                 : CreateSazArchiveAsync(sourceId, format, null, maximumBytes, cancellationToken);
@@ -73,9 +81,24 @@ namespace XMAT.ApplicationServices
                     throw new CaptureFileException(CaptureFileFailure.InvalidCapture);
                 if (dataset is not IRawCaptureDataset rawDataset)
                     throw new CaptureFileException(CaptureFileFailure.Unavailable);
+                var devices = database switch
+                {
+                    IDatabase writable when writable.TableNames().Contains("CaptureDevices") =>
+                        writable.TableByName("CaptureDevices").Dataset,
+                    IReadonlyDatabase loaded when loaded.TableNames().Contains("CaptureDevices") =>
+                        loaded.TableByName("CaptureDevices").Dataset,
+                    _ => null
+                };
+                using var deviceDataset = devices as IDisposable;
+                if (devices != null && devices is not IRawCaptureDataset)
+                    throw new CaptureFileException(CaptureFileFailure.Unavailable);
+                var deviceRows = devices is IRawCaptureDataset rawDevices
+                    ? devices.DataRecords.Select(record => new RawExportRow(default, record.RowId, 0,
+                        CaptureRawValues.Read(record, rawDevices.Columns))).ToArray()
+                    : [];
                 return StageAsync(sourceId, format, deviceName, maximumBytes, path =>
                 {
-                    using var writer = FiddlerSazHandler.CreateExportWriter(path, sanitized, expectedRows: 1);
+                    using var writer = ExportCaptureSessionsOperation.CreateSazWriter(path, sanitized, expectedRows: 1, deviceRows);
                     var records = deviceName == null ? dataset.DataRecords : dataset.DataRecordsWhen(
                         new FieldValue<string>(WebServiceCaptureMethod.FieldKey_DeviceName, deviceName));
                     foreach (var record in records)

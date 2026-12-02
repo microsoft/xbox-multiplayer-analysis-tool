@@ -13,6 +13,8 @@ using SQLitePCL;
 
 namespace XMAT.DataAbstractionLayer
 {
+    internal sealed class CaptureBackupLimitException() : IOException("The capture backup exceeds its storage limit.");
+
     internal static class SqLtDatabaseBackup
     {
         internal static void CreateSnapshot(
@@ -29,7 +31,7 @@ namespace XMAT.DataAbstractionLayer
                 cancellationToken.ThrowIfCancellationRequested();
                 using var durable = new FileStream(filepath, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
                 if (durable.Length > maximumBytes)
-                    throw new IOException("The capture backup exceeds its storage limit.");
+                    throw new CaptureBackupLimitException();
                 durable.Flush(flushToDisk: true);
             }
             catch
@@ -56,7 +58,7 @@ namespace XMAT.DataAbstractionLayer
                     cancellationToken.ThrowIfCancellationRequested();
                     result = raw.sqlite3_backup_step(backup, 128);
                     if ((long)raw.sqlite3_backup_pagecount(backup) * bytesPerPage > maximumBytes)
-                        throw new IOException("The capture backup exceeds its storage limit.");
+                        throw new CaptureBackupLimitException();
                     SqLtQuerySupport.Check(result, destination, cancellationToken);
                 } while (result != raw.SQLITE_DONE);
             }
@@ -108,7 +110,7 @@ namespace XMAT.DataAbstractionLayer
                 using (var durable = new FileStream(temporary, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
                 {
                     if (durable.Length > maximumBytes)
-                        throw new IOException("The capture backup exceeds its storage limit.");
+                        throw new CaptureBackupLimitException();
                     durable.Flush(flushToDisk: true);
                 }
                 hooks?.MoveFailureInjection?.Invoke(temporary, destinationPath);

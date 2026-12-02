@@ -502,7 +502,6 @@ namespace XMAT.Tests.Proxy
             {
                 controller.Apply(new(NetworkShapingMode.Shape, DownKbps: 1_000_000));
             }
-            await using var proxy = await StartAsync(controller);
             int heldSlots = 0;
             try
             {
@@ -516,6 +515,7 @@ namespace XMAT.Tests.Proxy
                     Assert.Equal(256, heldSlots);
                 }
 
+                await using var proxy = await StartAsync(controller);
                 using var stalled = new StalledClients();
                 for (int i = 0; i < 8; i++)
                 {

@@ -382,6 +382,12 @@ namespace XMAT.WebServiceCapture.Models
             Id = connectionId;
         }
 
+        internal void SetImportedAuthority(string host, string port)
+        {
+            Host = host;
+            Port = port;
+        }
+
         internal void SetResponseCaptureDetails(string trailers, long truncatedAt)
         {
             ResponseTrailers = trailers ?? string.Empty;

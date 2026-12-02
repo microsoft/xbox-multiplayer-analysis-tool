@@ -44,9 +44,13 @@ namespace XMAT.Operations.Export
                     };
 
         private static ICaptureExportWriter CreateSazWriter(
-            string path, bool sanitized, long expectedRows, ICaptureExportSnapshot snapshot)
+            string path, bool sanitized, long expectedRows, ICaptureExportSnapshot snapshot) =>
+            CreateSazWriter(path, sanitized, expectedRows, snapshot.DeviceDescriptors.Values);
+
+        internal static ICaptureExportWriter CreateSazWriter(
+            string path, bool sanitized, long expectedRows, IEnumerable<RawExportRow> devices)
         {
-            var history = snapshot.DeviceDescriptors.Values
+            var history = devices
                 .GroupBy(descriptor => descriptor.Values.TryGetValue("DeviceName", out object value)
                     ? value as string ?? string.Empty : string.Empty)
                 .ToDictionary(
