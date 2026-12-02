@@ -32,6 +32,28 @@ jobs:
       with:
         fetch-depth: 0
 
+    # Windows runners may put the workspace on ReFS. XMAT's private-output tests require NTFS.
+    - name: Create NTFS worktree
+      id: ntfs-worktree
+      shell: pwsh
+      run: |
+        $drive = [IO.DriveInfo]::new('C:\')
+        if ($drive.DriveFormat -ne 'NTFS') {
+          throw "XMAT tests require NTFS; C: is $($drive.DriveFormat)."
+        }
+
+        $path = "C:\w-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+        git worktree add --detach $path $env:GITHUB_SHA
+        if ($LASTEXITCODE -ne 0) {
+          throw "Could not create the NTFS worktree."
+        }
+
+        "path=$path" >> $env:GITHUB_OUTPUT
+        "XMAT_WORKTREE=$path" >> $env:GITHUB_ENV
+        if (-not (Test-Path -LiteralPath (Join-Path $path $env:Solution_Name))) {
+          throw "The NTFS worktree is missing the solution file."
+        }
+
     # Install the .NET Core workload
     - name: Install .NET Core
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -41,10 +63,12 @@ jobs:
     # Restore the solution
     - name: Restore the application
       run: dotnet restore $env:Solution_Name
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       
     # Build
     - name: Build XMAT
       run: dotnet build $env:Solution_Name -c $env:Configuration --no-restore
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       env:
         Configuration: ${{ matrix.configuration }}
 
@@ -58,12 +82,14 @@ jobs:
         --logger "trx;LogFileName=test-results.trx"
         --collect:"XPlat Code Coverage"
         --results-directory ./TestResults
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       env:
         Configuration: ${{ matrix.configuration }}
 
     # Generate coverage report
     - name: Install ReportGenerator
       run: dotnet tool install --global dotnet-reportgenerator-globaltool
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
 
     - name: Generate Coverage Report
       run: >-
@@ -71,20 +97,22 @@ jobs:
         "-reports:TestResults/**/coverage.cobertura.xml"
         "-targetdir:TestResults/CoverageReport"
         "-reporttypes:HtmlInline_AzurePipelines;Cobertura;MarkdownSummaryGithub"
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       
     - name: Post Coverage Summary
-      if: always()
+      if: always() && steps.ntfs-worktree.outputs.path != ''
       run: |
         if (Test-Path "TestResults/CoverageReport/SummaryGithub.md") {
           Get-Content "TestResults/CoverageReport/SummaryGithub.md" >> $env:GITHUB_STEP_SUMMARY
         }
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
 
     - name: Upload Coverage Report
-      if: always()
+      if: always() && steps.ntfs-worktree.outputs.path != ''
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: CoverageReport_${{ matrix.configuration }}
-        path: TestResults/CoverageReport/
+        path: ${{ steps.ntfs-worktree.outputs.path }}/TestResults/CoverageReport/
 
     # Ship the command line (xmat.exe) next to the GUI and check that it runs from the artifact folder
     - name: Add xmat.exe to the build artifact
@@ -103,6 +131,7 @@ jobs:
         $doctor = (& $xmat doctor --for analyze) -join "`n" | ConvertFrom-Json
         if ($LASTEXITCODE -ne 0 -or $doctor.status -ne 'succeeded') { throw "xmat doctor --for analyze failed with exit code $LASTEXITCODE" }
         Write-Host "xmat $($version.version) runs from the artifact folder"
+      working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       env:
         Configuration: ${{ matrix.configuration }}
 
@@ -111,6 +140,15 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: XMAT_CI_Build_${{ env.Configuration }}
-        path: XMAT\bin\x64\${{ env.Configuration }}\net10.0-windows10.0.17763.0\win-x64\
+        path: ${{ steps.ntfs-worktree.outputs.path }}/XMAT/bin/x64/${{ env.Configuration }}/net10.0-windows10.0.17763.0/win-x64/
       env:
         Configuration: ${{ matrix.configuration }}
+
+    - name: Remove NTFS worktree
+      if: always() && env.XMAT_WORKTREE != ''
+      shell: pwsh
+      run: |
+        git worktree remove --force $env:XMAT_WORKTREE
+        if ($LASTEXITCODE -ne 0) {
+          throw "Could not remove the NTFS worktree."
+        }
