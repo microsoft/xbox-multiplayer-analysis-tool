@@ -37,14 +37,19 @@ namespace XMAT.Tests.HeadlessParity
         public void Consent_IsTheOtherReviewedException_AndCannotEnableHeadlessCollection()
         {
             var exceptions = CapabilityRegistry.All.Where(item => item.Status == CapabilityStatus.PolicyException).ToArray();
+#if XMAT_PRODUCT_TELEMETRY
             Assert.Equal(["capture.delete-sessions", "privacy.telemetry-consent"], exceptions.Select(item => item.Id));
             var consent = exceptions[1];
             Assert.Equal(("S12", "XMAT"), (consent.Slice, consent.Owner));
             Assert.Contains("headless commands never collect telemetry or modify consent", consent.Reason);
             Assert.Null(consent.Operation);
             Assert.Empty(consent.CliRoutes);
-            Assert.Equal([CapabilityKeys.Click("Windows/MainWindow.xaml", "TelemetryPreference_Click")], consent.GuiEntryPoints);
+            Assert.Equal([CapabilityKeys.Command("XMAT.MainWindow.TelemetryPreferenceCommand")], consent.GuiEntryPoints);
             Assert.DoesNotContain(consent, CliCatalog.Commands().SelectMany(command => CliCatalog.CapabilitiesOf(command)));
+#else
+            Assert.Equal(["capture.delete-sessions"], exceptions.Select(item => item.Id));
+            Assert.DoesNotContain(CapabilityRegistry.All, item => item.Id == "privacy.telemetry-consent");
+#endif
         }
 
         [Fact]

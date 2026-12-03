@@ -965,6 +965,9 @@ GUI-only APIs such as message boxes or the dispatcher, or when the table below n
 [Headless Parity](../CONTRIBUTING.md#headless-parity) in CONTRIBUTING.md. The first capture slice (S4) keeps WebSocket
 handshakes and reports the frames it observed without their payloads; archiving the payloads is planned separately.
 
+The table describes the default, telemetry-enabled build. Explicit
+`-p:EnableProductTelemetry=false` builds omit `privacy.telemetry-consent` from their catalog and GUI.
+
 <!-- xmat-capabilities:begin -->
 | Capability | Command line | Headless |
 |---|---|---|

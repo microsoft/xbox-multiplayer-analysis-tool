@@ -3,7 +3,6 @@
 // SPDX-License-Identifier: MIT
 
 using System.IO;
-using System.Xml.Linq;
 using XMAT.Telemetry;
 using XMAT.Tests.Proxy;
 
@@ -120,20 +119,6 @@ namespace XMAT.Tests
                 }
             }
             Assert.True(revoked.IsSet);
-        }
-
-        [Fact]
-        public void OptionsMenuExposesTheConsentPreference()
-        {
-            var assembly = typeof(TelemetryConsentLifecycleTests).Assembly;
-            using var xaml = assembly.GetManifestResourceStream("XMAT.Tests.MainWindow.xaml");
-            var document = XDocument.Load(xaml);
-            XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
-            XNamespace names = "http://schemas.microsoft.com/winfx/2006/xaml";
-            var options = Assert.Single(document.Descendants(presentation + "MenuItem"),
-                item => item.Attribute(names + "Name")?.Value == "OptionsMenu");
-            Assert.Contains(options.Elements(presentation + "MenuItem"),
-                item => item.Attribute("Click")?.Value == "TelemetryPreference_Click");
         }
 
         private sealed class ShutdownReporter(ManualResetEventSlim flushing, ManualResetEventSlim release) : ITelemetryReporter

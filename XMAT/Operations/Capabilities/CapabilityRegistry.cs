@@ -452,11 +452,13 @@ namespace XMAT.Operations.Capabilities
                 "cli.doctor", "Check what a command needs before running it", "S1",
                 cli: "doctor --for analyze"),
 
+#if XMAT_PRODUCT_TELEMETRY
             Capability.PolicyException(
                 "privacy.telemetry-consent", "Manage product telemetry consent", "S12", "XMAT",
                 "Policy exception: upload consent is an explicit per-user GUI choice; headless commands never collect " +
                     "telemetry or modify consent",
-                new[] { Click(MainWindowXaml, "TelemetryPreference_Click") }),
+                new[] { Command("XMAT.MainWindow.TelemetryPreferenceCommand") }),
+#endif
 
             // Presentation only
             Capability.GuiOnly(

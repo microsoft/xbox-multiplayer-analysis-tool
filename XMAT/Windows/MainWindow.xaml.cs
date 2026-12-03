@@ -26,6 +26,11 @@ namespace XMAT
     /// </summary>
     public partial class MainWindow : Window
     {
+#if XMAT_PRODUCT_TELEMETRY
+        internal static readonly RoutedUICommand TelemetryPreferenceCommand =
+            new("Product Telemetry", "TelemetryPreference", typeof(MainWindow));
+#endif
+
         private const string XMATCaptureFileExtension = "xmatcap";
         private const string FiddlerFileExtension = "saz";
         private const string NetTraceFileExtension = "etl";
@@ -57,7 +62,9 @@ namespace XMAT
             // LOC
             FileMenu.Header = Localization.GetLocalizedString("FILE_MENU");
             EditMenu.Header = Localization.GetLocalizedString("EDIT_MENU");
-            ConfigureTelemetryMenu(MainMenuBar, OptionsMenu, TelemetryPreference);
+#if XMAT_PRODUCT_TELEMETRY
+            AddTelemetryMenu(MainMenuBar, TelemetryPreference_Executed);
+#endif
             FileNewCapture.Header = Localization.GetLocalizedString("FILE_NEW_CAPTURE");
             FileLoadCaptures.Header = Localization.GetLocalizedString("FILE_LOAD_CAPTURES");
             FileSaveCaptures.Header = Localization.GetLocalizedString("FILE_SAVE_CAPTURES");
@@ -86,13 +93,24 @@ namespace XMAT
             ToggleDarkMode.IsChecked = CaptureAppModel.AppModel.PreferencesModel.Theme == "Dark";
         }
 
-        internal static void ConfigureTelemetryMenu(Menu menu, MenuItem options, MenuItem preference)
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
+        internal static void AddTelemetryMenu(Menu menu, ExecutedRoutedEventHandler executed)
         {
 #if XMAT_PRODUCT_TELEMETRY
-            options.Header = Localization.GetLocalizedString("OPTIONS_MENU");
-            preference.Header = Localization.GetLocalizedString("TELEMETRY_PREFERENCE");
-#else
-            menu.Items.Remove(options);
+            var preference = new MenuItem
+            {
+                Name = "TelemetryPreference",
+                Header = Localization.GetLocalizedString("TELEMETRY_PREFERENCE"),
+                Command = TelemetryPreferenceCommand
+            };
+            var options = new MenuItem
+            {
+                Name = "OptionsMenu",
+                Header = Localization.GetLocalizedString("OPTIONS_MENU")
+            };
+            options.Items.Add(preference);
+            menu.CommandBindings.Add(new CommandBinding(TelemetryPreferenceCommand, executed));
+            menu.Items.Insert(2, options);
 #endif
         }
 
@@ -158,17 +176,15 @@ namespace XMAT
                 };
         }
 
-        private void TelemetryPreference_Click(object sender, RoutedEventArgs e)
-        {
 #if XMAT_PRODUCT_TELEMETRY
+        private void TelemetryPreference_Executed(object sender, ExecutedRoutedEventArgs e)
+        {
             if (!XmatTelemetryService.Consent.Apply(AskTelemetryConsent()))
             {
                 ShowConsentSaveFailure();
             }
-#endif
         }
 
-#if XMAT_PRODUCT_TELEMETRY
         private bool? AskTelemetryConsent()
         {
             var message = Localization.GetLocalizedString(
