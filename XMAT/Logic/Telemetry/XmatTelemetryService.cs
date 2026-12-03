@@ -70,7 +70,7 @@ namespace XMAT.Telemetry
                         channel => TelemetryEnvironmentProvider.Read(channel, Diagnose), Diagnose);
                 Current.Track(new(TelemetryEventKind.AppLaunched));
             }
-            catch (Exception)
+            catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
             {
                 Diagnose("InitializationFailed");
                 if (sampleRequested)
@@ -113,7 +113,7 @@ namespace XMAT.Telemetry
                     Current = CreateLive(TelemetryConfiguration.FromAssembly());
                     Current.Track(new(TelemetryEventKind.AppLaunched));
                 }
-                catch (Exception)
+                catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
                 {
                     Diagnose("InitializationFailed");
                     _liveFailure?.Invoke();
@@ -147,7 +147,7 @@ namespace XMAT.Telemetry
             {
                 return new(reporter(configuration, environment(configuration.Channel)), diagnose);
             }
-            catch (Exception)
+            catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
             {
                 diagnose("InitializationFailed");
                 return new(null, diagnose);
@@ -170,7 +170,7 @@ namespace XMAT.Telemetry
                 {
                     LiveReporter.Dispose();
                 }
-                catch (Exception)
+                catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
                 {
                     Diagnose("ShutdownFailed");
                 }
@@ -195,7 +195,7 @@ namespace XMAT.Telemetry
                 {
                     _reporter.Send(item, SessionId);
                 }
-                catch (Exception)
+                catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
                 {
                     _diagnose("SubmissionFailed");
                 }
@@ -214,7 +214,7 @@ namespace XMAT.Telemetry
                 {
                     _reporter?.Revoke();
                 }
-                catch (Exception)
+                catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
                 {
                     _diagnose("RevocationFailed");
                 }
@@ -388,7 +388,7 @@ namespace XMAT.Telemetry
                     {
                         _reporter.Dispose();
                     }
-                    catch (Exception)
+                    catch (Exception exception) when (!ExceptionUtilities.IsFatalExceptBadImageFormat(exception))
                     {
                         _diagnose("ShutdownFailed");
                     }

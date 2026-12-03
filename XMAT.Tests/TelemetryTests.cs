@@ -95,7 +95,41 @@ namespace XMAT.Tests
             var completed = Assert.Single(reporter.Events, x => x.Item.Kind == TelemetryEventKind.OperationCompleted).Item;
             Assert.Equal(TelemetryOutcome.Succeeded, completed.Outcome);
             Assert.Equal(TelemetryCountBucket.ElevenToHundred, completed.ItemCount);
-            Assert.Equal(CaptureOrigin.Restored, completed.Context.Value.Origin);
+            Assert.Equal(CaptureOrigin.Restored, completed.Context?.Origin);
+        }
+
+        [Theory]
+        [InlineData("direct")]
+        [InlineData("inner")]
+        [InlineData("aggregate")]
+        public void BadImageFormatDuringReporterCreationIsDiagnosedAndTelemetryStaysOff(string wrapper)
+        {
+            List<string> diagnostics = [];
+            Exception failure = wrapper switch
+            {
+                "direct" => new BadImageFormatException("Wrong SDK architecture."),
+                "inner" => new TypeInitializationException(
+                    "XboxSdkClient", new BadImageFormatException("Wrong SDK architecture.")),
+                "aggregate" => new AggregateException(new BadImageFormatException("Wrong SDK architecture.")),
+                _ => throw new ArgumentOutOfRangeException(nameof(wrapper))
+            };
+
+            using var service = XmatTelemetryService.Create(new(TelemetryBuildChannel.Test),
+                _ => [], (_, _) => throw failure, diagnostics.Add, TelemetryConsentState.Accepted);
+
+            Assert.False(service.IsEnabled);
+            Assert.Equal(["InitializationFailed"], diagnostics);
+        }
+
+        [Fact]
+        public void OutOfMemoryDuringReporterCreationIsNotSwallowed()
+        {
+            var failure = new OutOfMemoryException();
+            var thrown = Assert.Throws<OutOfMemoryException>(() =>
+                XmatTelemetryService.Create(new(TelemetryBuildChannel.Test),
+                    _ => [], (_, _) => throw failure, _ => { }, TelemetryConsentState.Accepted));
+
+            Assert.Same(failure, thrown);
         }
 
         [Fact]
