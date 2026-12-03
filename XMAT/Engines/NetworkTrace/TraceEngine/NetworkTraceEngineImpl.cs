@@ -60,7 +60,7 @@ namespace XMAT.NetworkTrace.NTDE
             IPAddress ipAddress = await PublicUtilities.ResolveIP4AddressAsync(_options.HostName);
             if (ipAddress == null)
             {
-                MessageBox.Show(Localization.GetLocalizedString("DNS_RESOLVE_ERROR_MESSAGE", _options.HostName), Localization.GetLocalizedString("DNS_RESOLVE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageWindow.Show(Localization.GetLocalizedString("DNS_RESOLVE_ERROR_MESSAGE", _options.HostName), Localization.GetLocalizedString("DNS_RESOLVE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
 

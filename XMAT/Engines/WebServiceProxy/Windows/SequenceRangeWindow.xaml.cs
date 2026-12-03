@@ -27,7 +27,6 @@ namespace XMAT.WebServiceCapture
             // automation peer, which a screen reader that starts at the focused field has not.
             AutomationProperties.SetName(StartBox, Localization.GetLocalizedString("SEQUENCE_START_FIELD"));
             AutomationProperties.SetName(EndBox, Localization.GetLocalizedString("SEQUENCE_END_FIELD"));
-            OkButton.Content = Localization.GetLocalizedString("SEQUENCE_OK");
             CancelButton.Content = Localization.GetLocalizedString("SEQUENCE_CANCEL");
             StartBox.Text = "1";
             EndBox.Text = "1";
@@ -49,16 +48,31 @@ namespace XMAT.WebServiceCapture
             return dialog.ShowDialog() == true ? dialog.Range : null;
         }
 
-        // Whether the range is one that a sequence can have; says how many requests it sends, or what is wrong.
+        // Whether the range is one that a sequence can have; says how many requests it sends or, as an entry error does, in
+        // the error color, what is wrong.
         internal bool Validate()
         {
             bool valid = ReplaySequence.TryParse(Range, out ReplaySequence sequence);
             OkButton.IsEnabled = valid;
+            OkButton.Content = SendText(valid ? sequence.Count : 0);
             CountText.Text = valid
                 ? Localization.GetLocalizedString("SEQUENCE_COUNT", sequence.Count)
                 : Localization.GetLocalizedString("SEQUENCE_INVALID");
+            if (valid)
+                CountText.ClearValue(StyleProperty);
+            else
+                CountText.SetResourceReference(StyleProperty, "ErrorNoticeTextStyle");
             return valid;
         }
+
+        // The button that sends the requests: in the new look it says so, with how many the range sends, or none while
+        // the range can't be sent (BUTTON-1); the original look keeps OK. The dialog is modal, so the look can't change
+        // while it is open.
+        private static string SendText(int count) =>
+            !LookState.Current.IsNewLook ? Localization.GetLocalizedString("SEQUENCE_OK")
+            : count == 0 ? Localization.GetLocalizedString("SEQUENCE_SEND_NONE")
+            : count == 1 ? Localization.GetLocalizedString("SEQUENCE_SEND_ONE")
+            : Localization.GetLocalizedString("SEQUENCE_SEND", count);
 
         private void Range_TextChanged(object sender, TextChangedEventArgs e) => Validate();
 

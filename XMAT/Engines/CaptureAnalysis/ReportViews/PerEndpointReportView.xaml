@@ -6,15 +6,15 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT.XboxLiveCaptureAnalysis"
              xmlns:logic="clr-namespace:XMAT.XboxLiveCaptureAnalysis"
+             xmlns:app="clr-namespace:XMAT"
              mc:Ignorable="d" 
              ContextMenuOpening="HostListMenuOpening"
              d:DesignHeight="450" d:DesignWidth="800">
     <UserControl.Resources>
-        <logic:ViolationLevelToColorBrushConverter x:Key="ViolationLevelToColorBrushConverter"/>
         <!-- Filled for the right-clicked or focused summary row when it opens. -->
         <ContextMenu x:Key="HostListRowMenu"
                      Background="{DynamicResource MenuBackgroundBrush}"
-                     Foreground="{DynamicResource MenuForegroundBrush}"/>
+                     Foreground="{DynamicResource TextPrimaryBrush}"/>
     </UserControl.Resources>
     <UserControl.CommandBindings>
         <CommandBinding Command="{x:Static logic:CaptureAnalysisCommands.GoToId}" Executed="GoToEndpoint_Id" CanExecute="GoToId_CanExecute"/>
@@ -29,8 +29,12 @@
     </UserControl.CommandBindings>
     <ScrollViewer>
         <StackPanel>
-            <TextBlock x:Name="SummaryLabel" Text="SUMMARY" FontWeight="Bold"/>
-            <Separator/>
+            <!-- In the new look, the summary's and the details' titles are section titles, as Call frequency's is, in title
+                 case (UpdateTitles), without the original look's lines. -->
+            <TextBlock x:Name="SummaryLabel" Text="SUMMARY" FontWeight="{app:Look New=SemiBold, Original=Bold}"
+                       FontSize="{DynamicResource PaneTitleFontSize}" Margin="{app:Look NewToken=HeadingContentGap, Original=0}"
+                       AutomationProperties.HeadingLevel="{app:Look New=Level3, Original=None}"/>
+            <Separator Visibility="{app:Look New=Collapsed, Original=Visible}"/>
             <DataGrid
                 x:Name="EndpointSummary"
                 IsReadOnly="True"
@@ -56,8 +60,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding BatchFrequencyIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding BatchFrequencyIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding BatchFrequencyIssueCount}"
+                                    AutomationProperties.Name="{Binding BatchFrequencyIssueCount.AccessibleName}"
+                                    ToolTip="{Binding BatchFrequencyIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointBfr}" CommandParameter="{Binding Key}"
                                     />
@@ -68,8 +73,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding BurstDetectionIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding BurstDetectionIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding BurstDetectionIssueCount}"
+                                    AutomationProperties.Name="{Binding BurstDetectionIssueCount.AccessibleName}"
+                                    ToolTip="{Binding BurstDetectionIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointBdr}" CommandParameter="{Binding Key}"
                                     />
@@ -80,8 +86,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding CallFrequencyIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding CallFrequencyIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding CallFrequencyIssueCount}"
+                                    AutomationProperties.Name="{Binding CallFrequencyIssueCount.AccessibleName}"
+                                    ToolTip="{Binding CallFrequencyIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointCfr}" CommandParameter="{Binding Key}"
                                     />
@@ -92,8 +99,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding PollingDetectionIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding PollingDetectionIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding PollingDetectionIssueCount}"
+                                    AutomationProperties.Name="{Binding PollingDetectionIssueCount.AccessibleName}"
+                                    ToolTip="{Binding PollingDetectionIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointPdr}" CommandParameter="{Binding Key}"
                                     />
@@ -104,8 +112,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding RepeatedCallsIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding RepeatedCallsIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding RepeatedCallsIssueCount}"
+                                    AutomationProperties.Name="{Binding RepeatedCallsIssueCount.AccessibleName}"
+                                    ToolTip="{Binding RepeatedCallsIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointRcr}" CommandParameter="{Binding Key}"
                                     />
@@ -116,8 +125,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding SmallBatchDetectionIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding SmallBatchDetectionIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding SmallBatchDetectionIssueCount}"
+                                    AutomationProperties.Name="{Binding SmallBatchDetectionIssueCount.AccessibleName}"
+                                    ToolTip="{Binding SmallBatchDetectionIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointSbdr}" CommandParameter="{Binding Key}"
                                     />
@@ -128,8 +138,9 @@
                         <DataGridTemplateColumn.CellTemplate>
                             <DataTemplate>
                                 <Button
-                                    Content="{Binding ThrottledCallIssueCount.ErrorsAndWarnings}"
-                                    Background="{Binding ThrottledCallIssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                                    logic:IssueBadge.Count="{Binding ThrottledCallIssueCount}"
+                                    AutomationProperties.Name="{Binding ThrottledCallIssueCount.AccessibleName}"
+                                    ToolTip="{Binding ThrottledCallIssueCount.AccessibleName}"
                                     Tag="{Binding EndpointName}"
                                     Command="{x:Static logic:CaptureAnalysisCommands.GoToEndpointTcr}" CommandParameter="{Binding Key}"
                                     />
@@ -138,9 +149,13 @@
                     </DataGridTemplateColumn>
                 </DataGrid.Columns>
             </DataGrid>
-            <Separator/>
-            <TextBlock x:Name="DetailsLabel" Text="DETAILS" FontWeight="Bold"/>
-            <Separator/>
+            <!-- Each endpoint's call rate against its call frequency limits; the new look only. -->
+            <local:CallRateView DataContext="{Binding CallRates}"/>
+            <Separator Visibility="{app:Look New=Collapsed, Original=Visible}"/>
+            <TextBlock x:Name="DetailsLabel" Text="DETAILS" FontWeight="{app:Look New=SemiBold, Original=Bold}"
+                       FontSize="{DynamicResource PaneTitleFontSize}" Margin="{app:Look NewToken='0,SpaceM,0,SpaceS', Original=0}"
+                       AutomationProperties.HeadingLevel="{app:Look New=Level3, Original=None}"/>
+            <Separator Visibility="{app:Look New=Collapsed, Original=Visible}"/>
             <ItemsControl ItemsSource="{Binding Details.Endpoints}" x:Name="EndpointStack">
                 <ItemsControl.ItemsPanel>
                     <ItemsPanelTemplate>

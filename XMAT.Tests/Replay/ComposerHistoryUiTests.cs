@@ -482,8 +482,8 @@ namespace XMAT.Tests.Replay
                         Assert.Equal(
                             Localization.GetLocalizedString(
                                 "COMPOSER_OMITTED",
-                                string.Join(
-                                    ", ",
+                                Localization.GetLocalizedString(
+                                    "COMPOSER_PART_LIST",
                                     Localization.GetLocalizedString("COMPOSER_PART_URL"),
                                     Localization.GetLocalizedString("COMPOSER_PART_BODY"))),
                             Find<TextBlock>(window, "OmissionsText").Text);

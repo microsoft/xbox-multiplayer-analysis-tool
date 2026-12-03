@@ -380,7 +380,7 @@ namespace XMAT
             object owner,
             bool defaultCancel)
         {
-            MessageBoxResult result = MessageBox.Show(
+            MessageBoxResult result = MessageWindow.Show(
                 GetOwner(owner),
                 Localization.GetLocalizedString(
                     "ANALYSIS_EXPORT_CONSENT_MESSAGE"),
@@ -390,7 +390,10 @@ namespace XMAT
                 MessageBoxImage.Warning,
                 defaultCancel
                     ? MessageBoxResult.Cancel
-                    : MessageBoxResult.OK);
+                    : MessageBoxResult.OK,
+                new MessageLabels(
+                    Localization.GetLocalizedString(
+                        "ANALYSIS_EXPORT_CONSENT_ACTION")));
             return Task.FromResult(result == MessageBoxResult.OK);
         }
 
@@ -398,7 +401,7 @@ namespace XMAT
             object owner,
             string publishedPath)
         {
-            MessageBox.Show(
+            MessageWindow.Show(
                 GetOwner(owner),
                 Localization.GetLocalizedString(
                     "ANALYSIS_EXPORT_SUCCESS_MESSAGE",
@@ -414,7 +417,7 @@ namespace XMAT
             object owner,
             string errorMessage)
         {
-            MessageBox.Show(
+            MessageWindow.Show(
                 GetOwner(owner),
                 Localization.GetLocalizedString(
                     "ANALYSIS_EXPORT_ERROR_MESSAGE",
@@ -430,7 +433,7 @@ namespace XMAT
             object owner,
             string message)
         {
-            MessageBox.Show(
+            MessageWindow.Show(
                 GetOwner(owner),
                 message,
                 Localization.GetLocalizedString(

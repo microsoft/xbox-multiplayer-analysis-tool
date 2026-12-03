@@ -202,7 +202,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 try
                 {
-                    MessageBox.Show(
+                    MessageWindow.Show(
                         Localization.GetLocalizedString("PROXY_ROOT_CERT_WARNING_MESSAGE"),
                         Localization.GetLocalizedString("PROXY_ROOT_CERT_WARNING_TITLE"),
                         MessageBoxButton.OK, MessageBoxImage.Information);

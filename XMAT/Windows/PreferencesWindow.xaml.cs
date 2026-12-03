@@ -35,7 +35,7 @@ namespace XMAT
             }
             catch (ArgumentException ex)
             {
-                MessageBox.Show(ex.Message, Localization.GetLocalizedString("PROXY_CAPTURE_ERROR_TITLE"),
+                MessageWindow.Show(ex.Message, Localization.GetLocalizedString("PROXY_CAPTURE_ERROR_TITLE"),
                     MessageBoxButton.OK, MessageBoxImage.Error);
                 return;
             }
@@ -45,7 +45,7 @@ namespace XMAT
                 return;
             }
 
-            MessageBox.Show(Localization.GetLocalizedString("PREFERENCES_SAVED_MESSAGE"), Localization.GetLocalizedString("PREFERENCES_SAVED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageWindow.Show(Localization.GetLocalizedString("PREFERENCES_SAVED_MESSAGE"), Localization.GetLocalizedString("PREFERENCES_SAVED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
     }
 }

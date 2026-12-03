@@ -4,32 +4,45 @@
         xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
         xmlns:local="clr-namespace:XMAT.WebServiceCapture"
+        xmlns:app="clr-namespace:XMAT"
         mc:Ignorable="d"
-        Title="Web Proxy Source Address"
         SizeToContent="WidthAndHeight"
         WindowStartupLocation="CenterOwner">
+    <!-- In the new look the window sits on the panel surface, as its other dialogs do. Each address's row centers its
+         choice, its Ping Device button, as wide as its label, and how the last ping went, with 4 px between rows. The
+         words are in the language file (SourceAddressWindow.xaml.cs). -->
+    <Window.Style>
+        <Style TargetType="Window">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsNewLook, Source={x:Static app:LookState.Current}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Style>
     <Window.CommandBindings>
         <CommandBinding
             Command="{x:Static local:WebServiceProxyCommands.PingDevice}"
             Executed="PingDevice_Executed"
             />
     </Window.CommandBindings>
-    <StackPanel Orientation="Vertical" Margin="10">
-        <Label FontWeight="Bold">Select source IP address</Label>
+    <StackPanel Orientation="Vertical" Margin="{app:Look NewToken=DialogInset, Original=10}">
+        <Label x:Name="SelectLabel" FontWeight="Bold" Padding="{app:Look NewToken='0,0,0,SpaceS', Original=5}"/>
         <ItemsControl x:Name="SourceAddressList" IsTabStop="True" ItemsSource="{Binding}" MinHeight="100">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <StackPanel Orientation="Horizontal">
+                    <StackPanel Orientation="Horizontal" Margin="{app:Look NewToken='0,0,0,SpaceXS', Original=0}">
                         <RadioButton
                             Content="{Binding SourceAddress}"
                             Tag="{Binding}"
                             IsChecked="{Binding IsSelected}"
                             GroupName="sourceAddress"
-                            Width="120"/>
+                            Width="120"
+                            VerticalAlignment="{app:Look New=Center, Original=Stretch}"/>
                         <Button
                             x:Name="PingButton"
-                            Content="Ping Device"
-                            Width="80"
+                            Content="{x:Static local:SourceAddressWindow.PingButtonText}"
+                            Width="{app:Look New=Auto, Original=80}"
                             Command="{x:Static local:WebServiceProxyCommands.PingDevice}"
                             CommandParameter="{Binding}"
                             IsEnabled="{Binding CanPing}"
@@ -38,15 +51,18 @@
                             x:Name="LastPingStatus"
                             Text="{Binding PingStatus}"
                             Width="160"
-                            TextAlignment="Center"/>
+                            Margin="{app:Look NewToken='SpaceM,0,0,0', Original=0}"
+                            VerticalAlignment="{app:Look New=Center, Original=Stretch}"
+                            TextAlignment="{app:Look New=Left, Original=Center}"/>
                     </StackPanel>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
-        <Separator Margin="0,10"/>
+        <Separator Margin="{app:Look NewToken='0,SpaceM', Original='0,10'}"/>
         <StackPanel Orientation="Horizontal" FlowDirection="RightToLeft">
-            <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" Width="100" Margin="0,0,10,0"/>
-            <Button x:Name="OkButton" Content="Select" Width="100" IsDefault="True" Click="OkButton_Click"/>
+            <Button x:Name="CancelButton" IsCancel="True" Width="100"
+                    Margin="{app:Look NewToken=InlineGap, Original='0,0,10,0'}"/>
+            <Button x:Name="OkButton" Width="100" IsDefault="True" Click="OkButton_Click"/>
         </StackPanel>
     </StackPanel>
 </Window>

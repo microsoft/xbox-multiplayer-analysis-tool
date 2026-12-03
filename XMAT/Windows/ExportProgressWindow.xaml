@@ -1,13 +1,25 @@
 <Window x:Class="XMAT.ExportProgressWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Width="440" MinHeight="200" SizeToContent="Height"
+        xmlns:local="clr-namespace:XMAT"
+        Width="440" MinHeight="{local:Look New=0, Original=200}" SizeToContent="Height"
         ResizeMode="NoResize" ShowInTaskbar="False" WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource WindowBackgroundBrush}"
-        Foreground="{DynamicResource PrimaryForegroundBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
         ContentRendered="Window_ContentRendered" Closing="Window_Closing"
         PreviewKeyDown="Window_PreviewKeyDown">
-  <Grid Margin="20">
+  <!-- The original look shows the dialog on the canvas surface; the new look on the panel surface, as its other dialogs,
+       with the new look's progress bar (Styles/ProgressBars.xaml) and its spacing from the design tokens. -->
+  <Window.Style>
+    <Style TargetType="Window">
+      <Setter Property="Background" Value="{DynamicResource SurfaceCanvasBrush}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsNewLook, Source={x:Static local:LookState.Current}}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Style>
+  <Grid Margin="{local:Look NewToken=DialogInset, Original=20}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -15,9 +27,11 @@
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
     <TextBlock x:Name="StatusText" TextWrapping="Wrap" FontWeight="SemiBold"/>
-    <ProgressBar Grid.Row="1" Height="18" Margin="0,14" IsIndeterminate="True"/>
+    <ProgressBar Grid.Row="1" Height="{local:Look New=Auto, Original=18}" Margin="{local:Look NewToken='0,SpaceL', Original='0,14'}"
+                 IsIndeterminate="True"/>
     <TextBlock x:Name="DetailsText" Grid.Row="2" TextWrapping="Wrap"/>
-    <Button x:Name="CancelExport" Grid.Row="3" Margin="0,12,0,0" Padding="14,5"
+    <Button x:Name="CancelExport" Grid.Row="3" Margin="{local:Look NewToken='0,SpaceXL,0,0', Original='0,12,0,0'}"
+            Padding="{local:Look NewToken=ButtonPadding, Original='14,5'}" MinWidth="{local:Look New=88, Original=0}"
             HorizontalAlignment="Right" Click="CancelExport_Click"/>
   </Grid>
 </Window>

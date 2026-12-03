@@ -7,19 +7,55 @@
         mc:Ignorable="d"
         x:Name="DisableDeviceOnCloseControl"
         Title="Disable Xbox Proxy?"
+        FontSize="{DynamicResource BaseFontSize}"
         SizeToContent="WidthAndHeight"
+        ResizeMode="{local:Look New=NoResize, Original=CanResize}"
+        UseLayoutRounding="{local:Look New=True, Original=False}"
         WindowStartupLocation="CenterOwner">
-    <StackPanel Orientation="Vertical" Margin="10">
-        <StackPanel Orientation="Horizontal">
-            <TextBlock x:Name="PromptPartOne" FontSize="14">Would you like disable the WebProxy for </TextBlock>
-            <TextBlock FontSize="14" Margin="5,0,5,0" FontWeight="Bold" Text="{Binding DeviceName}"/>
-            <TextBlock x:Name="PromptPartTwo" FontSize="14"> before closing?</TextBlock>
+    <!-- The new look asks as a confirmation does (Controls/ConfirmPanel.xaml), on the panel surface: a question that names
+         the action and the console, what each answer does, the option to be asked again, then the action's button and the
+         answer that keeps the proxy, under a divider. Enter still disables the proxy and Esc keeps it, as in the original
+         look, which keeps its own layout. -->
+    <Window.Style>
+        <Style TargetType="Window">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsNewLook, Source={x:Static local:LookState.Current}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Style>
+    <Grid>
+        <StackPanel x:Name="OriginalLayout" Orientation="Vertical" Margin="10" Visibility="{local:Look New=Collapsed, Original=Visible}">
+            <StackPanel Orientation="Horizontal">
+                <TextBlock x:Name="PromptPartOne" FontSize="{DynamicResource DialogTextFontSize}">Would you like disable the WebProxy for </TextBlock>
+                <TextBlock FontSize="{DynamicResource DialogTextFontSize}" Margin="5,0,5,0" FontWeight="Bold" Text="{Binding DeviceName}"/>
+                <TextBlock x:Name="PromptPartTwo" FontSize="{DynamicResource DialogTextFontSize}"> before closing?</TextBlock>
+            </StackPanel>
+            <TextBlock x:Name="PromptPartThree" HorizontalAlignment="Center" FontSize="{DynamicResource DialogNoteFontSize}">*Disabling the proxy will reboot the Xbox</TextBlock>
+            <StackPanel Orientation="Horizontal" Margin="20" HorizontalAlignment="Center">
+                <Button x:Name="OkButton" Content="Yes" Width="100" IsDefault="True" Click="OkButton_Click"/>
+                <Button x:Name="CancelButton" Content="No" Width="100" Margin="20,0,0,0" IsCancel="True"/>
+            </StackPanel>
+            <CheckBox x:Name="AlwaysShow" IsChecked="{Binding CaptureMethod.PreferencesModel.PromptToDisableOnClose}" Content="Always prompt when closing"></CheckBox>
         </StackPanel>
-        <TextBlock x:Name="PromptPartThree" HorizontalAlignment="Center" FontSize="10">*Disabling the proxy will reboot the Xbox</TextBlock>
-        <StackPanel Orientation="Horizontal" Margin="20" HorizontalAlignment="Center">
-            <Button x:Name="OkButton" Content="Yes" Width="100" IsDefault="True" Click="OkButton_Click"/>
-            <Button x:Name="CancelButton" Content="No" Width="100" Margin="20,0,0,0" IsCancel="True"/>
-        </StackPanel>
-        <CheckBox x:Name="AlwaysShow" IsChecked="{Binding CaptureMethod.PreferencesModel.PromptToDisableOnClose}" Content="Always prompt when closing"></CheckBox>
-    </StackPanel>
+
+        <DockPanel x:Name="NewLookLayout" Width="440" Visibility="{local:Look New=Visible, Original=Collapsed}">
+            <Border DockPanel.Dock="Bottom" BorderThickness="0,1,0,0" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                    Padding="{DynamicResource DialogFooterInset}">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="DisableButton" MinWidth="88" MinHeight="{DynamicResource ControlHeight}"
+                            Margin="{DynamicResource InlineGap}" IsDefault="True" Click="OkButton_Click"/>
+                    <Button x:Name="KeepButton" MinWidth="88" MinHeight="{DynamicResource ControlHeight}" IsCancel="True"/>
+                </StackPanel>
+            </Border>
+            <StackPanel Margin="{DynamicResource DialogInset}">
+                <TextBlock x:Name="HeadingText" Style="{DynamicResource SectionTitleStyle}" TextWrapping="Wrap"
+                           Text="{Binding DeviceName, StringFormat={x:Static local:DisableDeviceOnCloseWindow.HeadingFormat}}"
+                           Margin="{DynamicResource HeadingContentGap}"/>
+                <TextBlock x:Name="MessageText" TextWrapping="Wrap" Margin="{DynamicResource GroupGap}"/>
+                <CheckBox x:Name="AskAgainBox" IsChecked="{Binding CaptureMethod.PreferencesModel.PromptToDisableOnClose}"/>
+            </StackPanel>
+        </DockPanel>
+    </Grid>
 </Window>

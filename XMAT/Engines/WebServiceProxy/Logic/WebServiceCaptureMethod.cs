@@ -8,7 +8,6 @@ using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Windows;
 using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
@@ -54,7 +53,7 @@ namespace XMAT.WebServiceCapture
 
             if (!WebServiceProxy.Initialize(PublicUtilities.StorageDirectoryPath))
             {
-                MessageBox.Show(@"Failed to initialize WebServiceProxy!");
+                MessageWindow.Show(@"Failed to initialize WebServiceProxy!");
             }
         }
 

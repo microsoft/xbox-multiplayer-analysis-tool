@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
@@ -30,6 +31,7 @@ namespace XMAT
             Localization.LoadLanguage(CaptureAppModel.AppModel.PreferencesModel.Language);
 
             ThemeManager.ApplyTheme(CaptureAppModel.AppModel.PreferencesModel.Theme);
+            SystemParameters.StaticPropertyChanged += SystemParameters_StaticPropertyChanged;
 
             InitializeExceptionHandlers();
             // Before any proxy, certificate or database initialization.
@@ -50,6 +52,17 @@ namespace XMAT
             CaptureAppModel.AppModel.BeginShutdown();
         }
 
+        // Windows high contrast was turned on or off, or another contrast theme was chosen. The theme is applied again
+        // after the system colors that change with it are updated.
+        private void SystemParameters_StaticPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(SystemParameters.HighContrast))
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background,
+                    new Action(() => ThemeManager.ApplyTheme(ThemeManager.CurrentTheme)));
+            }
+        }
+
         private void InitializeExceptionHandlers()
         {
             _unhandledLog.InitLog("unhandled.log", LogLevel.DEBUG);
@@ -61,7 +74,7 @@ namespace XMAT
                 PublicUtilities.CollectLogs();
                 UnhandledExceptionHandler(e.ExceptionObject as Exception);
 
-                MessageBox.Show(Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_MESSAGE", e.ExceptionObject), Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                ShowUnhandledExceptionMessage(e.ExceptionObject);
             };
             Dispatcher.UnhandledException += (s, e) =>
             {
@@ -77,6 +90,18 @@ namespace XMAT
             TaskScheduler.UnobservedTaskException += (s, e) => { UnhandledExceptionHandler(e.Exception); };
         }
 
+        // The message of an exception that ends XMAT, in the new look on the UI thread, with the exception under Details.
+        // An exception on another thread shows its message on that thread, in the Windows message box, as it always has:
+        // the thread still holds its locks, and waiting for the UI thread, which may be waiting for one of them, could keep
+        // XMAT from ending.
+        internal static void ShowUnhandledExceptionMessage(object exceptionObject) =>
+            MessageWindow.Show(
+                Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_MESSAGE", exceptionObject),
+                Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error,
+                details: new MessageDetails(
+                    exceptionObject?.ToString(), Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_SUMMARY")),
+                onCallingThread: true);
+
         private void RecoverProxySettings()
         {
             try
@@ -88,7 +113,7 @@ namespace XMAT
                     {
                         return;
                     }
-                    MessageBox.Show(
+                    MessageWindow.Show(
                         Localization.GetLocalizedString(result switch
                         {
                             RecoveryResult.Restored or RecoveryResult.NotNeeded => "PROXY_RECOVERY_GUARD_LOST",
@@ -101,11 +126,14 @@ namespace XMAT
                 }));
                 var abandoned = PcProxyRecovery.Current.HealAtStartup();
                 if (abandoned != null &&
-                    MessageBox.Show(
+                    MessageWindow.Show(
                         Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_MESSAGE", abandoned.Server),
                         Localization.GetLocalizedString("PROXY_RECOVERY_TITLE"),
                         MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                        MessageBoxImage.Warning,
+                        labels: new MessageLabels(
+                            Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_ACTION"),
+                            Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_DECLINE"))) == MessageBoxResult.Yes)
                 {
                     PcProxyRecovery.Current.DisableAbandonedProxy(abandoned);
                 }
@@ -132,11 +160,14 @@ namespace XMAT
         // offer is answered, so a start that ends before then offers it again.
         private async void OfferXboxProxyDisable(AbandonedXboxSessions abandoned)
         {
-            var answer = MessageBox.Show(
+            var answer = MessageWindow.Show(
                 Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_MESSAGE", string.Join(", ", abandoned.Consoles)),
                 Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_TITLE"),
                 MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
+                MessageBoxImage.Warning,
+                labels: new MessageLabels(
+                    Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_ACTION"),
+                    Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_DECLINE")));
             XboxProxySessions.Acknowledge(abandoned);
             if (answer != MessageBoxResult.Yes || !GDKXHelper.IsGDKXInstalled(true))
             {
@@ -155,7 +186,7 @@ namespace XMAT
                 {
                     PublicUtilities.AppLog(LogLevel.ERROR, $"Could not disable the proxy on {console}: {ex}");
                 }
-                MessageBox.Show(
+                MessageWindow.Show(
                     Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_FAILED", console),
                     Localization.GetLocalizedString("PROXY_ERROR_CONNECTION"),
                     MessageBoxButton.OK,
@@ -186,6 +217,12 @@ namespace XMAT
             }
             CaptureAppModel.AppModel.CaptureDeviceContexts.CollectionChanged += (s, e) =>
             {
+                // A tab moved to another place is already tracked.
+                if (e.Action == System.Collections.Specialized.NotifyCollectionChangedAction.Move)
+                {
+                    return;
+                }
+
                 foreach (var context in e.NewItems?.OfType<ICaptureDeviceContext>() ?? Enumerable.Empty<ICaptureDeviceContext>())
                 {
                     Track(context);
@@ -228,7 +265,7 @@ namespace XMAT
             catch (Exception ex)
             {
                 // some kind of application error message should be displayed
-                MessageBox.Show(
+                MessageWindow.Show(
                     ex.Message,
                     Localization.GetLocalizedString("RUN_ANALYZER_EXCEPTION", analyzer.Description),
                     MessageBoxButton.OK,

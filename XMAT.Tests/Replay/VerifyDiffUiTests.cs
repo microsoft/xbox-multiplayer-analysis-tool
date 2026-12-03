@@ -586,6 +586,46 @@ namespace XMAT.Tests.Replay
             }
         });
 
+        // The legend that says how to read a text body's differences wraps above them in the new look, so it never runs off
+        // the window's edge in the text box, which keeps its lines whole; the original look keeps it at the start of the
+        // text. Switching the look moves it.
+        [Fact]
+        public Task TheLegend_WrapsAboveTheDifferencesInTheNewLook() => _application.RunAsync(async () =>
+        {
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            VerifyDiffWindow window = null;
+            bool wasNewLook = LookState.Current.IsNewLook;
+            try
+            {
+                LookState.Current.IsNewLook = true;
+                WebServiceDeviceCaptureController replays = ReplaysOf(model);
+                Add(Recorder(replays, VerifyDiffLimits.MaxRetainedBytes), TextDiff("two"));
+                ProxyConnectionModel row = Assert.Single(replays.ProxyConnections);
+                VerifyDiffPresentation presentation = VerifyDiffPresentation.Of(row.Verification);
+                window = new VerifyDiffWindow(row, replays);
+                await ShowOffscreenAsync(window);
+                await window.Presented.WaitAsync(Patience);
+                await SettleAsync();
+
+                var legend = (TextBlock)window.FindName("LegendText");
+                Assert.True(legend.IsVisible);
+                Assert.Equal((presentation.Legend, TextWrapping.Wrap), (legend.Text, legend.TextWrapping));
+                Assert.Equal(presentation.Body, Shown(window, "BodyDiffText"));
+                Assert.True(legend.ActualWidth <= ((FrameworkElement)window.FindName("BodyDiffText")).ActualWidth + 0.5);
+
+                LookState.Current.IsNewLook = false;
+                await SettleAsync();
+                Assert.Equal(Visibility.Collapsed, legend.Visibility);
+                Assert.Equal(presentation.BodyWithLegend, Shown(window, "BodyDiffText"));
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                window?.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
         // Preparing the text stops once it is cancelled: before it starts, and between hunks, byte runs and JSON changes.
         [Fact]
         public void PreparingTheText_StopsOnceCancelled()
@@ -625,7 +665,8 @@ namespace XMAT.Tests.Replay
         // A text body's differences: the verdict and both status codes; whether they are complete and each limitation, a
         // code that this version does not know named; how verify read each body; then the hunks, each line with the mark of
         // its break, so lines that differ only in their breaks show it, a cut line marked, and a character that would start
-        // a new line in the text box shown as a mark.
+        // a new line in the text box shown as a mark. The legend that says how to read the lines comes on its own, so the
+        // new look can show it where it wraps, and after the text's first line as one text.
         [Fact]
         public void TextDifferences_ShowEachLinesBreak_AndMarkCutLines()
         {
@@ -685,7 +726,16 @@ namespace XMAT.Tests.Replay
                         Words("VERIFY_DIFF_TEXT_CHARSET", "utf-8"))),
                 shown.Detail);
             Assert.StartsWith(Words("VERIFY_DIFF_TEXT_DIFFERENT") + nl, shown.Body);
-            Assert.Contains(Words("VERIFY_DIFF_BREAK_LEGEND", Words("VERIFY_DIFF_CUT")), shown.Body);
+            string legend = Words(
+                "VERIFY_DIFF_TEXT_LEGEND",
+                Words("VERIFY_DIFF_LINE_REMOVED"),
+                Words("VERIFY_DIFF_LINE_ADDED"),
+                Words("VERIFY_DIFF_LINE_CONTEXT")) + nl + Words("VERIFY_DIFF_BREAK_LEGEND", Words("VERIFY_DIFF_CUT"));
+            Assert.Equal(legend, shown.Legend);
+            Assert.DoesNotContain(Words("VERIFY_DIFF_BREAK_LEGEND", Words("VERIFY_DIFF_CUT")), shown.Body);
+            Assert.Equal(
+                Words("VERIFY_DIFF_TEXT_DIFFERENT") + nl + legend + shown.Body[Words("VERIFY_DIFF_TEXT_DIFFERENT").Length..],
+                shown.BodyWithLegend);
             Assert.EndsWith(
                 string.Join(
                     nl,

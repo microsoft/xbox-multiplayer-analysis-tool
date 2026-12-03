@@ -1153,7 +1153,7 @@ namespace XMAT.WebServiceCapture
         {
             if (IsTransitioning)
             {
-                MessageBox.Show(Localization.GetLocalizedString("PROXY_PORT_BUSY_CLOSE"));
+                MessageWindow.Show(Localization.GetLocalizedString("PROXY_PORT_BUSY_CLOSE"));
                 return false;
             }
             var disabled = true;
@@ -1373,11 +1373,12 @@ namespace XMAT.WebServiceCapture
             switch (_deviceType)
             {
                 case DeviceType.XboxConsole:
-                    if (MessageBox.Show(
+                    if (MessageWindow.Show(
                         Localization.GetLocalizedString("PROXY_ERROR_RESTART_DESC"),
                         Localization.GetLocalizedString("PROXY_ERROR_RESTART_REQUIRED"),
                         MessageBoxButton.OKCancel,
-                        MessageBoxImage.Exclamation) != MessageBoxResult.OK)
+                        MessageBoxImage.Exclamation,
+                        labels: new MessageLabels(Localization.GetLocalizedString("PROXY_ERROR_RESTART_ACTION"))) != MessageBoxResult.OK)
                     {
                         return false;
                     }
@@ -1387,7 +1388,7 @@ namespace XMAT.WebServiceCapture
                     PortStatus = Localization.GetLocalizedString("PROXY_PORT_ENABLING");
                     return await EnableXboxProxyOrReportFailureAsync(
                         () => CaptureUtilities.EnableXboxProxyAsync(DeviceName, sourceAddress, Port),
-                        () => MessageBox.Show(
+                        () => MessageWindow.Show(
                             Localization.GetLocalizedString("PROXY_ERROR_CONNECTION_DESC"),
                             Localization.GetLocalizedString("PROXY_ERROR_CONNECTION"),
                             MessageBoxButton.OK,
@@ -1413,11 +1414,12 @@ namespace XMAT.WebServiceCapture
         }
 
         internal Task<bool> DisableProxying() => DisableProxying(description =>
-            MessageBox.Show(
+            MessageWindow.Show(
                 description,
                 Localization.GetLocalizedString("PROXY_ERROR_RESTART_REQUIRED"),
                 MessageBoxButton.OKCancel,
-                MessageBoxImage.Exclamation) == MessageBoxResult.OK);
+                MessageBoxImage.Exclamation,
+                labels: new MessageLabels(Localization.GetLocalizedString("PROXY_DISABLE_ACTION"))) == MessageBoxResult.OK);
 
         internal async Task<bool> DisableProxying(Func<string, bool> confirmDisableXboxProxy)
         {
@@ -1485,7 +1487,7 @@ namespace XMAT.WebServiceCapture
         {
             // TODO: Support machine with multiple local IPs
             IEnumerable<IPAddress> arrIPAddrs = PublicUtilities.GetMyIp4Addresses();
-            MessageBox.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", arrIPAddrs.First().ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
+            MessageWindow.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", arrIPAddrs.First().ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         internal async Task StartProxyAsync(bool bShowProxyInformation)

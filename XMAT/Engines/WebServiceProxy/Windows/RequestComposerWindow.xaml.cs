@@ -78,7 +78,7 @@ namespace XMAT.WebServiceCapture
 
         private readonly RequestReplayClient _client;
         private readonly bool _ownsClient;
-        private readonly Func<string, bool> _confirm;
+        private readonly Func<string, MessageLabels, bool> _confirm;
         private readonly ReplayRecordingTarget _recording;
         private RequestReplayDraft _draft;
         private ReplayProvenance _provenance;
@@ -219,12 +219,16 @@ namespace XMAT.WebServiceCapture
             _recording = recording;
             _ownsClient = client == null;
             _client = client ?? new RequestReplayClient();
-            _confirm = confirm ?? (message =>
-                (ShowQuestion ?? ShowMessageBox)(
-                    message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
+            _confirm = confirm != null
+                ? (message, _) => confirm(message)
+                : (message, labels) => (ShowQuestion != null
+                    ? ShowQuestion(message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
+                    : ShowMessageBox(message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, labels)) ==
+                        MessageBoxResult.Yes;
 
             Title = Localization.GetLocalizedString("COMPOSER_TITLE");
             ReplayNotice.Text = Localization.GetLocalizedString("COMPOSER_NOTICE");
+            NoticeDetails.Header = Localization.GetLocalizedString("COMPOSER_NOTICE_SUMMARY");
             MethodLabel.Content = Localization.GetLocalizedString("COMPOSER_METHOD");
             UrlLabel.Content = Localization.GetLocalizedString("COMPOSER_URL");
             UrlBox.ToolTip = Localization.GetLocalizedString("COMPOSER_URL_HINT");
@@ -323,6 +327,8 @@ namespace XMAT.WebServiceCapture
             HistoryButton.Content = Localization.GetLocalizedString("COMPOSER_HISTORY");
             HistoryButton.ToolTip = Localization.GetLocalizedString("COMPOSER_HISTORY_HINT");
             AutomationProperties.SetName(HistoryMenu, Localization.GetLocalizedString("COMPOSER_HISTORY_MENU"));
+            // History's menu also opens on a right-click or the menu key, and takes the look's menu then too (MENU-1).
+            HistoryButton.ContextMenuOpening += (_, _) => GroupedMenu.ApplyLook(HistoryMenu);
             // The history is of what the Replays tab recorded: a window that records nothing, which only tests make, has none.
             HistoryButton.Visibility = _recording == null ? Visibility.Collapsed : Visibility.Visible;
             StatusText.Text = Localization.GetLocalizedString("COMPOSER_READY");
@@ -419,7 +425,7 @@ namespace XMAT.WebServiceCapture
                 _state = ComposerState.Preparing;
                 try
                 {
-                    confirmed = _confirm(ConfirmationMessage(plan, maxRedirects, found.Question));
+                    confirmed = _confirm(ConfirmationMessage(plan, maxRedirects, found.Question), ConfirmationLabels(plan));
                 }
                 catch (Exception exception) when (IsInputError(exception))
                 {
@@ -1069,6 +1075,12 @@ namespace XMAT.WebServiceCapture
                 ? message
                 : message + "\n\n" + Localization.GetLocalizedString("COMPOSER_CONFIRM_REDIRECTS", maxRedirects);
         }
+
+        // The send's button: Send request, or Send requests for a sequence. It is red when the requests may change server
+        // data or go to another origin, which sending can't undo.
+        internal static MessageLabels ConfirmationLabels(ReplayPlanPreview plan) => new(
+            Localization.GetLocalizedString(plan.Sequence == null ? "COMPOSER_CONFIRM_ACTION" : "COMPOSER_CONFIRM_SEQUENCE_ACTION"),
+            IsDestructive: plan.UsesUnsafeMethod || plan.ChangesOrigin);
 
         // A URL's scheme, host and port, whose host may keep Unicode (GetLeftPart), as the question names the origin of a
         // request that goes to another endpoint, made by the check of the run (PlanQuestion.Of), and as Save request as
@@ -2112,7 +2124,7 @@ namespace XMAT.WebServiceCapture
                 _state = ComposerState.Preparing;
                 try
                 {
-                    replace = _confirm(Localization.GetLocalizedString("COMPOSER_REPLACE_EDITED_FILE", name));
+                    replace = _confirm(Localization.GetLocalizedString("COMPOSER_REPLACE_EDITED_FILE", name), ReplaceLabels);
                 }
                 finally
                 {
@@ -2226,7 +2238,8 @@ namespace XMAT.WebServiceCapture
             UpdateCurlAvailability();
         }
 
-        // The parts that a request file left out and that are not supplied yet, as the composer names them.
+        // The parts that a request file left out and that are not supplied yet, as the composer names them, in a list
+        // that reads as a sentence: "the URL, the headers and the body".
         internal static string PendingParts(RequestOmissions pending)
         {
             ArgumentNullException.ThrowIfNull(pending);
@@ -2239,7 +2252,9 @@ namespace XMAT.WebServiceCapture
                 parts.Add(Localization.GetLocalizedString("COMPOSER_PART_HEADERS"));
             if (pending.Body)
                 parts.Add(Localization.GetLocalizedString("COMPOSER_PART_BODY"));
-            return string.Join(", ", parts);
+            return parts.Count < 2
+                ? string.Concat(parts)
+                : Localization.GetLocalizedString("COMPOSER_PART_LIST", string.Join(", ", parts.Take(parts.Count - 1)), parts[^1]);
         }
 
         private static string IncompleteText(RequestOmissions pending) =>
@@ -2713,7 +2728,7 @@ namespace XMAT.WebServiceCapture
                 try
                 {
                     replace = _confirm(Localization.GetLocalizedString(
-                        "COMPOSER_REPLACE_EDITED", provenance.SourceName, provenance.RequestNumber));
+                        "COMPOSER_REPLACE_EDITED", provenance.SourceName, provenance.RequestNumber), ReplaceLabels);
                 }
                 finally
                 {
@@ -2792,7 +2807,7 @@ namespace XMAT.WebServiceCapture
                 found => found.Refusal,
                 "COMPOSER_RAW_CONVERTING",
                 "COMPOSER_CONVERT_CANCELLED");
-            if (converted == null || !MayApply(converted.Losses, "COMPOSER_RAW_CONVERT_QUESTION", frozen))
+            if (converted == null || !MayApply(converted.Losses, "COMPOSER_RAW_CONVERT_QUESTION", "COMPOSER_RAW_CONVERT_ACTION", frozen))
                 return;
 
             _parsedHttpVersion = SelectedHttpVersion;
@@ -2835,7 +2850,7 @@ namespace XMAT.WebServiceCapture
                 found => found.Refusal,
                 "COMPOSER_PARSED_CONVERTING",
                 "COMPOSER_CONVERT_CANCELLED");
-            if (converted == null || !MayApply(converted.Losses, "COMPOSER_PARSED_CONVERT_QUESTION", frozen))
+            if (converted == null || !MayApply(converted.Losses, "COMPOSER_PARSED_CONVERT_QUESTION", "COMPOSER_PARSED_CONVERT_ACTION", frozen))
                 return;
 
             RequestReplayDraft parsed = converted.Parsed;
@@ -2881,7 +2896,7 @@ namespace XMAT.WebServiceCapture
         // Whether a conversion that found these losses may be applied: asked first, as Preparing, when it loses anything,
         // Yes or No with No by default; and only if the editors still hold what was converted (frozen), which only a test's
         // confirm can change meanwhile. The status says why not.
-        private bool MayApply(string losses, string questionKey, EditorState frozen)
+        private bool MayApply(string losses, string questionKey, string actionKey, EditorState frozen)
         {
             if (losses != null)
             {
@@ -2889,7 +2904,8 @@ namespace XMAT.WebServiceCapture
                 _state = ComposerState.Preparing;
                 try
                 {
-                    accepted = _confirm(Localization.GetLocalizedString(questionKey, losses));
+                    accepted = _confirm(Localization.GetLocalizedString(questionKey, losses),
+                        new MessageLabels(Localization.GetLocalizedString(actionKey), IsDestructive: true));
                 }
                 finally
                 {
@@ -3227,7 +3243,7 @@ namespace XMAT.WebServiceCapture
             _state = ComposerState.Preparing;
             try
             {
-                confirmed = _confirm(RawConfirmationMessage(found.Plan, found.RawQuestion));
+                confirmed = _confirm(RawConfirmationMessage(found.Plan, found.RawQuestion), RawConfirmationLabels(found.Plan));
             }
             catch (Exception exception) when (IsInputError(exception))
             {
@@ -3393,6 +3409,10 @@ namespace XMAT.WebServiceCapture
             return string.Join("\n\n", paragraphs);
         }
 
+        // A raw send's button, red when the request may change server data or go to another origin.
+        internal static MessageLabels RawConfirmationLabels(ReplayPlanPreview plan) => new(
+            Localization.GetLocalizedString("COMPOSER_CONFIRM_ACTION"), IsDestructive: plan.UsesUnsafeMethod || plan.ChangesOrigin);
+
         // Shows what the mode edits and which controls it uses. Raw mode shows its warning, the target
         // origin, the head, its counts line and Fix Content-Length in place of the method, the URL and the headers, which keep
         // their text for Parsed mode, and its own notice in place of Parsed mode's. The options that Raw mode never uses are
@@ -3410,6 +3430,7 @@ namespace XMAT.WebServiceCapture
             ModeButton.ToolTip = modeHint;
             AutomationProperties.SetHelpText(ModeButton, modeHint);
             ReplayNotice.Text = Hint(raw, "COMPOSER_RAW_NOTICE", "COMPOSER_NOTICE");
+            NoticeDetails.Header = Hint(raw, "COMPOSER_RAW_NOTICE_SUMMARY", "COMPOSER_NOTICE_SUMMARY");
             RawWarningPanel.Visibility = rawOnly;
             MethodLabel.Visibility = parsedOnly;
             MethodBox.Visibility = parsedOnly;
@@ -3816,7 +3837,7 @@ namespace XMAT.WebServiceCapture
                 _state = ComposerState.Preparing;
                 try
                 {
-                    replace = _confirm(Localization.GetLocalizedString("COMPOSER_REPLACE_EDITED_HISTORY", source, number));
+                    replace = _confirm(Localization.GetLocalizedString("COMPOSER_REPLACE_EDITED_HISTORY", source, number), ReplaceLabels);
                 }
                 finally
                 {
@@ -4130,7 +4151,8 @@ namespace XMAT.WebServiceCapture
                 {
                     allowed = AllowsCurlOrigin(draft);
                     consented = allowed && !_closed &&
-                        _confirm(Localization.GetLocalizedString("COMPOSER_SAVE_CURL_CONSENT", request.Body.Length));
+                        _confirm(Localization.GetLocalizedString("COMPOSER_SAVE_CURL_CONSENT", request.Body.Length),
+                            new MessageLabels(Localization.GetLocalizedString("COMPOSER_SAVE_CURL_ACTION")));
                 }
             }
             finally
@@ -4218,7 +4240,8 @@ namespace XMAT.WebServiceCapture
         // without asking, when the origin did not change.
         private bool AllowsCurlOrigin(RequestReplayDraft draft) =>
             !draft.ChangesOrigin ||
-            _confirm(Localization.GetLocalizedString("COMPOSER_CURL_ORIGIN", ShownOrigin(draft.Url)));
+            _confirm(Localization.GetLocalizedString("COMPOSER_CURL_ORIGIN", ShownOrigin(draft.Url)),
+                new MessageLabels(Localization.GetLocalizedString("COMPOSER_CURL_ORIGIN_ACTION")));
 
         // A URL's origin as a question or the status shows it (UntrustedText).
         private static string ShownOrigin(string url) => UntrustedText.Show(Origin(url), MaxShownOriginChars);
@@ -4292,6 +4315,7 @@ namespace XMAT.WebServiceCapture
         private void History_Click(object sender, RoutedEventArgs e)
         {
             OpenHistoryView();
+            GroupedMenu.ApplyLook(HistoryMenu);
             HistoryMenu.PlacementTarget = HistoryButton;
             HistoryMenu.IsOpen = true;
         }
@@ -4334,10 +4358,15 @@ namespace XMAT.WebServiceCapture
         private static bool IsInputError(Exception exception) =>
             exception is ArgumentException or FormatException or InvalidOperationException or NotSupportedException;
 
-        // A question in a message box that this window owns, titled as the window.
+        // A question in a message box that this window owns, titled as the window, with the new look's labels.
         private MessageBoxResult ShowMessageBox(
-            string message, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult) =>
-            MessageBox.Show(this, message, Title, buttons, image, defaultResult);
+            string message, MessageBoxButton buttons, MessageBoxImage image, MessageBoxResult defaultResult,
+            MessageLabels labels) =>
+            MessageWindow.Show(this, message, Title, buttons, image, defaultResult, labels);
+
+        // Replacing the request loses its edits.
+        private static MessageLabels ReplaceLabels =>
+            new(Localization.GetLocalizedString("COMPOSER_REPLACE_ACTION"), IsDestructive: true);
 
         // What Open request, Load and a drop would discard, to tell whether the user has edited it: what the editors hold and
         // the parts that a request file left out and that are not supplied yet, edited since the request was loaded; and the

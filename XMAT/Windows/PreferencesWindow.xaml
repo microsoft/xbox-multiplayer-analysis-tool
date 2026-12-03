@@ -11,6 +11,16 @@
         WindowStyle="SingleBorderWindow"
         ResizeMode="NoResize"
         x:Name="PreferencesWindowTitle" Title="Preferences" SizeToContent="Height" Width="370">
+    <!-- The new look shows the window on the panel surface, as its other dialogs, with the inspector's underline tabs. -->
+    <Window.Style>
+        <Style TargetType="Window">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsNewLook, Source={x:Static local:LookState.Current}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Style>
     <Window.CommandBindings>
         <CommandBinding Command="Save" Executed="Save_Executed"/>
     </Window.CommandBindings>
@@ -19,11 +29,12 @@
             <RowDefinition/>
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
-        <TabControl Grid.Row="0" Padding="10" Margin="0,0,0,12">
-            <TabItem x:Name="ProxyTab" Header="Web Proxy">
+        <TabControl Grid.Row="0" Style="{DynamicResource InspectorTabControlStyle}"
+                    Padding="{local:Look NewToken='0,SpaceL,0,0', Original=10}" Margin="0,0,0,12">
+            <TabItem x:Name="ProxyTab" Header="Web Proxy" Style="{DynamicResource InspectorTabItemStyle}">
                 <wscc:CaptureOptionsFull x:Name="ProxyOptions"/>
             </TabItem>
-            <TabItem x:Name="TraceTab" Header="Network Analysis">
+            <TabItem x:Name="TraceTab" Header="Network Analysis" Style="{DynamicResource InspectorTabItemStyle}">
                 <ntca:NetworkTraceAnalysisOptions/>
             </TabItem>
         </TabControl>

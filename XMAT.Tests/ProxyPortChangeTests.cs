@@ -767,18 +767,31 @@ namespace XMAT.Tests
         public void Dialog_ValidatesExactManualPortRange(string value, bool valid) =>
             Assert.Equal(valid, ProxyPortChangeWindow.TryParsePort(value, out _));
 
+        // The dialog takes its surface from the theme: the panel's in the new look, as the new look's other dialogs, and the
+        // canvas's in the original look.
         [Fact]
         public void Dialog_HasExplicitChoicesAndThemeAwareBackground()
         {
             _application.Run(window =>
             {
+                bool wasNewLook = LookState.Current.IsNewLook;
                 var dialog = new ProxyPortChangeWindow(9000, 9001, DeviceType.XboxConsole);
-                Assert.Equal("9001", ((TextBox)dialog.FindName("NewPort")).Text);
-                Assert.NotNull(dialog.FindName("ApplyButton"));
-                Assert.NotNull(dialog.FindName("LaterButton"));
-                Assert.NotNull(dialog.FindName("CancelButton"));
-                Assert.Equal(Application.Current.FindResource("WindowBackgroundBrush"), dialog.Background);
-                dialog.Close();
+                try
+                {
+                    Assert.Equal("9001", ((TextBox)dialog.FindName("NewPort")).Text);
+                    Assert.NotNull(dialog.FindName("ApplyButton"));
+                    Assert.NotNull(dialog.FindName("LaterButton"));
+                    Assert.NotNull(dialog.FindName("CancelButton"));
+                    LookState.Current.IsNewLook = true;
+                    Assert.Equal(Application.Current.FindResource("SurfacePanelBrush"), dialog.Background);
+                    LookState.Current.IsNewLook = false;
+                    Assert.Equal(Application.Current.FindResource("SurfaceCanvasBrush"), dialog.Background);
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = wasNewLook;
+                    dialog.Close();
+                }
             });
         }
 
