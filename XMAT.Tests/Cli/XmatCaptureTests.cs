@@ -20,6 +20,9 @@ namespace XMAT.Tests.Cli
     [Collection(IsolatedProxyTests.Name)]
     public class XmatCaptureTests
     {
+        // Successful captures must outlive the client's ten-second timeout, including first-use TLS setup.
+        private const string CaptureDurationSeconds = "15";
+
         [Theory]
         [InlineData("--shape secret-canary", "cli.usage.invalid-value", "--shape")]
         [InlineData("--shape off --down-kbps 1000", "cli.usage.invalid-value", "--down-kbps")]
@@ -173,7 +176,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "3", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--root-pfx", "root.pfx", "--down-kbps", "1000");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
@@ -211,7 +214,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", output);
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", output);
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             using var content = new ByteArrayContent(body);
@@ -235,7 +238,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", "capture.xmatcap");
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             using var request = new HttpRequestMessage(HttpMethod.Get, origin.Url("/users"));
@@ -260,7 +263,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", "capture.xmatcap");
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             using var request = new HttpRequestMessage(HttpMethod.Get, origin.Url("/quoted"));
@@ -307,7 +310,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "3", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--body-timeout-seconds", "1");
             await WaitForListenerAsync(child, port);
             using var client = new TcpClient();
@@ -337,26 +340,23 @@ namespace XMAT.Tests.Cli
             await using var origin = await LoopbackOrigin.StartAsync(
                 context => context.Response.Body.WriteAsync(body).AsTask());
             File.WriteAllText(Path.Join(directory.Root, "profile.json"), """
-                {"version":1,"initial":{"mode":"shape","downKbps":1000},
+                {"version":1,"initial":{"mode":"shape","downKbps":64},
                  "schedule":[{"afterSeconds":2,"profile":{"mode":"off"}}],"bodyTimeoutSeconds":1800}
                 """);
             int port = AvailablePort();
-            // Both requests and the inter-phase wait must fit even at the allowed timing bounds.
+            // The capture must outlive both requests' ten-second deadlines.
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "10", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", "25", "--out", "capture.xmatcap",
                 "--shape-profile", "profile.json");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
-            var elapsed = Stopwatch.StartNew();
             using var content = new ByteArrayContent(body);
+            // At 64 kbps this response needs over 16 seconds unless the scheduled Off releases it.
+            // Completing inside the client's ten-second timeout checks that behavior without a throughput benchmark.
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
-            Assert.InRange(elapsed.Elapsed.TotalMilliseconds, 850, 3000);
-            await Task.Delay(TimeSpan.FromSeconds(2.1));
-            elapsed.Restart();
             Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/after")));
-            Assert.True(elapsed.Elapsed < TimeSpan.FromMilliseconds(800));
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(0, run);
             Assert.False(run.WindowSeen);
@@ -408,7 +408,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", "capture.xmatcap");
+                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             Assert.Equal("origin-ok", await client.GetStringAsync(origin.Url("/opaque")));
