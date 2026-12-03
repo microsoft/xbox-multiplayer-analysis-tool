@@ -9,6 +9,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
 using XMAT.DataAbstractionLayer;
@@ -56,8 +57,7 @@ namespace XMAT
             // LOC
             FileMenu.Header = Localization.GetLocalizedString("FILE_MENU");
             EditMenu.Header = Localization.GetLocalizedString("EDIT_MENU");
-            OptionsMenu.Header = Localization.GetLocalizedString("OPTIONS_MENU");
-            TelemetryPreference.Header = Localization.GetLocalizedString("TELEMETRY_PREFERENCE");
+            ConfigureTelemetryMenu(MainMenuBar, OptionsMenu, TelemetryPreference);
             FileNewCapture.Header = Localization.GetLocalizedString("FILE_NEW_CAPTURE");
             FileLoadCaptures.Header = Localization.GetLocalizedString("FILE_LOAD_CAPTURES");
             FileSaveCaptures.Header = Localization.GetLocalizedString("FILE_SAVE_CAPTURES");
@@ -84,6 +84,16 @@ namespace XMAT
 
             // Sync dark mode checkbox with saved preference
             ToggleDarkMode.IsChecked = CaptureAppModel.AppModel.PreferencesModel.Theme == "Dark";
+        }
+
+        internal static void ConfigureTelemetryMenu(Menu menu, MenuItem options, MenuItem preference)
+        {
+#if XMAT_PRODUCT_TELEMETRY
+            options.Header = Localization.GetLocalizedString("OPTIONS_MENU");
+            preference.Header = Localization.GetLocalizedString("TELEMETRY_PREFERENCE");
+#else
+            menu.Items.Remove(options);
+#endif
         }
 
         private void ChangeProxyPort_CanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -114,6 +124,7 @@ namespace XMAT
 
         private void Window_Loaded(object sender, RoutedEventArgs e)
         {
+#if XMAT_PRODUCT_TELEMETRY
             if (!XmatTelemetryService.Consent.PromptIfMissing(AskTelemetryConsent))
             {
                 ShowConsentSaveFailure();
@@ -125,6 +136,7 @@ namespace XMAT
             {
                 XmatTelemetryService.Current.Use(TelemetryFeature.EnglishLanguage);
             }
+#endif
             _originalCursor = Cursor;
 
             DataContext = CaptureAppModel.AppModel;
@@ -148,12 +160,15 @@ namespace XMAT
 
         private void TelemetryPreference_Click(object sender, RoutedEventArgs e)
         {
+#if XMAT_PRODUCT_TELEMETRY
             if (!XmatTelemetryService.Consent.Apply(AskTelemetryConsent()))
             {
                 ShowConsentSaveFailure();
             }
+#endif
         }
 
+#if XMAT_PRODUCT_TELEMETRY
         private bool? AskTelemetryConsent()
         {
             var message = Localization.GetLocalizedString(
@@ -175,6 +190,7 @@ namespace XMAT
             Localization.GetLocalizedString("TELEMETRY_CONSENT_SAVE_FAILED"),
             Localization.GetLocalizedString("TELEMETRY_PREFERENCE"),
             MessageBoxButton.OK, MessageBoxImage.Warning);
+#endif
 
         private async void Window_Closing(object sender, CancelEventArgs e)
         {

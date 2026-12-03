@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Diagnostics;
 
 namespace XMAT.Telemetry
 {
@@ -10,6 +11,7 @@ namespace XMAT.Telemetry
     {
         private TelemetryFeature _visibleFeature;
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Update(bool visible, bool hasData, TelemetryFeature feature)
         {
             var current = visible && hasData ? feature : TelemetryFeature.None;

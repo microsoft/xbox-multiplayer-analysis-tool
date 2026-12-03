@@ -10,7 +10,16 @@
     <IsTestProject>true</IsTestProject>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
+    <EnableProductTelemetry Condition="'$(EnableProductTelemetry)' == ''">true</EnableProductTelemetry>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableProductTelemetry)' == 'true'">
+    <DefineConstants>$(DefineConstants);XMAT_PRODUCT_TELEMETRY</DefineConstants>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableProductTelemetry)' == 'false'">
+    <Compile Remove="TelemetryConsentLifecycleTests.cs;TelemetryConsentTests.cs;TelemetryRegressionTests.cs;TelemetrySampleTests.cs;TelemetryTests.cs;TelemetryViewTests.cs;XboxTelemetryReporterTests.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <PackageReference Include="coverlet.collector" Version="10.0.1">

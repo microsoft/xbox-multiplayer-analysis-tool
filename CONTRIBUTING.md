@@ -26,8 +26,10 @@ The obsolete OpenTelemetry/OneCollector exporter and its dependencies have been 
 Ordinary builds include `Microsoft.Xbox.Telemetry` (the team's 1DS wrapper) and registry-generated C#
 payloads, and may export only after explicit user consent. Restoring requires authorized access to the
 internal Xbox telemetry NuGet feed. Public GitHub Actions and external contributors currently lack a
-confirmed noninteractive feed-access and binary-redistribution arrangement; CI restore may fail until
-the feed owners provide one. CI does not publish binaries pending that resolution.
+confirmed noninteractive feed-access and binary-redistribution arrangement. Public CI explicitly builds and
+tests without product telemetry using `-p:EnableProductTelemetry=false` and does not publish binaries.
+External contributors without feed access can use the same property consistently for restore, build,
+test and publish. This opt-out removes the SDK and telemetry features; it is not runtime consent.
 
 Focused tests use injected registry
 access and fake reporters; never instantiate an emitting SDK client or modify the user's registry in tests:

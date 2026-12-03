@@ -87,9 +87,11 @@ namespace XMAT.Tests.Operations.Analysis
                 "process-filter-banner",
                 File.ReadAllText(Path.Join(output, "index.html")),
                 StringComparison.Ordinal);
+#if XMAT_PRODUCT_TELEMETRY
             Assert.Equal(
                 new[] { TelemetryStage.Convert, TelemetryStage.Validate, TelemetryStage.GenerateReport },
                 reporter.Events.Where(item => item.Kind == TelemetryEventKind.OperationStage).Select(item => item.Stage));
+#endif
         }
 
         [Fact]

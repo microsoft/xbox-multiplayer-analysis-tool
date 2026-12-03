@@ -252,6 +252,10 @@ The data abstraction layer wraps SQLite via `Microsoft.Data.Sqlite`:
 
 ### Product telemetry
 
+Product telemetry is included by default. `-p:EnableProductTelemetry=false` removes the SDK and its
+activation assets, consent and sampling implementations, and the product telemetry menu. Enabled builds
+define `XMAT_PRODUCT_TELEMETRY`; conditional calls and guarded callbacks prevent disabled collection.
+
 `XMAT\Logic\Telemetry` is part of the application assembly. `XmatTelemetryService` owns the per-launch
 session, fixed feature counters, explicit operation IDs, and a consent export gate. Individual capture and
 analysis operations retain their own timing/context, including simultaneous runs and restored/loaded/imported

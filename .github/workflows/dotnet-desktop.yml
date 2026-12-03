@@ -38,12 +38,12 @@ jobs:
       with:
         dotnet-version: 10.0.x
 
-    # This restore requires access to the internal Xbox telemetry package feed.
+    # Public CI does not have access to the internal telemetry package feed.
     - name: Restore the application
-      run: dotnet restore $env:Solution_Name
+      run: dotnet restore $env:Solution_Name -p:EnableProductTelemetry=false
       
     - name: Build XMAT
-      run: dotnet build $env:Solution_Name -c $env:Configuration --no-restore
+      run: dotnet build $env:Solution_Name -c $env:Configuration --no-restore -p:EnableProductTelemetry=false
       env:
         Configuration: ${{ matrix.configuration }}
     # Run tests with code coverage
@@ -52,6 +52,7 @@ jobs:
         dotnet test $env:Solution_Name
         -c $env:Configuration
         --no-build
+        -p:EnableProductTelemetry=false
         --verbosity normal
         --logger "trx;LogFileName=test-results.trx"
         --collect:"XPlat Code Coverage"

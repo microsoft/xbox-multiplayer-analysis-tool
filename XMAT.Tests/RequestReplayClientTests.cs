@@ -26,6 +26,7 @@ namespace XMAT.Tests
             Assert.Equal(DecompressionMethods.None, handler.AutomaticDecompression);
         }
 
+#if XMAT_PRODUCT_TELEMETRY
         [Fact]
         public async Task RevokedTelemetryCannotBeReusedByAnExistingReplayClient()
         {
@@ -45,6 +46,7 @@ namespace XMAT.Tests
             Assert.Equal("200", result.Response.Status);
             Assert.Empty(reporter.Events);
         }
+#endif
 
         [Fact]
         public async Task SendAsync_ReturnsIndependentResponseIncludingHttpErrors()
@@ -124,10 +126,12 @@ namespace XMAT.Tests
             handler.Callback = (_, _) => Task.FromResult(new HttpResponseMessage(HttpStatusCode.NoContent));
             var result = await client.SendAsync(draft, confirmed: false, CancellationToken.None);
             Assert.Equal("204", result.Response.Status);
+#if XMAT_PRODUCT_TELEMETRY
             var completions = reporter.Events.Where(item => item.Kind == TelemetryEventKind.OperationCompleted).ToArray();
             Assert.Equal(new[] { TelemetryOutcome.Cancelled, TelemetryOutcome.Succeeded },
                 completions.Select(item => item.Outcome));
             Assert.NotEqual(completions[0].OperationId, completions[1].OperationId);
+#endif
         }
 
         [Fact]
@@ -233,6 +237,7 @@ namespace XMAT.Tests
             });
         }
 
+        [System.Diagnostics.Conditional("XMAT_PRODUCT_TELEMETRY")]
         private static void AssertReplayTelemetry(TelemetryReporter reporter, TelemetryOutcome outcome, TelemetryError error)
         {
             var started = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationStarted);

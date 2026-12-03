@@ -162,6 +162,7 @@ The following security-sensitive operations require explicit user action:
   installation identifiers whose desktop behavior is not yet confirmed. Opt-out stops new XMAT submissions;
   SDK events already queued or dispatched may still be uploaded.
   Explicit local samples write only to the requested file; see [TELEMETRY.md](TELEMETRY.md).
+  Builds with `-p:EnableProductTelemetry=false` omit product telemetry and its SDK.
 - The application does not auto-update or download remote resources.
 - Build output is a self-contained Windows desktop application with no web
   endpoints.

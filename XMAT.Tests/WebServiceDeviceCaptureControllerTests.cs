@@ -1044,12 +1044,14 @@ namespace XMAT.Tests
             Assert.True(await AdmitsAttributionAsync(resolver, run, 50312));
             Assert.False(await AdmitsAttributionAsync(resolver, otherRun, 50313));
             Assert.Equal(2, proxy.StopCount);
+#if XMAT_PRODUCT_TELEMETRY
             var completed = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
             Assert.Equal(TelemetryOutcome.Succeeded, completed.Outcome);
             Assert.Equal(TelemetryCountBucket.OneToTen, completed.ItemCount);
             Assert.Equal(
                 Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationStarted).OperationId,
                 completed.OperationId);
+#endif
         }
 
         private sealed class TelemetryReporter : ITelemetryReporter

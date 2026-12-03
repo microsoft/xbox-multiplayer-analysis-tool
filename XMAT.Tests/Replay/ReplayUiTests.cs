@@ -138,11 +138,13 @@ namespace XMAT.Tests.Replay
 
                 Assert.All(server.Requests, request => Assert.Null(request.Header("If-None-Match")));
                 Assert.Equal((2, 2), (run.Result.Value.Matched, run.Result.Value.Mismatched));
+#if XMAT_PRODUCT_TELEMETRY
                 var completion = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
                 Assert.Equal(TelemetryOutcome.Succeeded, completion.Outcome);
                 Assert.Equal(TelemetryCountBucket.OneToTen, completion.ItemCount);
                 Assert.Single(reporter.Events, item =>
                     item.Kind == TelemetryEventKind.FeatureUsed && item.Feature == TelemetryFeature.RequestVerification);
+#endif
                 string summary = CaptureConnectionView.VerifySummary(run.Result.Value);
                 Assert.StartsWith("Replayed 4 requests: 2 matched the captured response, 2 differed and 0 got no complete response.", summary);
                 Assert.Contains("Request #9: body", summary);

@@ -264,6 +264,7 @@ namespace XMAT.Tests
             }
 
             AssertReleased(app, snapshot);
+#if XMAT_PRODUCT_TELEMETRY
             Assert.Equal(2, reporter.Events.Count(item => item.Kind == TelemetryEventKind.OperationStarted));
             var completions = reporter.Events.Where(item => item.Kind == TelemetryEventKind.OperationCompleted).ToArray();
             Assert.Equal(2, completions.Length);
@@ -271,8 +272,10 @@ namespace XMAT.Tests
                 outcome == nameof(OperationOutcome.CleanupFailed) ? TelemetryOutcome.Failed
                     : outcome != null && !allow ? TelemetryOutcome.Cancelled : TelemetryOutcome.Succeeded,
                 item.Outcome));
+#endif
         }
 
+#if XMAT_PRODUCT_TELEMETRY
         [Theory]
         [InlineData(nameof(CaptureExportFormat.Saz), "subset.saz", nameof(TelemetryOperationKind.ExportSaz))]
         [InlineData(nameof(CaptureExportFormat.SanitizedSaz), "subset.saz", nameof(TelemetryOperationKind.ExportSanitizedSaz))]
@@ -297,6 +300,7 @@ namespace XMAT.Tests
             Assert.DoesNotContain(reporter.Events.SelectMany(item => item.Attributes(telemetry.SessionId)),
                 attribute => attribute.Value.ToString().Contains("private device name", StringComparison.Ordinal));
         }
+#endif
 
         // The GUI exports a large stored session: its row holds about 32 MiB of base64. The fixture has a fixed size, so it
         // stays small whatever the default limits; CaptureExportSnapshotTests reads rows larger than an explicit record

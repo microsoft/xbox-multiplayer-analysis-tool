@@ -2,6 +2,8 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
+
 namespace XMAT.Telemetry
 {
     internal sealed class TelemetryNavigationTracker(XmatTelemetryService telemetry)
@@ -9,6 +11,7 @@ namespace XMAT.Telemetry
         private ulong? _navigationId;
         private TelemetryOperation _operation;
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Start(ulong navigationId, bool visible)
         {
             if (_navigationId == navigationId)
@@ -23,6 +26,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Complete(ulong navigationId, bool succeeded)
         {
             if (_navigationId != navigationId)
@@ -35,6 +39,7 @@ namespace XMAT.Telemetry
             _navigationId = null;
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Cancel()
         {
             _operation?.Complete(TelemetryOutcome.Cancelled);

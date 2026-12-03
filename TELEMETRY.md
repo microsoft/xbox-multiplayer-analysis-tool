@@ -10,6 +10,12 @@ removed. An explicitly requested
 **local sample run** records the same application events to a local file without creating a collector
 reporter or requiring a collector key.
 
+Set `-p:EnableProductTelemetry=false` consistently for restore, build, test and publish to opt out at
+build time. This removes the telemetry SDK, consent prompt and preference, event collection and local
+sample mode. Public CI uses this mode. Enabled builds define `XMAT_PRODUCT_TELEMETRY`; conditional
+call sites omit void telemetry calls and their arguments when the symbol is absent. Use compile-time
+guards for callbacks and code that cannot use `ConditionalAttribute`.
+
 ## Explicit consent
 
 The first GUI run prompts when HKCU `Software\Microsoft\Xbox Multiplayer Analysis Tool` has no
@@ -40,8 +46,8 @@ No live SDK instance or production event was used to develop this change.
 Every ordinary build uses `Microsoft.Xbox.Telemetry` `0.8.0.261118001`,
 `Microsoft.Windows.CsWinRT` `2.3.1` and `Microsoft.VCRTForwarders.140` `1.0.7`; it projects the
 package WinMD and includes the native DLL, PRI, CRT forwarders and activation manifest. Restore requires
-an authorized internal package source. Public GitHub CI and external contributors have no confirmed
-feed access or redistribution arrangement; CI restore may fail until the feed owners resolve this.
+an authorized internal package source. Public GitHub CI explicitly opts out because its feed access
+and binary-redistribution arrangement are not confirmed.
 Builds compile against Windows 10 19041 metadata while retaining a Windows 10 17763 runtime minimum.
 The SDK's built-in default ingestion key is used; no key is supplied in XMAT source or build properties.
 

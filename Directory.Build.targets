@@ -1,0 +1,19 @@
+<Project>
+  <Target Name="RemoveOptedOutTelemetryBuildAssets" AfterTargets="Build"
+          Condition="'$(EnableProductTelemetry)' == 'false' and ('$(MSBuildProjectName)' == 'XboxMultiplayerAnalysisTool' or '$(MSBuildProjectName)' == 'XMAT.Tests')">
+    <ItemGroup>
+      <_TelemetryBuildAsset Include="$(TargetDir)Microsoft.Xbox.Telemetry.dll;$(TargetDir)Microsoft.Xbox.Telemetry.pri;$(TargetDir)concrt140_app.dll;$(TargetDir)msvcp140_1_app.dll;$(TargetDir)msvcp140_2_app.dll;$(TargetDir)msvcp140_app.dll;$(TargetDir)vcamp140_app.dll;$(TargetDir)vccorlib140_app.dll;$(TargetDir)vcomp140_app.dll;$(TargetDir)vcruntime140_1_app.dll;$(TargetDir)vcruntime140_app.dll" />
+    </ItemGroup>
+    <Delete Files="@(_TelemetryBuildAsset)" />
+  </Target>
+  <Target Name="RemoveOptedOutTelemetryPublishAssets" AfterTargets="Publish"
+          Condition="'$(EnableProductTelemetry)' == 'false' and '$(MSBuildProjectName)' == 'XboxMultiplayerAnalysisTool' and '$(PublishDir)' != ''">
+    <ItemGroup>
+      <_TelemetryPublishAsset Include="$(PublishDir)Microsoft.Xbox.Telemetry.dll;$(PublishDir)Microsoft.Xbox.Telemetry.pri;$(PublishDir)concrt140_app.dll;$(PublishDir)msvcp140_1_app.dll;$(PublishDir)msvcp140_2_app.dll;$(PublishDir)msvcp140_app.dll;$(PublishDir)vcamp140_app.dll;$(PublishDir)vccorlib140_app.dll;$(PublishDir)vcomp140_app.dll;$(PublishDir)vcruntime140_1_app.dll;$(PublishDir)vcruntime140_app.dll" />
+    </ItemGroup>
+    <Delete Files="@(_TelemetryPublishAsset)" />
+    <!-- Preserve the Windows SDK's WinRT runtime even when a newer telemetry runtime was previously published. -->
+    <Copy SourceFiles="$(TargetDir)WinRT.Runtime.dll" DestinationFolder="$(PublishDir)"
+          Condition="Exists('$(TargetDir)WinRT.Runtime.dll')" />
+  </Target>
+</Project>

@@ -53,6 +53,7 @@ namespace XMAT.Telemetry
             _diagnose = diagnose;
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal static void Initialize(string[] args = null, Action sampleFailure = null, Action liveFailure = null)
         {
             args ??= [];
@@ -156,6 +157,7 @@ namespace XMAT.Telemetry
         internal static bool IsSuppressed =>
             !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("XMAT_SUPPRESS_TELEMETRY"));
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal static void Shutdown()
         {
             try
@@ -175,6 +177,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Track(TelemetryEvent item)
         {
             lock (_sendGate)
@@ -224,6 +227,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Use(TelemetryFeature feature)
         {
             if (!IsEnabled)
@@ -241,6 +245,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void ScriptFailure(TelemetryFeature feature)
         {
             if (IsEnabled && Enum.IsDefined(feature))
@@ -249,6 +254,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Interact(TelemetryFeature feature, TelemetryInteraction interaction)
         {
             Use(feature);
@@ -278,6 +284,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Ready()
         {
             if (Interlocked.Exchange(ref _ready, 1) == 0)
@@ -286,6 +293,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void UnhandledFailure(Exception exception)
         {
             if (!IsEnabled || exception == null)
@@ -422,6 +430,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void ItemReceived()
         {
             if (!_service.IsEnabled)
@@ -437,6 +446,7 @@ namespace XMAT.Telemetry
             }
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void MarkStage(TelemetryStage stage)
         {
             lock (_gate)
@@ -465,6 +475,7 @@ namespace XMAT.Telemetry
             _stage = TelemetryStage.None;
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Complete(TelemetryOutcome outcome = TelemetryOutcome.Succeeded, TelemetryError error = TelemetryError.None,
             long items = -1, long fileSize = -1, TelemetryContext? context = null)
         {
@@ -499,10 +510,12 @@ namespace XMAT.Telemetry
             _service.OperationEnded(this);
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Fail(Exception exception) => Complete(
             exception is OperationCanceledException ? TelemetryOutcome.Cancelled : TelemetryOutcome.Failed,
             TelemetryBuckets.Error(exception));
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void Complete(OperationOutcome outcome, long items = -1, long fileSize = -1)
         {
             var (result, error) = outcome switch
@@ -518,6 +531,7 @@ namespace XMAT.Telemetry
             Complete(result, error, items, fileSize);
         }
 
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
         internal void CompleteReplay(OperationResult<ReplayResult> result, long sends)
         {
             var failed = result.Succeeded

@@ -20,9 +20,7 @@
     <Deterministic>true</Deterministic>
     <SelfContained>false</SelfContained>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
-    <TelemetryBuildChannel Condition="'$(TelemetryBuildChannel)' == ''">Public</TelemetryBuildChannel>
-    <ApplicationManifest>telemetry.manifest</ApplicationManifest>
-    <CsWinRTIncludes>Microsoft.Xbox.Telemetry</CsWinRTIncludes>
+    <EnableProductTelemetry Condition="'$(EnableProductTelemetry)' == ''">true</EnableProductTelemetry>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -37,6 +35,20 @@
     <WarningLevel>9999</WarningLevel>
     <TreatWarningsAsErrors>True</TreatWarningsAsErrors>
   </PropertyGroup>
+
+  <PropertyGroup Condition="'$(EnableProductTelemetry)' == 'true'">
+    <DefineConstants>$(DefineConstants);XMAT_PRODUCT_TELEMETRY</DefineConstants>
+    <TelemetryBuildChannel Condition="'$(TelemetryBuildChannel)' == ''">Public</TelemetryBuildChannel>
+    <ApplicationManifest>telemetry.manifest</ApplicationManifest>
+    <CsWinRTIncludes>Microsoft.Xbox.Telemetry</CsWinRTIncludes>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(EnableProductTelemetry)' != 'true'">
+    <Compile Remove="Logic\Telemetry\XmatTelemetryService.cs;Logic\Telemetry\TelemetryConsent.cs;Logic\Telemetry\TelemetryConfiguration.cs;Logic\Telemetry\TelemetryEnvironmentProvider.cs;Logic\Telemetry\LocalTelemetrySampleReporter.cs;Logic\Telemetry\XboxTelemetryReporter.cs;Logic\Telemetry\XboxTelemetryPayload.cs;Logic\Telemetry\XboxSdkClient.cs;Logic\Telemetry\TelemetryTraffic.cs;Logic\Telemetry\Schema\generated\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(EnableProductTelemetry)' == 'true'">
+    <Compile Remove="Logic\Telemetry\TelemetryDisabled.cs" />
+  </ItemGroup>
 
   <ItemGroup>
     <Compile Remove="ViewModels\**" />
@@ -72,7 +84,7 @@
     <PackageReference Include="SQLitePCLRaw.lib.e_sqlite3" Version="3.50.3" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(EnableProductTelemetry)' == 'true'">
     <PackageReference Include="Microsoft.Xbox.Telemetry" Version="0.8.0.261118001" GeneratePathProperty="true" />
     <PackageReference Include="Microsoft.Windows.CsWinRT" Version="2.3.1" />
     <PackageReference Include="Microsoft.VCRTForwarders.140" Version="1.0.7" GeneratePathProperty="true" ExcludeAssets="all" />
@@ -85,12 +97,13 @@
              Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <ItemGroup>
+  <ItemGroup Condition="'$(EnableProductTelemetry)' == 'true'">
     <AssemblyMetadata Include="Xmat.Telemetry.Channel" Value="$(TelemetryBuildChannel)" />
   </ItemGroup>
 
   <Target Name="ValidateTelemetryConfiguration" BeforeTargets="GenerateAssemblyInfo">
-    <Error Condition="'$(TelemetryBuildChannel)' != 'Public' and '$(TelemetryBuildChannel)' != 'Internal' and '$(TelemetryBuildChannel)' != 'Test'" Text="TelemetryBuildChannel must be Public, Internal, or Test." />
+    <Error Condition="'$(EnableProductTelemetry)' != 'true' and '$(EnableProductTelemetry)' != 'false'" Text="EnableProductTelemetry must be true or false." />
+    <Error Condition="'$(EnableProductTelemetry)' == 'true' and '$(TelemetryBuildChannel)' != 'Public' and '$(TelemetryBuildChannel)' != 'Internal' and '$(TelemetryBuildChannel)' != 'Test'" Text="TelemetryBuildChannel must be Public, Internal, or Test." />
   </Target>
 
   <ItemGroup>

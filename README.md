@@ -21,6 +21,8 @@ Change either choice under **Options > Product Telemetry**. Missing, invalid, or
 Ordinary builds include the telemetry SDK and can send after opt-in. No pre-consent usage is buffered
 for upload. Opting out stops new XMAT events;
 previously queued SDK events may still be uploaded.
+Builds explicitly using `-p:EnableProductTelemetry=false` omit product telemetry and its consent UI;
+public CI uses that opt-out. Default builds require access to the internal telemetry package feed.
 
 The local event contract includes application/OS version, build audience, random per-session and per-operation
 IDs, feature categories, operation outcomes, sanitized error categories, durations, and aggregate/count-size

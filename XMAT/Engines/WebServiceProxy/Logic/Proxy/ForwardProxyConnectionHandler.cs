@@ -19,7 +19,9 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.Extensions.Hosting;
 using XMAT.Operations.Processes;
+#if XMAT_PRODUCT_TELEMETRY
 using XMAT.Telemetry;
+#endif
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -322,8 +324,10 @@ namespace XMAT.WebServiceCapture.Proxy
             string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
             int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
 
-            // Collector traffic must not be decrypted or recorded by XMAT's own proxy.
-            if (TelemetryTraffic.IsExcluded(hostname, port) ||
+            if (
+#if XMAT_PRODUCT_TELEMETRY
+                TelemetryTraffic.IsExcluded(hostname, port) ||
+#endif
                 (_proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname)))
             {
                 _logger.Log(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
