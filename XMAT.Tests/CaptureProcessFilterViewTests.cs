@@ -268,7 +268,10 @@ namespace XMAT.Tests
                 ProxyConnectionModel unknown = Row(4, ClientProcessInfo.NotRecorded);
                 Add(controller, game, tool, otherTool, unknown);
                 CaptureConnectionView view = View(controller);
+                var uses = new List<XMAT.Telemetry.TelemetryFeature>();
+                view.UseFeature = uses.Add;
                 ShowCaptureView(window, view);
+                Assert.Empty(uses);
                 DataGrid grid = ConnectionList(view);
                 var include = Assert.IsType<TextBox>(view.FindName("ProcessIncludeText"));
                 var exclude = Assert.IsType<TextBox>(view.FindName("ProcessExcludeText"));
@@ -284,6 +287,9 @@ namespace XMAT.Tests
                 Assert.Equal(Items(expected.Exclude), Items(controller.ProcessFilter.Exclude));
                 Assert.Equal(new[] { game, tool }, Visible(grid));
                 Assert.NotEqual(Visibility.Visible, error.Visibility);
+                Assert.Equal(new[] { XMAT.Telemetry.TelemetryFeature.FilterProcess }, uses);
+                Click(apply);
+                Assert.Single(uses);
 
                 include.Text = @"C:\Games\Game.exe";
                 Click(apply);
@@ -293,6 +299,7 @@ namespace XMAT.Tests
                 Assert.DoesNotContain("NO_IMPL_", error.Text, StringComparison.Ordinal);
                 Assert.Equal(Items(expected.Include), Items(controller.ProcessFilter.Include));
                 Assert.Equal(new[] { game, tool }, Visible(grid));
+                Assert.Single(uses);
             });
         }
 

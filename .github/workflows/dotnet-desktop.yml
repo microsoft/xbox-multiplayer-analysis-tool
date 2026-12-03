@@ -60,24 +60,23 @@ jobs:
       with:
         dotnet-version: 10.0.x
 
-    # Restore the solution
+    # Public CI does not have access to the internal telemetry package feed.
     - name: Restore the application
-      run: dotnet restore $env:Solution_Name
+      run: dotnet restore $env:Solution_Name -p:EnableProductTelemetry=false
       working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       
-    # Build
     - name: Build XMAT
-      run: dotnet build $env:Solution_Name -c $env:Configuration --no-restore
+      run: dotnet build $env:Solution_Name -c $env:Configuration --no-restore -p:EnableProductTelemetry=false
       working-directory: ${{ steps.ntfs-worktree.outputs.path }}
       env:
         Configuration: ${{ matrix.configuration }}
-
     # Run tests with code coverage
     - name: Run Tests with Coverage
       run: >-
         dotnet test $env:Solution_Name
         -c $env:Configuration
         --no-build
+        -p:EnableProductTelemetry=false
         --verbosity normal
         --logger "trx;LogFileName=test-results.trx"
         --collect:"XPlat Code Coverage"
@@ -117,8 +116,8 @@ jobs:
     # Ship the command line (xmat.exe) next to the GUI and check that it runs from the artifact folder
     - name: Add xmat.exe to the build artifact
       run: |
-        $gui = "XMAT\bin\x64\$env:Configuration\net10.0-windows10.0.17763.0\win-x64"
-        $cli = "XMAT.Cli\bin\x64\$env:Configuration\net10.0-windows10.0.17763.0\win-x64"
+        $gui = "XMAT\bin\x64\$env:Configuration\net10.0-windows10.0.19041.0\win-x64"
+        $cli = "XMAT.Cli\bin\x64\$env:Configuration\net10.0-windows10.0.19041.0\win-x64"
         foreach ($name in 'xmat.exe', 'xmat.dll', 'xmat.deps.json', 'xmat.runtimeconfig.json', 'xmat.pdb') {
           $source = Join-Path $cli $name
           if ($name -ne 'xmat.pdb' -or (Test-Path -LiteralPath $source)) {
@@ -140,7 +139,7 @@ jobs:
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: XMAT_CI_Build_${{ env.Configuration }}
-        path: ${{ steps.ntfs-worktree.outputs.path }}/XMAT/bin/x64/${{ env.Configuration }}/net10.0-windows10.0.17763.0/win-x64/
+        path: ${{ steps.ntfs-worktree.outputs.path }}/XMAT/bin/x64/${{ matrix.configuration }}/net10.0-windows10.0.19041.0/win-x64/
       env:
         Configuration: ${{ matrix.configuration }}
 

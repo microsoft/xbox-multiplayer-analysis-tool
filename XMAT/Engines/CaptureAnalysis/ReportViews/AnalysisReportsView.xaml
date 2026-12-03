@@ -42,6 +42,7 @@
             Visibility="{Binding IsSourceStale, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}"/>
         <TabControl
             x:Name="ReportTabs"
+            SelectionChanged="ReportTabs_SelectionChanged"
             TabStripPlacement="Left"
             IsSynchronizedWithCurrentItem="True"
             HorizontalAlignment="Stretch"

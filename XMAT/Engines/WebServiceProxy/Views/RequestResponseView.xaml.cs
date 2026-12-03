@@ -14,6 +14,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using XMAT.Operations;
 using XMAT.Operations.Inspection;
+using XMAT.Telemetry;
 
 namespace XMAT.WebServiceCapture
 {
@@ -52,6 +53,7 @@ namespace XMAT.WebServiceCapture
     /// </remarks>
     public partial class RequestResponseView : UserControl, IBodyPreviewTarget
     {
+        private readonly TelemetryViewUsage _inspectionUsage;
         private readonly BodyPreviewPipeline _preview;
 
         public string Title
@@ -72,7 +74,8 @@ namespace XMAT.WebServiceCapture
 
         // Using a DependencyProperty as the backing store for FirstLineAndHeaders.  This enables animation, styling, binding, etc...
         public static readonly DependencyProperty FirstLineAndHeadersProperty =
-            DependencyProperty.Register("FirstLineAndHeaders", typeof(string), typeof(RequestResponseView));
+            DependencyProperty.Register("FirstLineAndHeaders", typeof(string), typeof(RequestResponseView),
+                new PropertyMetadata(null, InspectionDataChanged));
 
         public Dictionary<string, string> HeaderDictionary
         {
@@ -154,14 +157,21 @@ namespace XMAT.WebServiceCapture
         public static readonly DependencyProperty TrailersProperty =
             DependencyProperty.Register(nameof(Trailers), typeof(string), typeof(RequestResponseView));
 
-        public RequestResponseView()
+        public RequestResponseView() : this(feature => XmatTelemetryService.Current.Use(feature))
         {
+        }
+
+        internal RequestResponseView(Action<TelemetryFeature> use)
+        {
+            _inspectionUsage = new(use);
             _preview = new BodyPreviewPipeline(this);
             InitializeComponent();
 
             HeadersTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_HEADERS");
             BodyTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_BODY");
             JsonTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_JSON");
+            Loaded += (_, _) => RecordInspection();
+            IsVisibleChanged += (_, _) => RecordInspection();
             TrailersLabel.Text = Localization.GetLocalizedString("WEBCAP_REQRES_TRAILERS");
 
             Loaded += (_, _) => StartPreviews();
@@ -241,6 +251,30 @@ namespace XMAT.WebServiceCapture
         {
             bar.Text = message ?? string.Empty;
             bar.Visibility = string.IsNullOrEmpty(message) ? Visibility.Collapsed : Visibility.Visible;
+        }
+
+        private static void InspectionDataChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+        {
+            ((RequestResponseView)owner).RecordInspection();
+        }
+
+        private void RecordInspection()
+        {
+            _inspectionUsage.Update(IsLoaded && IsVisible, !string.IsNullOrEmpty(FirstLineAndHeaders),
+                RequestTabs?.SelectedIndex switch
+                {
+                    1 => TelemetryFeature.RequestBody,
+                    2 => TelemetryFeature.RequestJson,
+                    _ => TelemetryFeature.RequestHeaders
+                });
+        }
+
+        private void InspectionTab_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (e.Source == RequestTabs)
+            {
+                RecordInspection();
+            }
         }
     }
 }

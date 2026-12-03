@@ -72,7 +72,7 @@
                            TextWrapping="Wrap"
                            Margin="6"
                            Visibility="Collapsed"/>
-                <TabControl Grid.Row="1">
+                <TabControl x:Name="PayloadTabs" Grid.Row="1" SelectionChanged="PayloadTabs_SelectionChanged">
                     <TabItem Header="Text">
                         <TextBox x:Name="PayloadTextBox"
                                  IsReadOnly="True" TextWrapping="NoWrap"

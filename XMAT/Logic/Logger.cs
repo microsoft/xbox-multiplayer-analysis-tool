@@ -37,12 +37,12 @@ namespace XMAT
             lock (_lifetimeLock)
             {
                 EnsureCanInitialize();
-                bool fullyQualified = Path.IsPathFullyQualified(nameOfLogFile);
-                string logsPath = fullyQualified
-                    ? Path.GetDirectoryName(nameOfLogFile)
-                    : Path.Join(PublicUtilities.StorageDirectoryPath, "Logs");
+                if (Path.IsPathRooted(nameOfLogFile) && !Path.IsPathFullyQualified(nameOfLogFile))
+                    throw new ArgumentException("Log path must be fully qualified or relative.", nameof(nameOfLogFile));
+                string finalPath = Path.IsPathFullyQualified(nameOfLogFile) ? nameOfLogFile
+                    : Path.Combine(PublicUtilities.StorageDirectoryPath, "Logs", nameOfLogFile);
+                string logsPath = Path.GetDirectoryName(finalPath);
                 Directory.CreateDirectory(logsPath);
-                string finalPath = fullyQualified ? nameOfLogFile : Path.Join(logsPath, nameOfLogFile);
                 InitLog(new FileStream(finalPath, FileMode.Create, FileAccess.ReadWrite, FileShare.ReadWrite), level);
             }
         }

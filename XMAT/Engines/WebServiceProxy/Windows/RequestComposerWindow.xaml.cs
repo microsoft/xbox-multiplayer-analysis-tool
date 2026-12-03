@@ -21,6 +21,7 @@ using XMAT.Operations;
 using XMAT.Operations.Replay;
 using XMAT.Operations.Storage;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture
@@ -219,6 +220,7 @@ namespace XMAT.WebServiceCapture
             _recording = recording;
             _ownsClient = client == null;
             _client = client ?? new RequestReplayClient();
+            Loaded += (_, _) => UseFeature(TelemetryFeature.RequestComposer);
             _confirm = confirm ?? (message =>
                 (ShowQuestion ?? ShowMessageBox)(
                     message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes);
@@ -522,6 +524,9 @@ namespace XMAT.WebServiceCapture
         // Test seams: the range of numbers for a URL with '#', as typed ("START-END"), or null to send nothing; and the file
         // to upload, or null for none. By default the user chooses them in dialogs.
         internal Func<string> ChooseSequence { get; set; }
+
+        internal Action<TelemetryFeature> UseFeature { get; set; } =
+            feature => XmatTelemetryService.Current.Use(feature);
 
         internal Func<string> ChooseBodyFile { get; set; }
 
@@ -2132,6 +2137,7 @@ namespace XMAT.WebServiceCapture
             // A body larger than the editor shows stays the file's exact bytes, which the window shows by their size.
             LoadDraft(
                 draft, ReplayProvenance.FromRequestFile(name), HeldBody(opened.Content), name, "COMPOSER_BODY_REQUEST_FILE");
+            UseFeature(TelemetryFeature.RequestFileOpen);
             ClearResponse();
             StatusText.Text = draft.Omissions.Any
                 ? Localization.GetLocalizedString("COMPOSER_OPENED_INCOMPLETE", name, PendingParts(draft.Omissions))
@@ -2573,6 +2579,10 @@ namespace XMAT.WebServiceCapture
                 // Unlike a read or a check, a save is reported as it ended, also after Cancel request: a file that was
                 // published by then exists, and the status says so.
                 published = await Task.Run(save, token);
+                if (published == PrivateFilePublication.Published)
+                {
+                    UseFeature(TelemetryFeature.RequestFileSave);
+                }
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
             {
@@ -3847,6 +3857,7 @@ namespace XMAT.WebServiceCapture
                 held,
                 Localization.GetLocalizedString("COMPOSER_HISTORY_ROW", source, number),
                 "COMPOSER_BODY_REPLAYS_ROW");
+            UseFeature(TelemetryFeature.ReplayHistory);
             ClearResponse();
             // A raw send's row loads as its normalized view, in Parsed mode, and the status says so, with what XMAT wrote of
             // its request (RawSendWording.LoadedStatus).
@@ -4033,6 +4044,7 @@ namespace XMAT.WebServiceCapture
             try
             {
                 (CopyText ?? Clipboard.SetText)(command);
+                UseFeature(TelemetryFeature.CurlCopy);
                 StatusText.Text = Localization.GetLocalizedString("COMPOSER_COPIED");
             }
             catch (ExternalException)
@@ -4169,6 +4181,10 @@ namespace XMAT.WebServiceCapture
             try
             {
                 published = await Task.Run(save, publishingToken);
+                if (published == PrivateFilePublication.Published)
+                {
+                    UseFeature(TelemetryFeature.CurlSave);
+                }
             }
             catch (OperationCanceledException) when (publishing.IsCancellationRequested)
             {

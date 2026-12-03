@@ -9,6 +9,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Windows;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 
 namespace XMAT.Models
@@ -52,7 +53,8 @@ namespace XMAT.Models
                         captureDevice.CaptureType,
                         false,
                         captureDevice.Parameters,
-                        true),
+                        deferPortAllocation: true,
+                        origin: CaptureOrigin.Restored),
                     message => PublicUtilities.AppLog(LogLevel.WARN, message));
 
             // addDevice adds a saved device's capture and logWarning logs; tests replace them.

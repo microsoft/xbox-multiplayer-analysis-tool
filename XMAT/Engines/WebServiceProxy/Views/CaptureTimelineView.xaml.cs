@@ -15,6 +15,7 @@ using System.Windows.Shapes;
 using System.Windows.Threading;
 using XMAT.Operations.Processes;
 using XMAT.WebServiceCapture.Models;
+using XMAT.Telemetry;
 
 namespace XMAT.WebServiceCapture
 {
@@ -67,6 +68,7 @@ namespace XMAT.WebServiceCapture
             set => SetValue(SelectedItemProperty, value);
         }
 
+        private readonly TelemetryViewUsage _modeUsage;
         public static readonly DependencyProperty IsCaptureRunningProperty =
             DependencyProperty.Register(nameof(IsCaptureRunning), typeof(bool), typeof(CaptureTimelineView),
                 new PropertyMetadata(false, OnCaptureRunningChanged));
@@ -107,8 +109,13 @@ namespace XMAT.WebServiceCapture
         internal bool HasPendingRefresh => _refreshTimer.IsEnabled ||
             _pendingRender?.Status == DispatcherOperationStatus.Pending;
 
-        public CaptureTimelineView()
+        public CaptureTimelineView() : this(feature => XmatTelemetryService.Current.Use(feature))
         {
+        }
+
+        internal CaptureTimelineView(Action<TelemetryFeature> use)
+        {
+            _modeUsage = new(use);
             _refreshTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
             {
                 Interval = TimeSpan.FromMilliseconds(100)
@@ -179,6 +186,7 @@ namespace XMAT.WebServiceCapture
             TrimBars(0);
             TrimLabels(0);
             TrimAxis(0);
+            RecordMode();
         }
 
         private void AttachSource()
@@ -283,6 +291,12 @@ namespace XMAT.WebServiceCapture
         {
             _isWaterfall = WaterfallMode.IsChecked is true;
             RequestRefresh(true);
+        }
+
+        private void RecordMode()
+        {
+            _modeUsage.Update(_active && IsLoaded && IsVisible, _layout.Count > 0,
+                _isWaterfall ? TelemetryFeature.TimelineWaterfall : TelemetryFeature.TimelineByHost);
         }
 
         private void TimelineScrollChanged(object sender, ScrollChangedEventArgs e)
@@ -420,6 +434,7 @@ namespace XMAT.WebServiceCapture
             TrimBars(barCount);
             TrimLabels(labelCount);
             RenderAxis(left, width, top < CaptureTimelineLayout.AxisHeight);
+            RecordMode();
         }
 
         private BarVisual GetBar(int index)
@@ -474,6 +489,8 @@ namespace XMAT.WebServiceCapture
             if (sender is FrameworkElement fe && fe.Tag is ProxyConnectionModel model)
             {
                 SelectedItem = model;
+                RecordMode();
+                XMAT.Telemetry.XmatTelemetryService.Current.Use(XMAT.Telemetry.TelemetryFeature.TimelineSelection);
             }
         }
 

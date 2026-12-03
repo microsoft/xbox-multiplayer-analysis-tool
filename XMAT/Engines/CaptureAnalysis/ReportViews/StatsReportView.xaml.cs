@@ -5,6 +5,8 @@
 using System;
 using System.Windows;
 using System.Windows.Controls;
+using Microsoft.Web.WebView2.Core;
+using XMAT.Telemetry;
 using XMAT.XboxLiveCaptureAnalysis.ReportModels.StatsReport;
 
 namespace XMAT.XboxLiveCaptureAnalysis
@@ -14,6 +16,7 @@ namespace XMAT.XboxLiveCaptureAnalysis
     /// </summary>
     public partial class StatsReportView : UserControl
     {
+        private readonly TelemetryNavigationTracker _navigation = new(XmatTelemetryService.Current);
         public StatsReportView()
         {
             InitializeComponent();
@@ -29,6 +32,21 @@ namespace XMAT.XboxLiveCaptureAnalysis
             {
                 webView.Source = reportUri;
             }
+        }
+
+        private void Navigation_Starting(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            _navigation.Start(e.NavigationId, IsVisible);
+        }
+
+        private void Navigation_Completed(object sender, CoreWebView2NavigationCompletedEventArgs e)
+        {
+            _navigation.Complete(e.NavigationId, e.IsSuccess);
+        }
+
+        private void View_Unloaded(object sender, RoutedEventArgs e)
+        {
+            _navigation.Cancel();
         }
     }
 }

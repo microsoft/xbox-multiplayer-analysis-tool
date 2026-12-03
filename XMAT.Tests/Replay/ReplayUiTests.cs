@@ -12,6 +12,7 @@ using XMAT.Models;
 using XMAT.Operations;
 using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.Tests.Fixtures;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -89,6 +90,8 @@ namespace XMAT.Tests.Replay
         [Fact]
         public Task Reissue_RecordsEachSendOnceInTheTableBackedReplaysTab_WithWhereItComesFrom() => _application.RunAsync(async () =>
         {
+            var reporter = new TelemetryReporter();
+            using var telemetry = new XmatTelemetryService(reporter, _ => { });
             await using var server = new LoopbackHttpServer(request => LoopbackResponse.Ok("reply " + request.Target));
             using SqLtDatabase database = CreateDatabase(out IDataTable table);
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
@@ -106,7 +109,7 @@ namespace XMAT.Tests.Replay
                     ReplaySnapshot.Of(
                         new ReissueRequest(new[] { first, second }, Repeat: 2, Unconditional: true, Verify: true), SourceTab),
                     allowUnsafeMethods: false,
-                    Target(model, table));
+                    Target(model, table), telemetry: telemetry);
 
                 Assert.True(run.Result.Succeeded);
                 Assert.False(CaptureConnectionView.IsReissueRunning);
@@ -135,6 +138,13 @@ namespace XMAT.Tests.Replay
 
                 Assert.All(server.Requests, request => Assert.Null(request.Header("If-None-Match")));
                 Assert.Equal((2, 2), (run.Result.Value.Matched, run.Result.Value.Mismatched));
+#if XMAT_PRODUCT_TELEMETRY
+                var completion = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
+                Assert.Equal(TelemetryOutcome.Succeeded, completion.Outcome);
+                Assert.Equal(TelemetryCountBucket.OneToTen, completion.ItemCount);
+                Assert.Single(reporter.Events, item =>
+                    item.Kind == TelemetryEventKind.FeatureUsed && item.Feature == TelemetryFeature.RequestVerification);
+#endif
                 string summary = CaptureConnectionView.VerifySummary(run.Result.Value);
                 Assert.StartsWith("Replayed 4 requests: 2 matched the captured response, 2 differed and 0 got no complete response.", summary);
                 Assert.Contains("Request #9: body", summary);
@@ -149,6 +159,14 @@ namespace XMAT.Tests.Replay
                 await RemoveAllAsync(model);
             }
         });
+
+        private sealed class TelemetryReporter : ITelemetryReporter
+        {
+            internal List<TelemetryEvent> Events { get; } = new();
+            public void Send(TelemetryEvent item, Guid sessionId) => Events.Add(item);
+            public void Revoke() => Events.Clear();
+            public void Dispose() { }
+        }
 
         // The menu's sends traverse ReplayOperation's policy: without permission an unsafe method is refused before
         // anything is sent.

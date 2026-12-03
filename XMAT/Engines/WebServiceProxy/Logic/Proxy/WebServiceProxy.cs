@@ -17,6 +17,9 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using XMAT.WebServiceCapture.Models;
+#if XMAT_PRODUCT_TELEMETRY
+using XMAT.Telemetry;
+#endif
 
 namespace XMAT.WebServiceCapture.Proxy
 {
@@ -971,7 +974,12 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 return false;
             }
-
+#if XMAT_PRODUCT_TELEMETRY
+            if (TelemetryTraffic.IsExcluded(request.Host, request.Port))
+            {
+                return true;
+            }
+#endif
             var args = new SslConnectionRequestEventArgs
             {
                 ConnectionID = connectionID,
@@ -1110,6 +1118,12 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientRequest request,
             ClientProcessContext processContext = null)
         {
+#if XMAT_PRODUCT_TELEMETRY
+            if (TelemetryTraffic.IsExcluded(request.Host, request.Port))
+            {
+                return;
+            }
+#endif
             CompletedSslConnectionRequest?.Invoke(this,
                 new SslConnectionCompletionEventArgs
                 {
@@ -1145,7 +1159,12 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 return false;
             }
-
+#if XMAT_PRODUCT_TELEMETRY
+            if (TelemetryTraffic.IsExcluded(request.Host, request.Port))
+            {
+                return true;
+            }
+#endif
             var args = new HttpRequestEventArgs
             {
                 ConnectionID = connectionID,
@@ -1184,7 +1203,12 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 return false;
             }
-
+#if XMAT_PRODUCT_TELEMETRY
+            if (TelemetryTraffic.IsExcluded(request.Host, request.Port))
+            {
+                return true;
+            }
+#endif
             var args = new HttpResponseEventArgs
             {
                 ConnectionID = connectionID,

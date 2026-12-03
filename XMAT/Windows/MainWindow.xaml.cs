@@ -4,15 +4,19 @@
 
 using System;
 using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
 using Microsoft.Win32;
 using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 
 namespace XMAT
@@ -22,6 +26,11 @@ namespace XMAT
     /// </summary>
     public partial class MainWindow : Window
     {
+#if XMAT_PRODUCT_TELEMETRY
+        internal static readonly RoutedUICommand TelemetryPreferenceCommand =
+            new("Product Telemetry", "TelemetryPreference", typeof(MainWindow));
+#endif
+
         private const string XMATCaptureFileExtension = "xmatcap";
         private const string FiddlerFileExtension = "saz";
         private const string NetTraceFileExtension = "etl";
@@ -53,6 +62,9 @@ namespace XMAT
             // LOC
             FileMenu.Header = Localization.GetLocalizedString("FILE_MENU");
             EditMenu.Header = Localization.GetLocalizedString("EDIT_MENU");
+#if XMAT_PRODUCT_TELEMETRY
+            AddTelemetryMenu(MainMenuBar, TelemetryPreference_Executed);
+#endif
             FileNewCapture.Header = Localization.GetLocalizedString("FILE_NEW_CAPTURE");
             FileLoadCaptures.Header = Localization.GetLocalizedString("FILE_LOAD_CAPTURES");
             FileSaveCaptures.Header = Localization.GetLocalizedString("FILE_SAVE_CAPTURES");
@@ -79,6 +91,27 @@ namespace XMAT
 
             // Sync dark mode checkbox with saved preference
             ToggleDarkMode.IsChecked = CaptureAppModel.AppModel.PreferencesModel.Theme == "Dark";
+        }
+
+        [Conditional("XMAT_PRODUCT_TELEMETRY")]
+        internal static void AddTelemetryMenu(Menu menu, ExecutedRoutedEventHandler executed)
+        {
+#if XMAT_PRODUCT_TELEMETRY
+            var preference = new MenuItem
+            {
+                Name = "TelemetryPreference",
+                Header = Localization.GetLocalizedString("TELEMETRY_PREFERENCE"),
+                Command = TelemetryPreferenceCommand
+            };
+            var options = new MenuItem
+            {
+                Name = "OptionsMenu",
+                Header = Localization.GetLocalizedString("OPTIONS_MENU")
+            };
+            options.Items.Add(preference);
+            menu.CommandBindings.Add(new CommandBinding(TelemetryPreferenceCommand, executed));
+            menu.Items.Insert(2, options);
+#endif
         }
 
         private void ChangeProxyPort_CanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -109,6 +142,19 @@ namespace XMAT
 
         private void Window_Loaded(object sender, RoutedEventArgs e)
         {
+#if XMAT_PRODUCT_TELEMETRY
+            if (!XmatTelemetryService.Consent.PromptIfMissing(AskTelemetryConsent))
+            {
+                ShowConsentSaveFailure();
+            }
+            XmatTelemetryService.Current.Ready();
+            XmatTelemetryService.Current.Use(CaptureAppModel.AppModel.PreferencesModel.Theme == "Dark"
+                ? TelemetryFeature.DarkTheme : TelemetryFeature.LightTheme);
+            if (CaptureAppModel.AppModel.PreferencesModel.Language == "en-us")
+            {
+                XmatTelemetryService.Current.Use(TelemetryFeature.EnglishLanguage);
+            }
+#endif
             _originalCursor = Cursor;
 
             DataContext = CaptureAppModel.AppModel;
@@ -129,6 +175,38 @@ namespace XMAT
                     Cursor = _originalCursor;
                 };
         }
+
+#if XMAT_PRODUCT_TELEMETRY
+        private void TelemetryPreference_Executed(object sender, ExecutedRoutedEventArgs e)
+        {
+            if (!XmatTelemetryService.Consent.Apply(AskTelemetryConsent()))
+            {
+                ShowConsentSaveFailure();
+            }
+        }
+
+        private bool? AskTelemetryConsent()
+        {
+            var message = Localization.GetLocalizedString(
+                XmatTelemetryService.Consent.State == TelemetryConsentState.Accepted
+                    ? "TELEMETRY_CONSENT_ACCEPTED" : "TELEMETRY_CONSENT_NOT_ACCEPTED");
+            var result = MessageBox.Show(this, message + "\n\n" +
+                Localization.GetLocalizedString("TELEMETRY_CONSENT_MESSAGE"),
+                Localization.GetLocalizedString("TELEMETRY_PREFERENCE"),
+                MessageBoxButton.YesNoCancel, MessageBoxImage.Question, MessageBoxResult.No);
+            return result switch
+            {
+                MessageBoxResult.Yes => true,
+                MessageBoxResult.No => false,
+                _ => null
+            };
+        }
+
+        private void ShowConsentSaveFailure() => MessageBox.Show(this,
+            Localization.GetLocalizedString("TELEMETRY_CONSENT_SAVE_FAILED"),
+            Localization.GetLocalizedString("TELEMETRY_PREFERENCE"),
+            MessageBoxButton.OK, MessageBoxImage.Warning);
+#endif
 
         private async void Window_Closing(object sender, CancelEventArgs e)
         {
@@ -261,6 +339,7 @@ namespace XMAT
                 return;
             }
 
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.DeviceAdd);
             AddDeviceWindow deviceSelector = new()
             {
                 Owner = Application.Current.MainWindow
@@ -272,6 +351,7 @@ namespace XMAT
                 var context = CaptureAppModel.AppModel.GetDeviceContext(deviceSelector.SelectedDeviceType, deviceSelector.SelectedDeviceName, deviceSelector.SelectedCaptureType, false);
                 if (context != null)
                 {
+                    operation.Complete(TelemetryOutcome.Failed, TelemetryError.AlreadyExists);
                     CaptureAppModel.AppModel.SelectedDeviceContext = context;
                     MessageBox.Show(Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_MESSAGE"), Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
@@ -286,21 +366,25 @@ namespace XMAT
                         null);
                     CaptureAppModel.AppModel.SelectedDeviceContext = context;
                     CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+                    operation.Complete(context: XmatTelemetryService.ContextFor(context));
                 }
             }
             else
             {
                 if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole)
                 {
+                    operation.Complete(TelemetryOutcome.Failed, TelemetryError.MissingDefaultConsole);
                     MessageBox.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"), Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                     return;
                 }
                 else if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NeedGDKX)
                 {
+                    operation.Complete(TelemetryOutcome.Failed, TelemetryError.MissingGdk);
                     // Show our message box here
                     GDKXHelper.IsGDKXInstalled(true);
                     return;
                 }
+                operation.Complete(TelemetryOutcome.Cancelled);
             }
         }
 
@@ -314,6 +398,7 @@ namespace XMAT
             string filename = string.Empty;
             if (e is ExecutedRoutedEventArgs args)
                 filename = args.Parameter as string;
+            var entryPoint = string.IsNullOrEmpty(filename) ? TelemetryEntryPoint.Menu : TelemetryEntryPoint.DragDrop;
 
             if (string.IsNullOrEmpty(filename))
             {
@@ -332,9 +417,9 @@ namespace XMAT
             {
                 try
                 {
-                    CaptureLoadResult load =
-                        CaptureAppModel.AppModel.LoadDataCaptures(
-                        filename);
+                    CaptureLoadResult load = null;
+                    ExecuteFileOperation(TelemetryOperationKind.LoadCaptures, filename,
+                        () => load = CaptureAppModel.AppModel.LoadDataCaptures(filename), entryPoint);
                     if (CaptureAppModel.AppModel
                         .CaptureDeviceContexts.Any())
                     {
@@ -385,6 +470,10 @@ namespace XMAT
                         MessageBoxImage.Error);
                 }
             }
+            else
+            {
+                FileDialogCancelled(TelemetryOperationKind.LoadCaptures);
+            }
         }
 
         internal static string CaptureOpenErrorKey(
@@ -424,11 +513,15 @@ namespace XMAT
 
             if (saveFileDialog.ShowDialog() == true && !string.IsNullOrEmpty(saveFileDialog.FileName))
             {
+                using var operation = XmatTelemetryService.Current.Begin(
+                    TelemetryOperationKind.SaveCaptures, TelemetryFeature.CaptureFiles,
+                    entryPoint: TelemetryEntryPoint.Menu);
                 try
                 {
                     if (!CaptureAppModel.AppModel.TrySaveDataCaptures(
                         saveFileDialog.FileName))
                     {
+                        operation.Complete(TelemetryOutcome.Cancelled);
                         MessageBox.Show(
                             Localization.GetLocalizedString(
                                 "CAPTURE_SAVE_ERROR_BUSY"),
@@ -437,9 +530,14 @@ namespace XMAT
                             MessageBoxButton.OK,
                             MessageBoxImage.Warning);
                     }
+                    else
+                    {
+                        operation.Complete(fileSize: FileSizeForTelemetry(saveFileDialog.FileName));
+                    }
                 }
                 catch (CaptureSaveException ex)
                 {
+                    operation.Fail(ex);
                     PublicUtilities.AppLog(
                         LogLevel.ERROR,
                         $"Capture save failed ({ex.Failure}).");
@@ -452,6 +550,10 @@ namespace XMAT
                         MessageBoxButton.OK,
                         MessageBoxImage.Error);
                 }
+            }
+            else
+            {
+                FileDialogCancelled(TelemetryOperationKind.SaveCaptures);
             }
         }
 
@@ -477,6 +579,7 @@ namespace XMAT
             string filename = string.Empty;
             if (e is ExecutedRoutedEventArgs args)
                 filename = args.Parameter as string;
+            var entryPoint = string.IsNullOrEmpty(filename) ? TelemetryEntryPoint.Menu : TelemetryEntryPoint.DragDrop;
 
             if (string.IsNullOrEmpty(filename))
             {
@@ -510,7 +613,15 @@ namespace XMAT
 
                     try
                     {
-                        await CaptureAppModel.AppModel.ImportDataCapturesAsync(importType, filename);
+                        if (importType == ImportType.Fiddler)
+                        {
+                            await ExecuteFileOperationAsync(TelemetryOperationKind.ImportSaz, filename,
+                                () => CaptureAppModel.AppModel.ImportDataCapturesAsync(importType, filename), entryPoint);
+                        }
+                        else
+                        {
+                            await CaptureAppModel.AppModel.ImportDataCapturesAsync(importType, filename);
+                        }
                     }
                     catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                     {
@@ -523,6 +634,10 @@ namespace XMAT
                     }
                 }
             }
+            else
+            {
+                FileDialogCancelled(TelemetryOperationKind.ImportSaz);
+            }
         }
 
         private void Exit_Executed(object sender, RoutedEventArgs e)
@@ -532,6 +647,7 @@ namespace XMAT
 
         private void Preferences_Executed(object sender, RoutedEventArgs e)
         {
+            XmatTelemetryService.Current.Use(TelemetryFeature.Preferences);
             var pw = new PreferencesWindow
             {
                 Owner = this,
@@ -542,16 +658,21 @@ namespace XMAT
 
         private void CollectLogs_Executed(object sender, RoutedEventArgs e)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.CollectLogs, TelemetryFeature.DebugLogs);
             string strOutZipName = PublicUtilities.CollectLogs();
+            operation.Complete();
             MessageBox.Show(Localization.GetLocalizedString("LOGS_COLLECTED_MESSAGE", strOutZipName), Localization.GetLocalizedString("LOGS_COLLECTED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
         private void ViewGDKXInfo_Executed(object sender, RoutedEventArgs e)
         {
+            XmatTelemetryService.Current.Use(TelemetryFeature.GdkInfo);
             string strGDKXPath = GDKXHelper.GetGDKXPath(out string gdkxVersion);
 
             if (String.IsNullOrEmpty(strGDKXPath) || String.IsNullOrEmpty(gdkxVersion))
             {
+                XmatTelemetryService.Current.Track(new(TelemetryEventKind.Counter, TelemetryFeature.GdkInfo,
+                    Outcome: TelemetryOutcome.Failed, Error: TelemetryError.MissingGdk, Count: 1));
                 MessageBox.Show(Localization.GetLocalizedString("GDKX_NOT_FOUND"), Localization.GetLocalizedString("GDKX_DETAILS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
@@ -582,6 +703,10 @@ namespace XMAT
                     Localization.GetLocalizedString("VIEW_CLEAR_CAPTURES"),
                     MessageBoxButton.OK,
                     MessageBoxImage.Information);
+            }
+            else
+            {
+                XmatTelemetryService.Current.Use(TelemetryFeature.ClearCaptures);
             }
         }
 
@@ -719,7 +844,9 @@ namespace XMAT
         }
         private void ExportRootCert_Executed(object sender, ExecutedRoutedEventArgs e)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.ExportRootCertificate, TelemetryFeature.RootCertificate);
             XMAT.WebServiceCapture.Proxy.WebServiceProxy.CertManager.ExportRootCertificate(PublicUtilities.DesktopDirectoryPath);
+            operation.Complete();
         }
 
         private void ToggleDarkMode_Click(object sender, RoutedEventArgs e)
@@ -728,6 +855,70 @@ namespace XMAT
             ThemeManager.ApplyTheme(theme);
             CaptureAppModel.AppModel.PreferencesModel.Theme = theme;
             CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+            XmatTelemetryService.Current.Use(ToggleDarkMode.IsChecked ? TelemetryFeature.DarkTheme : TelemetryFeature.LightTheme);
+        }
+
+        private static void ExecuteFileOperation(TelemetryOperationKind kind, string path, Action action,
+            TelemetryEntryPoint entryPoint = TelemetryEntryPoint.Menu, bool supported = true)
+        {
+            using var operation = XmatTelemetryService.Current.Begin(kind, TelemetryFeature.CaptureFiles, entryPoint: entryPoint);
+            if (!supported)
+            {
+                Trace.TraceWarning("XMAT capture export does not support this capture method.");
+                operation.Complete(TelemetryOutcome.Unsupported);
+                return;
+            }
+            try
+            {
+                action();
+                operation.Complete(fileSize: FileSizeForTelemetry(path));
+            }
+            catch (Exception ex)
+            {
+                operation.Fail(ex);
+                throw;
+            }
+        }
+
+        private static async Task ExecuteFileOperationAsync(TelemetryOperationKind kind, string path,
+            Func<Task<TelemetryOutcome>> action, TelemetryEntryPoint entryPoint)
+        {
+            using var operation = XmatTelemetryService.Current.Begin(kind, TelemetryFeature.CaptureFiles,
+                new(CaptureType.WebProxy, DeviceType.Unknown, CaptureOrigin.Imported), entryPoint);
+            try
+            {
+                var outcome = await action();
+                operation.Complete(outcome, fileSize: FileSizeForTelemetry(path));
+            }
+            catch (Exception ex)
+            {
+                operation.Fail(ex);
+                throw;
+            }
+        }
+
+        private static long FileSizeForTelemetry(string path)
+        {
+            if (!XmatTelemetryService.Current.IsEnabled)
+            {
+                return -1;
+            }
+            try
+            {
+                return new FileInfo(path).Length;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning("XMAT telemetry: FileSizeUnavailable");
+                return -1;
+            }
+        }
+
+        private static void FileDialogCancelled(TelemetryOperationKind kind)
+        {
+            XmatTelemetryService.Current.Use(TelemetryFeature.CaptureFiles);
+            XmatTelemetryService.Current.Track(new(TelemetryEventKind.Counter, TelemetryFeature.CaptureFiles,
+                Operation: kind, Outcome: TelemetryOutcome.Cancelled, Count: 1, EntryPoint: TelemetryEntryPoint.Menu));
         }
 
         private void ExportAnalysisReport_CanExecute(

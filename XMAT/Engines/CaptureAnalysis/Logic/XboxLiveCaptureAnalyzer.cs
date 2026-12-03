@@ -16,6 +16,7 @@ using XMAT.Operations.Analysis;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 using XMAT.XboxLiveCaptureAnalysis.Models;
 using XMAT.XboxLiveCaptureAnalysis.ReportModels;
@@ -97,6 +98,8 @@ namespace XMAT.XboxLiveCaptureAnalysis
 
         public async Task<ECaptureAnalyzerResult> RunAsync(ICaptureAnalysisRun analysisRun, IDeviceCaptureController captureController)
         {
+            var telemetry = (analysisRun as XMAT.Models.AnalysisRunModel)?.TelemetryOperation;
+            telemetry?.MarkStage(TelemetryStage.Convert);
             var analysisResultsModel = new AnalysisResultsModel();
             analysisRun.AnalysisData = analysisResultsModel;
 
@@ -132,7 +135,7 @@ namespace XMAT.XboxLiveCaptureAnalysis
                         ProcessFilter: analysisRun.ProcessFilter)),
                 new OperationContext(
                     workingDirectory: analysisRunStorageDirectory,
-                    progress: progress),
+                    progress: new AnalysisProgress(telemetry, progress)),
                 CancellationToken.None);
             if (result.Diagnostics.Any(diagnostic =>
                     diagnostic.Code ==
@@ -245,6 +248,24 @@ namespace XMAT.XboxLiveCaptureAnalysis
         private void SetProcessStatus(AnalysisResultsModel model, AnalysisResultsModel.ProcessStep processStep)
         {
             PublicUtilities.SafeInvoke(() => model.ActiveProcessStep = processStep);
+        }
+
+        private sealed class AnalysisProgress(TelemetryOperation telemetry, IProgress<OperationProgress> progress)
+            : IProgress<OperationProgress>
+        {
+            public void Report(OperationProgress update)
+            {
+                // Time stages on the worker, not when the UI eventually handles a posted progress update.
+                if (update.Phase == "analysis.rules")
+                {
+                    telemetry?.MarkStage(TelemetryStage.Validate);
+                }
+                else if (update.Phase == "analysis.dump-data")
+                {
+                    telemetry?.MarkStage(TelemetryStage.GenerateReport);
+                }
+                progress.Report(update);
+            }
         }
 
         private void ObserveOperationException(

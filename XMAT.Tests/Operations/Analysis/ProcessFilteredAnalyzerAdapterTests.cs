@@ -9,6 +9,7 @@ using XMAT.Models;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
 using XMAT.XboxLiveCaptureAnalysis;
@@ -71,9 +72,14 @@ namespace XMAT.Tests.Operations.Analysis
         [Fact]
         public async Task UnfilteredRun_WritesNeitherAScopeNorABanner()
         {
+            var reporter = new TelemetryReporter();
+            using var telemetry = new XmatTelemetryService(reporter, _ => { });
+            using var operation = telemetry.Begin(TelemetryOperationKind.Analysis, TelemetryFeature.XboxLiveAnalysis);
             string capture = ProcessCaptures.WriteXmatcap(_directory, "capture.xmatcap", ProcessCaptures.MixedSessions);
 
-            (AnalysisRunModel _, ECaptureAnalyzerResult result, string output) = await RunAsync(capture, ProcessFilterSpec.Empty);
+            (AnalysisRunModel _, ECaptureAnalyzerResult result, string output) =
+                await RunAsync(capture, ProcessFilterSpec.Empty, telemetry: operation);
+            operation.Complete();
 
             Assert.Equal(ECaptureAnalyzerResult.Success, result);
             Assert.False(File.Exists(Path.Join(output, "scope.json")));
@@ -81,6 +87,11 @@ namespace XMAT.Tests.Operations.Analysis
                 "process-filter-banner",
                 File.ReadAllText(Path.Join(output, "index.html")),
                 StringComparison.Ordinal);
+#if XMAT_PRODUCT_TELEMETRY
+            Assert.Equal(
+                new[] { TelemetryStage.Convert, TelemetryStage.Validate, TelemetryStage.GenerateReport },
+                reporter.Events.Where(item => item.Kind == TelemetryEventKind.OperationStage).Select(item => item.Stage));
+#endif
         }
 
         [Fact]
@@ -91,7 +102,7 @@ namespace XMAT.Tests.Operations.Analysis
             controller.Apply(NetworkShapingProfile.Preset("avg"));
             NetworkShapingMetadata history = NetworkShapingMetadata.From(controller, 120);
             (AnalysisRunModel run, ECaptureAnalyzerResult result, string output) =
-                await RunAsync(capture, ProcessFilterSpec.Empty, history);
+                await RunAsync(capture, ProcessFilterSpec.Empty, shaping: history);
             Assert.Equal(ECaptureAnalyzerResult.Success, result);
             Assert.Equal(NetworkShapingMetadata.Serialize(history), File.ReadAllText(Path.Join(output, "network-shaping.json")));
             Assert.Contains("id=\"network-shaping-banner\"", File.ReadAllText(Path.Join(output, "index.html")));
@@ -160,6 +171,7 @@ namespace XMAT.Tests.Operations.Analysis
         private async Task<(AnalysisRunModel Run, ECaptureAnalyzerResult Result, string Output)> RunAsync(
             string capture,
             ProcessFilterSpec spec,
+            TelemetryOperation telemetry = null,
             NetworkShapingMetadata shaping = null)
         {
             string outputRoot = Path.Join(_directory, "output-" + Guid.NewGuid().ToString("N"));
@@ -175,7 +187,11 @@ namespace XMAT.Tests.Operations.Analysis
                 controller.LoadCaptureDataset(database.TableByName(WebServiceCaptureMethod.TableName).Dataset);
                 analyzer = new XboxLiveCaptureAnalyzer(AppContext.BaseDirectory, () => outputRoot);
                 analyzer.Initialize(new CaptureAppModel(System.Windows.Application.Current.Dispatcher));
-                run = new AnalysisRunModel(analyzer, DateTime.UtcNow.ToFileTimeUtc()) { ProcessFilter = spec };
+                run = new AnalysisRunModel(analyzer, DateTime.UtcNow.ToFileTimeUtc())
+                {
+                    ProcessFilter = spec,
+                    TelemetryOperation = telemetry
+                };
                 completion = analyzer.RunAsync(run, controller);
             });
 
@@ -192,5 +208,13 @@ namespace XMAT.Tests.Operations.Analysis
 
         private static long[] Counts(JsonElement element) =>
             new[] { "total", "included", "hidden", "unknown" }.Select(name => element.GetProperty(name).GetInt64()).ToArray();
+
+        private sealed class TelemetryReporter : ITelemetryReporter
+        {
+            internal List<TelemetryEvent> Events { get; } = new();
+            public void Send(TelemetryEvent item, Guid sessionId) => Events.Add(item);
+            public void Revoke() => Events.Clear();
+            public void Dispose() { }
+        }
     }
 }

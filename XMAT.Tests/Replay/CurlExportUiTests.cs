@@ -9,6 +9,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using XMAT.Operations.Replay;
 using XMAT.Operations.Storage;
+using XMAT.Telemetry;
 using XMAT.Tests.HeadlessParity;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -205,6 +206,8 @@ namespace XMAT.Tests.Replay
         public Task CopyAsCurl_CopiesTheRequestAsItWasWhenSelected_PreparedAndRenderedOffTheUiThread() => _application.RunAsync(async () =>
         {
             var window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
+            var uses = new List<TelemetryFeature>();
+            window.UseFeature = uses.Add;
             var copied = new List<string>();
             var work = new List<string>();
             var preparing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -250,6 +253,7 @@ namespace XMAT.Tests.Replay
                 Assert.Contains("X-Test: copied", command);
                 Assert.DoesNotContain("/changed", command);
                 Assert.Equal(Localization.GetLocalizedString("COMPOSER_COPIED"), Status(window));
+                Assert.Equal(new[] { TelemetryFeature.CurlCopy }, uses);
             }
             finally
             {
@@ -307,6 +311,8 @@ namespace XMAT.Tests.Replay
         public Task CopyAsCurl_SaysSo_WhenAnotherProgramHoldsTheClipboard() => _application.RunAsync(async () =>
         {
             var window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
+            var uses = new List<TelemetryFeature>();
+            window.UseFeature = uses.Add;
             window.CopyText = _ => throw new ExternalException("The clipboard is held by another program.");
             try
             {
@@ -316,6 +322,7 @@ namespace XMAT.Tests.Replay
 
                 Assert.Equal(Localization.GetLocalizedString("COMPOSER_COPY_CURL_FAILED"), Status(window));
                 Assert.True(Find<Button>(window, "CopyCurlButton").IsEnabled);
+                Assert.Empty(uses);
             }
             finally
             {
@@ -542,6 +549,8 @@ namespace XMAT.Tests.Replay
         public Task EveryPublicationOutcome_IsWorded_AlsoAfterALateCancel(string outcome, string key) => _application.RunAsync(async () =>
         {
             var window = RequestComposerWindow.ForNewRequest(confirm: _ => true);
+            var uses = new List<TelemetryFeature>();
+            window.UseFeature = uses.Add;
             var publishing = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             window.ChooseCurlScriptPath = () => Path.Join(AppContext.BaseDirectory, "script.ps1");
             window.PublishCurlScript = (_, _, token) =>
@@ -562,6 +571,9 @@ namespace XMAT.Tests.Replay
                 await saving.WaitAsync(Patience);
 
                 Assert.Equal(Localization.GetLocalizedString(key, "script.ps1"), Status(window));
+                Assert.Equal(
+                    outcome == nameof(PrivateFilePublication.Published)
+                        ? new[] { TelemetryFeature.CurlSave } : Array.Empty<TelemetryFeature>(), uses);
             }
             finally
             {

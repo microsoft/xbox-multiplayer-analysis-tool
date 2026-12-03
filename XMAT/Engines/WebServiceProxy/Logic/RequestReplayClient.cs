@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations;
 using XMAT.Operations.Replay;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.WebServiceCapture
@@ -43,18 +44,21 @@ namespace XMAT.WebServiceCapture
     {
         private readonly HttpMessageInvoker _invoker;
         private readonly bool _ownsInvoker;
+        private readonly XmatTelemetryService _telemetry;
 
         internal RequestReplayClient()
         {
             // One transport for the window's lifetime, so repeated sends can reuse connections.
             _invoker = new HttpMessageInvoker(CreateHandler(), disposeHandler: true);
             _ownsInvoker = true;
+            _telemetry = XmatTelemetryService.Current;
         }
 
         // Injected clients belong to their callers.
-        internal RequestReplayClient(HttpClient client)
+        internal RequestReplayClient(HttpClient client, XmatTelemetryService telemetry = null)
         {
             _invoker = client ?? throw new ArgumentNullException(nameof(client));
+            _telemetry = telemetry ?? XmatTelemetryService.Current;
         }
 
         // Avoid looping through Local PC capture, sharing cookies, or forwarding credentials via redirects.
@@ -204,17 +208,29 @@ namespace XMAT.WebServiceCapture
         private ReplayOperation CreateOperation() =>
             OperationFactory() ?? throw new InvalidOperationException("The replay operation factory returned no operation.");
 
-        private Task<OperationResult<ReplayResult>> RunAsync(
+        private async Task<OperationResult<ReplayResult>> RunAsync(
             ReplaySource source,
             ReplayOptions options,
             LastExchange sink,
             CancellationToken cancellationToken)
         {
-            ReplayOperation operation = CreateOperation();
-            operation.SenderFactory = () => new ReplaySender(_invoker);
-            operation.CertificateNative = CertificateNative;
-            return operation.ExecuteAsync(
-                new ReplayRequest(source, options, ReplayEdits.None, sink), OperationContext.None, cancellationToken);
+            using var telemetry = _telemetry.Begin(TelemetryOperationKind.Replay, TelemetryFeature.ReplayRequests);
+            try
+            {
+                ReplayOperation operation = CreateOperation();
+                operation.SenderFactory = () => new ReplaySender(_invoker);
+                operation.CertificateNative = CertificateNative;
+                var result = await operation.ExecuteAsync(
+                    new ReplayRequest(source, options, ReplayEdits.None, sink), OperationContext.None, cancellationToken)
+                    .ConfigureAwait(false);
+                telemetry.CompleteReplay(result, sink.Sends);
+                return result;
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                telemetry.Fail(exception);
+                throw;
+            }
         }
 
         private static ServerResponse ToServerResponse(ReplayExchange exchange)

@@ -7,6 +7,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using XMAT.WebServiceCapture.Models;
+using XMAT.Telemetry;
 
 namespace XMAT.WebServiceCapture
 {
@@ -65,6 +66,7 @@ namespace XMAT.WebServiceCapture
             if (BypassList.Add(entry))
             {
                 NewBypassTextBox.Clear();
+                XmatTelemetryService.Current.Interact(TelemetryFeature.BypassList, TelemetryInteraction.Added);
                 EntryErrorText.Text = string.Empty;
             }
             else
@@ -86,12 +88,17 @@ namespace XMAT.WebServiceCapture
             foreach (var s in selectedItems.OfType<string>())
             {
                 BypassList.Remove(s);
+                XmatTelemetryService.Current.Interact(TelemetryFeature.BypassList, TelemetryInteraction.Removed);
             }
         }
 
         private void ClearAll_Click(object sender, RoutedEventArgs e)
         {
             BypassList?.Clear();
+            if (BypassList != null)
+            {
+                XmatTelemetryService.Current.Interact(TelemetryFeature.BypassList, TelemetryInteraction.Cleared);
+            }
         }
     }
 }

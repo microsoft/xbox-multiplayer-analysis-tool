@@ -69,6 +69,8 @@ namespace XMAT.Tests.Replay
             ReplayRecordingTarget target = Recording(model);
             var questions = new List<string>();
             var window = RequestComposerWindow.ForNewRequest(client, Answer(questions, true), target);
+            var uses = new List<XMAT.Telemetry.TelemetryFeature>();
+            window.UseFeature = uses.Add;
             window.ChooseRequestFile = () => throw new Xunit.Sdk.XunitException("Load reads no file.");
             window.ChooseBodyFile = () => throw new Xunit.Sdk.XunitException("Load reads no file.");
             RequestComposerWindow editAndResend = null;
@@ -114,6 +116,9 @@ namespace XMAT.Tests.Replay
                 await window.LoadFromHistoryAsync(Snapshot(model)[0].Entry);
                 Assert.Single(questions);
                 Assert.Equal(loaded, Status(window));
+                Assert.Equal(
+                    new[] { XMAT.Telemetry.TelemetryFeature.ReplayHistory, XMAT.Telemetry.TelemetryFeature.ReplayHistory },
+                    uses);
 
                 await window.SendAsync();
 

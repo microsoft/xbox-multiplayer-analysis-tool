@@ -13,6 +13,7 @@ using XMAT.Models;
 using XMAT.Operations.Replay;
 using XMAT.Operations.Storage;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 
@@ -56,6 +57,8 @@ namespace XMAT.Tests.Replay
             await using var server = new LoopbackHttpServer(_ => LoopbackResponse.Ok());
             using var client = new RequestReplayClient();
             var window = RequestComposerWindow.ForNewRequest(client, NoQuestion);
+            var uses = new List<TelemetryFeature>();
+            window.UseFeature = uses.Add;
             var copied = new List<string>();
             var published = new List<string>();
             window.CopyText = copied.Add;
@@ -125,6 +128,7 @@ namespace XMAT.Tests.Replay
                 Assert.Empty(published);
                 Assert.Equal(0, server.Connections);
                 Assert.Equal(new[] { "orders.xmat-request.json" }, Directory.GetFiles(directory).Select(Path.GetFileName));
+                Assert.Equal(new[] { TelemetryFeature.RequestFileOpen }, uses);
             }
             finally
             {
@@ -1558,6 +1562,7 @@ namespace XMAT.Tests.Replay
 
         // Every outcome of a save is worded, by the file's name only, and none changes the request in the editors.
         [Theory]
+        [InlineData("Published", "COMPOSER_SAVED_TEMPLATE")]
         [InlineData("Exists", "COMPOSER_SAVE_EXISTS")]
         [InlineData("Unsupported", "COMPOSER_SAVE_UNSUPPORTED")]
         [InlineData("Cancelled", "COMPOSER_SAVE_CANCELLED")]
@@ -1567,6 +1572,8 @@ namespace XMAT.Tests.Replay
         {
             using var client = new RequestReplayClient();
             var window = RequestComposerWindow.ForNewRequest(client, NoQuestion);
+            var uses = new List<TelemetryFeature>();
+            window.UseFeature = uses.Add;
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = "http://127.0.0.1:9/kept";
@@ -1580,6 +1587,9 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(Localization.GetLocalizedString(key, "worded.xmat-request.json"), Status(window));
                 Assert.Equal(("GET", "http://127.0.0.1:9/kept", "", "kept"), Editors(window));
                 Assert.True(Find<Button>(window, "SaveRequestButton").IsEnabled);
+                Assert.Equal(
+                    outcome == nameof(PrivateFilePublication.Published)
+                        ? new[] { TelemetryFeature.RequestFileSave } : Array.Empty<TelemetryFeature>(), uses);
             }
             finally
             {

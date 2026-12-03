@@ -188,6 +188,8 @@ namespace XMAT.Tests.Replay
 
                 (host, CaptureConnectionView view, DataGrid grid) = await ShowReplaysAsync(model);
                 view.ShowVerifyDiff = opened.Add;
+                var uses = new List<XMAT.Telemetry.TelemetryFeature>();
+                view.UseFeature = uses.Add;
                 grid.SelectedItem = sameRow;
                 await SettleAsync();
                 ContextMenu menu = HostListUiTests.Open(HostListUiTests.Row(grid, changedRow));
@@ -203,6 +205,9 @@ namespace XMAT.Tests.Replay
                 ((RoutedCommand)button.Command).Execute(button.CommandParameter, button.CommandTarget);
 
                 Assert.Equal(2, opened.Count);
+                Assert.Equal(
+                    new[] { XMAT.Telemetry.TelemetryFeature.VerificationDiff, XMAT.Telemetry.TelemetryFeature.VerificationDiff },
+                    uses);
                 await Task.WhenAll(opened.Select(window => window.Presented)).WaitAsync(Patience);
                 Assert.Same(changedRow.Verification, opened[0].Shown);
                 Assert.Same(sameRow.Verification, opened[1].Shown);

@@ -15,6 +15,7 @@ using System.Windows.Threading;
 using XMAT.Operations;
 using XMAT.Operations.Inspection;
 using XMAT.WebServiceCapture.Models;
+using XMAT.Telemetry;
 
 namespace XMAT.WebServiceCapture
 {
@@ -22,6 +23,7 @@ namespace XMAT.WebServiceCapture
     // made off the UI thread whenever the selection changes and only while the view is loaded (BodyPreviewPipeline).
     public partial class WebSocketMessagesView : UserControl, IBodyPreviewTarget
     {
+        private readonly TelemetryViewUsage _payloadUsage;
         private readonly BodyPreviewPipeline _preview;
 
         public static readonly DependencyProperty ItemsSourceProperty =
@@ -53,10 +55,17 @@ namespace XMAT.WebServiceCapture
             set => SetValue(SelectedItemProperty, value);
         }
 
-        public WebSocketMessagesView()
+        public WebSocketMessagesView() : this(feature => XmatTelemetryService.Current.Use(feature))
         {
+        }
+
+        internal WebSocketMessagesView(Action<TelemetryFeature> use)
+        {
+            _payloadUsage = new(use);
             _preview = new BodyPreviewPipeline(this);
             InitializeComponent();
+            Loaded += (_, _) => RecordPayloadView();
+            IsVisibleChanged += (_, _) => RecordPayloadView();
             Loaded += (_, _) => StartPreviews();
             Unloaded += (_, _) => StopPreview();
         }
@@ -89,13 +98,6 @@ namespace XMAT.WebServiceCapture
         }
 
         private void Dispatcher_ShutdownStarted(object sender, EventArgs e) => StopPreview();
-
-        private static void OnSelectedItemChanged(
-            DependencyObject dependencyObject,
-            DependencyPropertyChangedEventArgs args)
-        {
-            ((WebSocketMessagesView)dependencyObject)._preview.InputChanged();
-        }
 
         // A message model never changes, so the same message is the same input.
         object IBodyPreviewTarget.InputIdentity => SelectedItem;
@@ -145,7 +147,38 @@ namespace XMAT.WebServiceCapture
 
         private void Filter_Changed(object sender, SelectionChangedEventArgs e)
         {
+            if (IsLoaded && IsVisible && sender is ComboBox { IsKeyboardFocusWithin: true })
+            {
+                XmatTelemetryService.Current.Use(sender == DirectionFilter
+                    ? TelemetryFeature.FilterWebSocketDirection : TelemetryFeature.FilterWebSocketType);
+            }
             ApplyFilter();
+        }
+
+        private static void OnSelectedItemChanged(DependencyObject owner, DependencyPropertyChangedEventArgs args)
+        {
+            var view = (WebSocketMessagesView)owner;
+            view._preview.InputChanged();
+            view.RecordPayloadView();
+        }
+
+        private void PayloadTabs_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (e.Source == PayloadTabs)
+            {
+                RecordPayloadView();
+            }
+        }
+
+        private void RecordPayloadView()
+        {
+            _payloadUsage.Update(IsLoaded && IsVisible, SelectedItem != null,
+                PayloadTabs?.SelectedIndex switch
+                {
+                    1 => TelemetryFeature.WebSocketJson,
+                    2 => TelemetryFeature.WebSocketHex,
+                    _ => TelemetryFeature.WebSocketText
+                });
         }
 
         private void ApplyFilter()

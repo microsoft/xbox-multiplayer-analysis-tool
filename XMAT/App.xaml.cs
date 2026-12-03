@@ -11,6 +11,7 @@ using XMAT.Models;
 using XMAT.NetworkTrace;
 using XMAT.NetworkTraceCaptureAnalysis;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 using XMAT.XboxLiveCaptureAnalysis;
 
@@ -34,6 +35,13 @@ namespace XMAT
             InitializeExceptionHandlers();
             // Before any proxy, certificate or database initialization.
             RecoverProxySettings();
+            XmatTelemetryService.Initialize(e.Args, () => MessageBox.Show(
+                Localization.GetLocalizedString("TELEMETRY_SAMPLE_FAILED_MESSAGE"),
+                Localization.GetLocalizedString("TELEMETRY_SAMPLE_FAILED_TITLE"),
+                MessageBoxButton.OK, MessageBoxImage.Error), () => MessageBox.Show(
+                Localization.GetLocalizedString("TELEMETRY_INITIALIZATION_FAILED_MESSAGE"),
+                Localization.GetLocalizedString("TELEMETRY_INITIALIZATION_FAILED_TITLE"),
+                MessageBoxButton.OK, MessageBoxImage.Error));
             InitializeDataLayer();
             InitializeCaptureMethods();
             InitializeCaptureAnalyzers();
@@ -221,12 +229,15 @@ namespace XMAT
 
         private void InitializeCaptureAnalyzer(ICaptureAnalyzer analyzer)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.AnalyzerInitialize);
             try
             {
                 CaptureAppModel.AppModel.AddCaptureAnalyzer(analyzer);
+                operation.Complete();
             }
             catch (Exception ex)
             {
+                operation.Fail(ex);
                 // some kind of application error message should be displayed
                 MessageBox.Show(
                     ex.Message,
@@ -265,18 +276,25 @@ namespace XMAT
 
         private void Application_Exit(object sender, ExitEventArgs e)
         {
-            // Application.Shutdown, as when XMAT restarts as administrator, ignores a cancelled Closing and does not wait for
-            // a running replay either: cancel it, without waiting, before the capture methods and the database go away.
-            CaptureAppModel.AppModel.BeginShutdown();
-            ShutdownCaptureAnalyzers();
-            ShutdownCaptureMethods();
-            _xboxSessions?.Clear();
-            ShutdownDataLayer();
-            ShutdownExceptionHandlers();
+            try
+            {
+                // Shutdown does not wait for Closing; cancel replays before their capture storage goes away.
+                CaptureAppModel.AppModel.BeginShutdown();
+                ShutdownCaptureAnalyzers();
+                ShutdownCaptureMethods();
+                _xboxSessions?.Clear();
+                ShutdownDataLayer();
+                ShutdownExceptionHandlers();
+            }
+            finally
+            {
+                XmatTelemetryService.Shutdown();
+            }
         }
 
         private void UnhandledExceptionHandler(Exception e)
         {
+            XmatTelemetryService.Current.UnhandledFailure(e);
             _unhandledLog.Log(0, LogLevel.FATAL, $"Unhandled exception: {e}");
         }
     }

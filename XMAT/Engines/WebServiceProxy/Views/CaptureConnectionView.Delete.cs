@@ -89,6 +89,10 @@ namespace XMAT.WebServiceCapture
                     return Localization.GetLocalizedString("PROXY_OPERATION_BUSY");
                 }
 
+                if (result.Deleted.Count > 0)
+                {
+                    UseFeature(XMAT.Telemetry.TelemetryFeature.DeleteSessions);
+                }
                 RestoreAfterDeletion(controller, plan, result);
                 return result.Deleted.Count == result.Requested
                     ? null

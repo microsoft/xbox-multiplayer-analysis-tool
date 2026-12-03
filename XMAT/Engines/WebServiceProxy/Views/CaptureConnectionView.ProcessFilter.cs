@@ -216,7 +216,14 @@ namespace XMAT.WebServiceCapture
 
         private void SetProcessFilter(ProcessFilterSpec spec)
         {
-            _attachedController?.SetProcessFilter(spec ?? ProcessFilterSpec.Empty);
+            spec ??= ProcessFilterSpec.Empty;
+            bool changed = _attachedController != null &&
+                !CaptureProcessViewAdapter.SameSelectors(spec, _attachedController.ProcessFilter);
+            _attachedController?.SetProcessFilter(spec);
+            if (changed && !ProcessFilter.IsEmpty(spec))
+            {
+                UseFeature(XMAT.Telemetry.TelemetryFeature.FilterProcess);
+            }
         }
 
         // The selectors in the editor, applied or not.

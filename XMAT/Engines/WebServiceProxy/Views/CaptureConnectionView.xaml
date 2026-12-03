@@ -239,7 +239,7 @@
 
         <GridSplitter Grid.Column="1" Grid.RowSpan="63" Width="4" HorizontalAlignment="Center" VerticalAlignment="Stretch" ResizeDirection="Columns"/>
 
-        <TabControl Grid.Row="1" Grid.Column="2" Grid.RowSpan="4">
+        <TabControl Grid.Row="1" Grid.Column="2" Grid.RowSpan="4" SelectionChanged="FeatureTab_SelectionChanged">
             <TabItem x:Name="ReqestResponseTab" Header="Request/Response">
                 <Grid>
                     <Grid.RowDefinitions>

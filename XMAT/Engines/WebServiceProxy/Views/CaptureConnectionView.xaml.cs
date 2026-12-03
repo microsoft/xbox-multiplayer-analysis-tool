@@ -253,6 +253,7 @@ namespace XMAT.WebServiceCapture
 
             var window = new VerifyDiffWindow(row, controller) { Owner = Window.GetWindow(this) };
             (ShowVerifyDiff ?? (opened => opened.Show()))(window);
+            UseFeature(XMAT.Telemetry.TelemetryFeature.VerificationDiff);
         }
 
         // The command's parameter when it is a row recorded from a verified send and, as this very object, a row of
@@ -273,6 +274,9 @@ namespace XMAT.WebServiceCapture
 
         // Shows a verification differences window, by default without blocking XMAT; tests replace it.
         internal Action<VerifyDiffWindow> ShowVerifyDiff { get; set; }
+
+        internal Action<XMAT.Telemetry.TelemetryFeature> UseFeature { get; set; } =
+            feature => XMAT.Telemetry.XmatTelemetryService.Current.Use(feature);
 
         private void ConnectionList_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
         {
@@ -537,7 +541,8 @@ namespace XMAT.WebServiceCapture
             bool allowUnsafeMethods,
             ReplayRecordingTarget target,
             Func<ReplaySender> senderFactory = null,
-            bool allowOriginChange = false)
+            bool allowOriginChange = false,
+            XMAT.Telemetry.XmatTelemetryService telemetry = null)
         {
             ArgumentNullException.ThrowIfNull(snapshot);
             ArgumentNullException.ThrowIfNull(target);
@@ -557,6 +562,13 @@ namespace XMAT.WebServiceCapture
             _reissueCancelledByUser = false;
             CommandManager.InvalidateRequerySuggested();
             OperationResult<ReplayResult> result;
+            telemetry ??= XMAT.Telemetry.XmatTelemetryService.Current;
+            using var tracking = telemetry.Begin(
+                XMAT.Telemetry.TelemetryOperationKind.Replay, XMAT.Telemetry.TelemetryFeature.ReplayRequests);
+            if (snapshot.Request.Verify)
+            {
+                telemetry.Use(XMAT.Telemetry.TelemetryFeature.RequestVerification);
+            }
             try
             {
                 var operation = new ReplayOperation();
@@ -578,9 +590,11 @@ namespace XMAT.WebServiceCapture
                         recording.Recorder),
                     OperationContext.None,
                     cancellation.Token);
+                tracking.CompleteReplay(result, recording.Recorder.Recorded + recording.Recorder.NotRecorded);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
+                tracking.Fail(exception);
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Replay stopped: {exception.GetType().FullName}");
                 result = OperationResult<ReplayResult>.Failure(
                     OperationOutcome.Failed,
@@ -1131,7 +1145,31 @@ namespace XMAT.WebServiceCapture
 
         private void OnFiltersChanged(object sender, RoutedEventArgs e)
         {
+            if (IsLoaded && IsVisible && e is FilterChangedEventArgs { IsUserInteraction: true })
+            {
+                var feature = e.Source == StatusFilters ? XMAT.Telemetry.TelemetryFeature.FilterStatus
+                    : e.Source == HostFilters ? XMAT.Telemetry.TelemetryFeature.FilterHost
+                    : XMAT.Telemetry.TelemetryFeature.FilterMethod;
+                XMAT.Telemetry.XmatTelemetryService.Current.Use(feature);
+            }
             RequestFilterRefresh();
+        }
+
+        private void FeatureTab_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (!IsLoaded || !IsVisible || e.Source != sender || sender is not TabControl tabs)
+            {
+                return;
+            }
+            var feature = tabs.SelectedIndex switch
+            {
+                1 => XMAT.Telemetry.TelemetryFeature.WebSockets,
+                2 => XMAT.Telemetry.TelemetryFeature.Scripting,
+                3 => XMAT.Telemetry.TelemetryFeature.BlockList,
+                4 => XMAT.Telemetry.TelemetryFeature.BypassList,
+                _ => XMAT.Telemetry.TelemetryFeature.None
+            };
+            XMAT.Telemetry.XmatTelemetryService.Current.Use(feature);
         }
 
         private void RequestFilterRefresh()

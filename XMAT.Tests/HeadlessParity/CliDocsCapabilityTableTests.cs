@@ -19,6 +19,10 @@ namespace XMAT.Tests.HeadlessParity
             string expected = CapabilityTable.RenderMarkdown(CapabilityRegistry.All);
 
             string actual = Between(docs, CapabilityTable.BeginMarker, CapabilityTable.EndMarker);
+#if !XMAT_PRODUCT_TELEMETRY
+            actual = string.Join('\n', actual.Split('\n')
+                .Where(line => !line.Contains("(`privacy.telemetry-consent`)", StringComparison.Ordinal)));
+#endif
 
             Assert.True(
                 Normalize(actual) == Normalize(expected),

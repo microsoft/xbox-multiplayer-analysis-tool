@@ -15,6 +15,7 @@ using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.Tests.Proxy;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -987,7 +988,11 @@ namespace XMAT.Tests
             bool expectRunAdmissionAfterFailure,
             Type expectedException)
         {
+            var reporter = new TelemetryReporter();
+            using var telemetry = new XmatTelemetryService(reporter, _ => { });
+            using var capture = telemetry.Begin(TelemetryOperationKind.Capture, TelemetryFeature.WebProxyCapture);
             var controller = CreateController(new PreferencesModel());
+            SetPrivateField(controller, "_captureTelemetry", capture);
             var proxy = new FailingProxy(
                 new InvalidOperationException("unused start failure"),
                 stopThrows: false,
@@ -1027,6 +1032,10 @@ namespace XMAT.Tests
             Assert.False(await AdmitsAttributionAsync(resolver, otherRun, 50311));
             Assert.True(controller.IsRunning);
             Assert.Equal(run, ActiveRunOf(controller));
+            Assert.DoesNotContain(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
+            Assert.Same(capture, typeof(WebServiceDeviceCaptureController)
+                .GetField("_captureTelemetry", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(controller));
+            controller.RecordCapturedRow(null, capture, _ => { });
 
             await controller.StopProxyAsync();
 
@@ -1035,6 +1044,22 @@ namespace XMAT.Tests
             Assert.True(await AdmitsAttributionAsync(resolver, run, 50312));
             Assert.False(await AdmitsAttributionAsync(resolver, otherRun, 50313));
             Assert.Equal(2, proxy.StopCount);
+#if XMAT_PRODUCT_TELEMETRY
+            var completed = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
+            Assert.Equal(TelemetryOutcome.Succeeded, completed.Outcome);
+            Assert.Equal(TelemetryCountBucket.OneToTen, completed.ItemCount);
+            Assert.Equal(
+                Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationStarted).OperationId,
+                completed.OperationId);
+#endif
+        }
+
+        private sealed class TelemetryReporter : ITelemetryReporter
+        {
+            internal ConcurrentQueue<TelemetryEvent> Events { get; } = new();
+            public void Send(TelemetryEvent item, Guid sessionId) => Events.Enqueue(item);
+            public void Revoke() => Events.Clear();
+            public void Dispose() { }
         }
 
         public enum StopAttempt

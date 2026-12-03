@@ -56,6 +56,8 @@ namespace XMAT.Tests
 
                 tab.Controller.SetProcessFilter(Spec(null, new[] { "svchost.exe" }));
                 (CaptureConnectionView view, DataGrid grid, RecordingDeleteDialogs dialogs) = Show(window, tab);
+                var uses = new List<XMAT.Telemetry.TelemetryFeature>();
+                view.UseFeature = uses.Add;
                 Uncheck(view, "HostFilters", tab.Controller.HostFilterList, "b.test", "c.test");
                 dialogs.Answer = confirm;
                 int[] chosen = Numbers(selected);
@@ -79,6 +81,9 @@ namespace XMAT.Tests
                 Assert.Same(current, tab.Controller.SelectedConnectionModel);
                 Assert.Equal(new[] { ("a.test", true), ("c.test", false), ("b.test", false), ("d.test", true) },
                     tab.Controller.HostFilterList.Select(item => (item.Text, item.IsChecked)));
+                Assert.Equal(
+                    confirm ? new[] { XMAT.Telemetry.TelemetryFeature.DeleteSessions } : Array.Empty<XMAT.Telemetry.TelemetryFeature>(),
+                    uses);
             });
         }
 

@@ -13,6 +13,48 @@ PlayFab, and other network traffic from PCs and Xbox development consoles.
 
 ![XMAT displaying captured web requests and response details](./ReadmeImages/8.png)
 
+## Product Telemetry
+
+Product telemetry requires explicit per-user opt-in. On first GUI run,
+XMAT asks when no consent value is saved. Choose Yes to opt in or No to decline; Cancel does not opt in.
+Change either choice under **Options > Product Telemetry**. Missing, invalid, or unreadable consent is off.
+Ordinary builds include the telemetry SDK and can send after opt-in. No pre-consent usage is buffered
+for upload. Opting out stops new XMAT events;
+previously queued SDK events may still be uploaded.
+Builds explicitly using `-p:EnableProductTelemetry=false` omit product telemetry and its consent UI;
+public CI uses that opt-out. Default builds require access to the internal telemetry package feed.
+
+The local event contract includes application/OS version, build audience, random per-session and per-operation
+IDs, feature categories, operation outcomes, sanitized error categories, durations, and aggregate/count-size
+buckets. The **host Windows Xbox sandbox** is included when available; it is not necessarily the captured
+console's sandbox. XMAT does not collect the Windows SQM machine ID.
+
+Telemetry does **not** upload captured traffic, headers, bodies, packets, WebSocket messages, URLs, hostnames,
+console names, addresses, account information, scripts, file paths, exception messages, stack traces, or debug
+logs. Existing local captures and support bundles are separate and can contain sensitive traffic.
+The SDK can emit Required health events and may add device or installation identifiers; their desktop
+behavior and collector-side enrichment remain unconfirmed by the SDK team.
+
+| Events | Purpose |
+|---|---|
+| `AppLaunched`, `AppReady`, `AppClosed` | Eligible launches, startup and elapsed-session duration |
+| `OperationStarted`, `OperationCompleted`, `OperationStage` | Device setup, proxy configuration, captures, file operations, analysis, script compilation, report navigation, and support outcomes/latency |
+| `CaptureFirstData` | First captured item; distinguish an active listener from a capture containing data |
+| `FeatureUsed` | First use of a fixed feature category in a session |
+| `Counter` | Session feature action totals, aggregated script runtime failures, list/script configuration edits, and file-dialog cancellations |
+| `SessionSummary` | Elapsed session time and peak concurrent capture operations |
+| `UnhandledFailure` | Deduplicated observed failures with fixed error categories, never exception contents |
+
+The SDK adapter excludes collector traffic throughout
+initialization and teardown. Opt-out stops new XMAT events; already queued events may still upload.
+Unfinished local sample operations are marked cancelled on normal application exit.
+Missing exit events do not prove crashes, and statistics exclude non-exporting/offline launches. Hidden reports
+are not counted as viewed. Statistics report timing measures WebView2 navigation, not proof that every graph's
+JavaScript rendered successfully. See [CONTRIBUTING.md](CONTRIBUTING.md) for build/validation controls.
+See [TELEMETRY.md](TELEMETRY.md) for the complete event schema and local-only sample generation from
+the running app using `--telemetry-sample`. This explicit development mode writes a new JSON Lines
+file without a collector key or telemetry network export.
+
 ### HTTP/2 capture scope
 
 For intercepted HTTPS, the device-to-XMAT and XMAT-to-origin connections negotiate independently.

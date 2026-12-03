@@ -9,6 +9,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using XMAT.NetworkTrace;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -17,6 +18,7 @@ namespace XMAT.Models
 {
     internal class CaptureDeviceContextModel : ICaptureDeviceContext, INotifyPropertyChanged
     {
+        internal CaptureOrigin Origin { get; set; } = CaptureOrigin.User;
         private DeviceType _deviceType;
         private CaptureType _captureType;
         private string _deviceName;

@@ -19,6 +19,7 @@ using XMAT.DataAbstractionLayer;
 using XMAT.NetworkTrace;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 
 namespace XMAT.Models
@@ -773,7 +774,10 @@ namespace XMAT.Models
                             true,
                             null,
                             hostListPolicy: HostListPolicy,
-                            attachLiveRows: false);
+                            attachLiveRows: false)
+                        {
+                            Origin = CaptureOrigin.Loaded
+                        };
                     staged.Add(device);
                     if (device.CaptureController is WebServiceDeviceCaptureController shapingController)
                     {
@@ -1024,7 +1028,7 @@ namespace XMAT.Models
             return true;
         }
 
-        internal Task ImportDataCapturesAsync(
+        internal Task<TelemetryOutcome> ImportDataCapturesAsync(
             ImportType importType,
             string fromFilePath)
         {
@@ -1046,12 +1050,13 @@ namespace XMAT.Models
                 });
         }
 
-        internal async Task ImportDataCapturesAsync(
+        internal async Task<TelemetryOutcome> ImportDataCapturesAsync(
             ImportType importType,
             string fromFilePath,
             Func<string, ICaptureDeviceContext, Task> importFromFiddlerAsync)
         {
             ICaptureDeviceContext captureDevice = null;
+            var outcome = TelemetryOutcome.Unsupported;
 
             switch (importType)
             {
@@ -1070,7 +1075,8 @@ namespace XMAT.Models
                         true,
                         // NOTE: since this is a READONLY
                         // capture, we do not need parameters maybe?
-                        null
+                        null,
+                        origin: CaptureOrigin.Imported
                     );
                     try
                     {
@@ -1083,6 +1089,7 @@ namespace XMAT.Models
                         await importFromFiddlerAsync(
                             fromFilePath,
                             captureDevice);
+                        outcome = TelemetryOutcome.Succeeded;
                     }
                     catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                     {
@@ -1131,12 +1138,14 @@ namespace XMAT.Models
                         $"{importType} - {Path.GetFileName(fromFilePath)}",
                         CaptureType.NetworkTrace,
                         true,
-                        null
+                        null,
+                        origin: CaptureOrigin.Imported
                     );
 
                     try
                     {
                         int packetCount = await (captureDevice.CaptureController as NetworkTrace.NetworkTraceCaptureController).ImportFromEtlFileAsync(fromFilePath);
+                        outcome = packetCount == 0 ? TelemetryOutcome.NoData : TelemetryOutcome.Succeeded;
                         if (packetCount == 0)
                         {
                             System.Windows.MessageBox.Show(
@@ -1146,6 +1155,7 @@ namespace XMAT.Models
                     }
                     catch (Exception ex)
                     {
+                        outcome = TelemetryOutcome.Failed;
                         System.Windows.MessageBox.Show(ex.Message, Localization.GetLocalizedString("NETCAP_ERROR"));
                     }
                 }
@@ -1155,7 +1165,10 @@ namespace XMAT.Models
             if (captureDevice != null)
             {
                 SelectedDeviceContext = captureDevice;
+                return outcome;
             }
+            System.Diagnostics.Trace.TraceWarning("XMAT import does not support this format.");
+            return TelemetryOutcome.Unsupported;
         }
 
         internal ICaptureDeviceContext AddDeviceContext(
@@ -1164,7 +1177,8 @@ namespace XMAT.Models
             CaptureType captureType,
             bool readOnly,
             object serializedParameters,
-            bool deferPortAllocation = false)
+            bool deferPortAllocation = false,
+            CaptureOrigin origin = CaptureOrigin.User)
         {
             // Rows are kept by device name in the shared capture table, and the replay tab's name is its own.
             if (IsReplayContextName(deviceName))
@@ -1188,7 +1202,10 @@ namespace XMAT.Models
                     readOnly,
                     serializedParameters,
                     deferPortAllocation,
-                    HostListPolicy);
+                    HostListPolicy)
+                {
+                    Origin = origin
+                };
                 _captureDeviceContexts.Add(newCaptureDeviceModel);
 
                 if (!readOnly)
@@ -1412,15 +1429,29 @@ namespace XMAT.Models
             IDeviceCaptureController captureController,
             Action<string> logError = null)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.Analysis,
+                captureController is WebServiceDeviceCaptureController ? TelemetryFeature.XboxLiveAnalysis : TelemetryFeature.NetworkTraceAnalysis,
+                XmatTelemetryService.ContextFor(captureController));
+            analysisRun.TelemetryOperation = operation;
             var result = ECaptureAnalyzerResult.UnknownError;
             analysisRun.IsProcessing = true;
             try
             {
                 result = await analysisRun.SourceAnalyzer.RunAsync(analysisRun, captureController);
+                var count = captureController is WebServiceDeviceCaptureController web
+                    ? web.ProxyConnections.Count
+                    : (captureController as NetworkTraceCaptureController)?.FilteredItems?.Count ?? 0;
+                operation.Complete(result switch
+                {
+                    ECaptureAnalyzerResult.Success => TelemetryOutcome.Succeeded,
+                    ECaptureAnalyzerResult.NoSuitableData => TelemetryOutcome.NoData,
+                    _ => TelemetryOutcome.Failed
+                }, result == ECaptureAnalyzerResult.UnknownError ? TelemetryError.Unknown : TelemetryError.None, items: count);
                 return result;
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
+                operation.Fail(ex);
                 string message = $"Capture analysis {analysisRun.Id} failed: {ex}";
                 if (logError != null)
                 {
@@ -1435,6 +1466,7 @@ namespace XMAT.Models
             finally
             {
                 analysisRun.IsProcessing = false;
+                analysisRun.TelemetryOperation = null;
                 if (result != ECaptureAnalyzerResult.Success)
                 {
                     RemoveAnalysisRun(analysisRun);

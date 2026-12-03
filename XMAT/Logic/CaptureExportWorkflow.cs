@@ -16,6 +16,7 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.WebServiceCapture;
 
 namespace XMAT
@@ -58,15 +59,18 @@ namespace XMAT
         private readonly ICaptureExportDialogService _dialogs;
         private readonly Func<ICaptureDeviceContext, ICaptureExportSnapshot> _snapshotOf;
         private readonly IOperation<ExportCaptureRequest, ExportCaptureResult> _operation;
+        private readonly XmatTelemetryService _telemetry;
 
         internal CaptureExportWorkflow(
             ICaptureExportDialogService dialogs,
             Func<ICaptureDeviceContext, ICaptureExportSnapshot> snapshotOf,
-            IOperation<ExportCaptureRequest, ExportCaptureResult> operation)
+            IOperation<ExportCaptureRequest, ExportCaptureResult> operation,
+            XmatTelemetryService telemetry = null)
         {
             _dialogs = dialogs;
             _snapshotOf = snapshotOf;
             _operation = operation;
+            _telemetry = telemetry ?? XmatTelemetryService.Current;
         }
 
         internal static CaptureExportWorkflow For(ICaptureExportDialogService dialogs) =>
@@ -87,6 +91,7 @@ namespace XMAT
 
             using IDisposable operationLease = lease;
             ICaptureExportSnapshot snapshot = null;
+            TelemetryOperation tracking = null;
             try
             {
                 snapshot = _snapshotOf(tab);
@@ -119,14 +124,26 @@ namespace XMAT
                     destination = await _dialogs.ChooseDestinationAsync(sanitizedOnly);
                 }
 
-                if (destination == null ||
-                    (destination.Format == CaptureExportFormat.SanitizedSaz &&
+                if (destination == null)
+                {
+                    _telemetry.Track(new(TelemetryEventKind.Counter, TelemetryFeature.CaptureFiles,
+                        TelemetryOperationKind.ExportCaptures, TelemetryOutcome.Cancelled,
+                        Count: 1, EntryPoint: TelemetryEntryPoint.Menu));
+                    return;
+                }
+                if (destination.Format == CaptureExportFormat.SanitizedSaz &&
                         !await _dialogs.ConfirmSanitizedAsync(
-                            UnknownHeaderProvenanceSessions(snapshot.Sessions, preflight.Value.Keys))))
+                            UnknownHeaderProvenanceSessions(snapshot.Sessions, preflight.Value.Keys)))
                 {
                     return;
                 }
 
+                tracking = _telemetry.Begin(destination.Format switch
+                {
+                    CaptureExportFormat.Saz => TelemetryOperationKind.ExportSaz,
+                    CaptureExportFormat.SanitizedSaz => TelemetryOperationKind.ExportSanitizedSaz,
+                    _ => TelemetryOperationKind.ExportCaptures
+                }, TelemetryFeature.CaptureFiles, XmatTelemetryService.ContextFor(tab), TelemetryEntryPoint.Menu);
                 var request = new ExportCaptureRequest(
                     null,
                     snapshot,
@@ -146,21 +163,26 @@ namespace XMAT
                 {
                     if (!await _dialogs.ConfirmUnprotectedAsync(destination.Path))
                     {
+                        tracking.Complete(OperationOutcome.Cancelled);
                         return;
                     }
 
                     result = await Run(request with { AllowUnprotectedOutput = true });
                 }
 
+                tracking.Complete(result.Outcome,
+                    items: result.Value?.Counts?.Exported ?? -1, fileSize: result.Value?.OutputBytes ?? -1);
                 await _dialogs.ShowResultAsync(result);
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
+                tracking?.Fail(ex);
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Capture export failed: {ex}");
                 await ShowFailureAsync(OperationOutcome.InternalError, "export.gui.failed");
             }
             finally
             {
+                tracking?.Dispose();
                 CloseSnapshot(snapshot);
             }
         }

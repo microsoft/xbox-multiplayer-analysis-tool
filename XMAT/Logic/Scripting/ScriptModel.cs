@@ -11,6 +11,7 @@ using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis;
+using XMAT.Telemetry;
 
 namespace XMAT.Scripting
 {
@@ -74,6 +75,7 @@ namespace XMAT.Scripting
         public string DisplayName { get; private set; }
         public string Description { get; private set; }
         public string Filename { get => _filename; set { _filename = value; RaisePropertyChange(); } }
+        internal TelemetryFeature Feature { get; }
         public string Script
         {
             get
@@ -105,7 +107,10 @@ namespace XMAT.Scripting
 
                 RaisePropertyChange();
                 if (wasEnabled)
+                {
+                    XmatTelemetryService.Current.Interact(Feature, TelemetryInteraction.Disabled);
                     RaisePropertyChange(nameof(IsEnabled));
+                }
                 RaisePropertyChange(nameof(IsCompiling));
                 RaiseCompilationStatusChanged();
             }
@@ -178,6 +183,13 @@ namespace XMAT.Scripting
         internal ScriptModel(Enum eventType, ScriptHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
+            Feature = eventType switch
+            {
+                WebServiceCaptureScriptableEventType.SslConnectionRequest => TelemetryFeature.SslScript,
+                WebServiceCaptureScriptableEventType.WebRequest => TelemetryFeature.RequestScript,
+                WebServiceCaptureScriptableEventType.WebResponse => TelemetryFeature.ResponseScript,
+                _ => TelemetryFeature.Scripting
+            };
             DisplayName = Localization.GetLocalizedString(GetEnumAttribute<DisplayAttribute>(eventType).Name);
             Description = Localization.GetLocalizedString(GetEnumAttribute<DescriptionAttribute>(eventType).Description);
             _script = Localization.GetLocalizedString(GetEnumAttribute<DefaultValueAttribute>(eventType).Value as string);
@@ -186,18 +198,25 @@ namespace XMAT.Scripting
 
         internal async Task<ScriptActivationResult> EnableScriptAsync<T>()
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.CompileScript, Feature);
             long activationVersion;
             string script;
+            bool wasEnabled;
             lock (_syncRoot)
             {
                 activationVersion = ++_activationVersion;
                 script = _script;
                 _compiledScript = null;
+                wasEnabled = _isEnabled;
                 _isEnabled = false;
                 _isCompiling = true;
                 _compilationStatus = Array.Empty<Diagnostic>();
                 _compilationMessage = null;
                 _host.ClearScript();
+            }
+            if (wasEnabled)
+            {
+                XmatTelemetryService.Current.Interact(Feature, TelemetryInteraction.Disabled);
             }
             RaisePropertyChange(nameof(IsEnabled));
             RaisePropertyChange(nameof(IsCompiling));
@@ -218,6 +237,7 @@ namespace XMAT.Scripting
                     if (activationVersion != _activationVersion ||
                         !string.Equals(script, _script, StringComparison.Ordinal))
                     {
+                        operation.Complete(TelemetryOutcome.Cancelled, TelemetryError.Cancelled);
                         return ScriptActivationResult.Superseded;
                     }
 
@@ -230,6 +250,7 @@ namespace XMAT.Scripting
                     _host.ClearScript();
                 }
 
+                operation.Fail(ex);
                 RaisePropertyChange(nameof(IsEnabled));
                 RaisePropertyChange(nameof(IsCompiling));
                 RaiseCompilationStatusChanged();
@@ -242,6 +263,7 @@ namespace XMAT.Scripting
                 if (activationVersion != _activationVersion ||
                     !string.Equals(script, _script, StringComparison.Ordinal))
                 {
+                    operation.Complete(TelemetryOutcome.Cancelled, TelemetryError.Cancelled);
                     return ScriptActivationResult.Superseded;
                 }
 
@@ -268,6 +290,15 @@ namespace XMAT.Scripting
                 }
             }
 
+            var errors = diagnostics.Count(diagnostic => diagnostic.Severity == DiagnosticSeverity.Error);
+            operation.Complete(
+                result == ScriptActivationResult.Enabled ? TelemetryOutcome.Succeeded : TelemetryOutcome.Failed,
+                result == ScriptActivationResult.Enabled ? TelemetryError.None : TelemetryError.Compilation,
+                items: errors);
+            if (result == ScriptActivationResult.Enabled)
+            {
+                XmatTelemetryService.Current.Interact(Feature, TelemetryInteraction.Enabled);
+            }
             RaisePropertyChange(nameof(IsCompiling));
             RaisePropertyChange(nameof(IsEnabled));
             RaiseCompilationStatusChanged();
@@ -294,7 +325,10 @@ namespace XMAT.Scripting
             }
 
             if (wasEnabled)
+            {
+                XmatTelemetryService.Current.Interact(Feature, TelemetryInteraction.Disabled);
                 RaisePropertyChange(nameof(IsEnabled));
+            }
             if (wasCompiling)
                 RaisePropertyChange(nameof(IsCompiling));
         }

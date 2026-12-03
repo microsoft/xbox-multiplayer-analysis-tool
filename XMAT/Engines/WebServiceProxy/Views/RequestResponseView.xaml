@@ -30,7 +30,7 @@
                    Style="{StaticResource CollapsedWhenEmptyTextBlock}"
                    Foreground="{DynamicResource CapturePendingForegroundBrush}"
                    Text="{Binding Notice, Mode=OneWay, TargetNullValue=''}"/>
-        <TabControl x:Name="RequestTabs">
+        <TabControl x:Name="RequestTabs" SelectionChanged="InspectionTab_SelectionChanged">
             <TabItem x:Name="HeadersTab" Header="Headers">
                 <ScrollViewer>
                     <DockPanel>

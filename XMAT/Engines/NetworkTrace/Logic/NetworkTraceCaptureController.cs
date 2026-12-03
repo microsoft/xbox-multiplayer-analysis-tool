@@ -17,6 +17,7 @@ using XMAT.Models;
 using XMAT.NetworkTrace.Models;
 using XMAT.NetworkTrace.NTDE;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 
 
 namespace XMAT.NetworkTrace
@@ -83,6 +84,7 @@ namespace XMAT.NetworkTrace
         private bool _disposed;
         internal INetworkTraceEngine _networkTraceEngine;
         private bool _isRunning;
+        private TelemetryOperation _captureTelemetry;
 
         public event PropertyChangedEventHandler PropertyChanged;
         public void RaisePropertyChange([CallerMemberName] string name = null)
@@ -97,6 +99,15 @@ namespace XMAT.NetworkTrace
             set
             {
                 _status = value;
+                _captureTelemetry?.MarkStage(value switch
+                {
+                    DeviceStatusEnum.Connecting => TelemetryStage.Connect,
+                    DeviceStatusEnum.Starting => TelemetryStage.Start,
+                    DeviceStatusEnum.Stopping => TelemetryStage.Stop,
+                    DeviceStatusEnum.Downloading => TelemetryStage.Download,
+                    DeviceStatusEnum.Disconnecting => TelemetryStage.Disconnect,
+                    _ => TelemetryStage.None
+                });
                 RaisePropertyChange(nameof(DeviceStatus));
                 RaisePropertyChange(nameof(HaveTraces));
                 RaisePropertyChange(nameof(HaveNoTraces));
@@ -177,6 +188,8 @@ namespace XMAT.NetworkTrace
 
         public void Dispose()
         {
+            _captureTelemetry?.Complete(TelemetryOutcome.Cancelled);
+            _captureTelemetry = null;
             // NetworkTracePackets is kept because a reused tab may now display it.
             _disposed = true;
             if (_liveRowsAttached)
@@ -202,6 +215,9 @@ namespace XMAT.NetworkTrace
                 throw new InvalidOperationException("A capture operation is already in progress.");
             }
 
+            _captureTelemetry = XmatTelemetryService.Current.Begin(TelemetryOperationKind.Capture,
+                TelemetryFeature.NetworkTraceCapture,
+                device == null ? null : XmatTelemetryService.ContextFor(device));
             IsCapturing = true;
             try
             {
@@ -232,8 +248,10 @@ namespace XMAT.NetworkTrace
 
                 CommandManager.InvalidateRequerySuggested();
             }
-            catch
+            catch (Exception ex)
             {
+                _captureTelemetry.Fail(ex);
+                _captureTelemetry = null;
                 // The application's close check also observes the view's capture-data lease.
                 operationLease?.Dispose();
                 await CompleteCaptureAsync(preserveCaptureError: true);
@@ -248,6 +266,25 @@ namespace XMAT.NetworkTrace
                 throw new InvalidOperationException("No trace is ready to stop.");
             }
 
+            try
+            {
+                await StopCaptureCoreAsync();
+                _captureTelemetry?.Complete();
+            }
+            catch (Exception ex)
+            {
+                _captureTelemetry?.Fail(ex);
+                throw;
+            }
+            finally
+            {
+                _captureTelemetry = null;
+                CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        private async Task StopCaptureCoreAsync()
+        {
             bool captureFailed = true;
             try
             {
@@ -260,14 +297,7 @@ namespace XMAT.NetworkTrace
             }
             finally
             {
-                try
-                {
-                    await CompleteCaptureAsync(preserveCaptureError: captureFailed);
-                }
-                finally
-                {
-                    CommandManager.InvalidateRequerySuggested();
-                }
+                await CompleteCaptureAsync(preserveCaptureError: captureFailed);
             }
         }
 
@@ -383,6 +413,7 @@ namespace XMAT.NetworkTrace
                 recvFlag,
                 packetNode.GetProperty("data").GetString()
                 );
+            _captureTelemetry?.ItemReceived();
         }
 
         public void LoadCaptures(IEnumerable<IDataset> datasets)

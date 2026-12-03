@@ -27,6 +27,7 @@ using XMAT.Scripting;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
+using XMAT.Telemetry;
 using static XboxClient.XboxClientConnection;
 
 namespace XMAT.WebServiceCapture
@@ -726,6 +727,7 @@ namespace XMAT.WebServiceCapture
         private WebSocketMessageModel _selectedWebSocketMessage;
         private readonly DeviceType _deviceType;
         private readonly bool _readOnly;
+        private TelemetryOperation _captureTelemetry;
         private readonly TimeSpan _scriptExecutionDeadline;
         private readonly TimeSpan _enableFailureProbeTimeout;
         private readonly Func<IEnumerable<IPAddress>> _getClassifierIp4Addresses;
@@ -1329,6 +1331,8 @@ namespace XMAT.WebServiceCapture
 
         internal void EnableProxyingPC()
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.EnableProxy,
+                TelemetryFeature.WebProxyCapture, XmatTelemetryService.ContextFor(this));
             switch (_deviceType)
             {
                 case DeviceType.LocalPC:
@@ -1342,6 +1346,7 @@ namespace XMAT.WebServiceCapture
                             Localization.GetLocalizedString("PROXY_ENDPOINT_CONFLICT", configuration.Endpoint, desired));
                     }
                     InternetProxy.Enable("127.0.0.1", Port);
+                    operation.Complete();
                     break;
 
                 default:
@@ -1351,8 +1356,13 @@ namespace XMAT.WebServiceCapture
 
         internal async Task<bool> EnableProxyingXbox(string sourceAddress)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.EnableProxy,
+                TelemetryFeature.WebProxyCapture, XmatTelemetryService.ContextFor(this));
             if (!GDKXHelper.IsGDKXInstalled(true))
-            { return false; }
+            {
+                operation.Complete(TelemetryOutcome.Failed, TelemetryError.MissingGdk);
+                return false;
+            }
 
             using var target = await ProxyDeviceOperations.AcquireAsync(_deviceType, DeviceName);
             var configuration = await CreateDeviceConfiguration().ReadAsync();
@@ -1364,6 +1374,7 @@ namespace XMAT.WebServiceCapture
                 {
                     _parameters.ProxyHost = sourceAddress;
                     PortStatus = Localization.GetLocalizedString("PROXY_PORT_APPLIED");
+                    operation.Complete();
                     return true;
                 }
                 throw new InvalidOperationException(
@@ -1379,19 +1390,23 @@ namespace XMAT.WebServiceCapture
                         MessageBoxButton.OKCancel,
                         MessageBoxImage.Exclamation) != MessageBoxResult.OK)
                     {
+                        operation.Complete(TelemetryOutcome.Cancelled);
                         return false;
                     }
 
                     // TODO: async this, it hangs the UI if the Xbox is not connected
                     _parameters.ProxyHost = sourceAddress;
                     PortStatus = Localization.GetLocalizedString("PROXY_PORT_ENABLING");
-                    return await EnableXboxProxyOrReportFailureAsync(
+                    var enabled = await EnableXboxProxyOrReportFailureAsync(
                         () => CaptureUtilities.EnableXboxProxyAsync(DeviceName, sourceAddress, Port),
                         () => MessageBox.Show(
                             Localization.GetLocalizedString("PROXY_ERROR_CONNECTION_DESC"),
                             Localization.GetLocalizedString("PROXY_ERROR_CONNECTION"),
                             MessageBoxButton.OK,
                             MessageBoxImage.Error));
+                    operation.Complete(enabled ? TelemetryOutcome.Succeeded : TelemetryOutcome.Failed,
+                        enabled ? TelemetryError.None : TelemetryError.Network);
+                    return enabled;
 
                 default:
                     throw new NotImplementedException(Localization.GetLocalizedString("PROXY_ERROR_DEVICE_TYPE_XBOX"));
@@ -1421,12 +1436,15 @@ namespace XMAT.WebServiceCapture
 
         internal async Task<bool> DisableProxying(Func<string, bool> confirmDisableXboxProxy)
         {
+            using var operation = XmatTelemetryService.Current.Begin(TelemetryOperationKind.DisableProxy,
+                TelemetryFeature.WebProxyCapture, XmatTelemetryService.ContextFor(this));
             try
             {
                 using var target = await ProxyDeviceOperations.AcquireAsync(_deviceType, DeviceName);
                 if (_deviceType == DeviceType.GenericProxyDevice)
                 {
                     PortStatus = Localization.GetLocalizedString("PROXY_PORT_MANUAL");
+                    operation.Complete(TelemetryOutcome.Unsupported);
                     return true;
                 }
 
@@ -1436,6 +1454,7 @@ namespace XMAT.WebServiceCapture
                     await CreateDeviceConfiguration().DisableAsync(
                         new ProxyEndpoint("127.0.0.1", Port));
                     PortStatus = Localization.GetLocalizedString("PROXY_DISABLE_CONFIRMED");
+                    operation.Complete();
                     return true;
                 }
 
@@ -1443,6 +1462,7 @@ namespace XMAT.WebServiceCapture
                     _deviceConfiguration == null && !GDKXHelper.IsGDKXInstalled(true))
                 {
                     PortStatus = Localization.GetLocalizedString("PROXY_DISABLE_FAILED");
+                    operation.Complete(TelemetryOutcome.Failed, TelemetryError.MissingGdk);
                     return false;
                 }
 
@@ -1455,6 +1475,7 @@ namespace XMAT.WebServiceCapture
                 if (current.State == ProxyConfigurationState.Disabled)
                 {
                     PortStatus = Localization.GetLocalizedString("PROXY_DISABLED");
+                    operation.Complete();
                     return true;
                 }
                 if (_deviceType == DeviceType.XboxConsole)
@@ -1466,16 +1487,19 @@ namespace XMAT.WebServiceCapture
                             : Localization.GetLocalizedString("PROXY_ERROR_RESTART_DESC");
                     if (!confirmDisableXboxProxy(description))
                     {
+                        operation.Complete(TelemetryOutcome.Cancelled);
                         return false;
                     }
                 }
 
                 await device.DisableAsync();
                 PortStatus = Localization.GetLocalizedString("PROXY_DISABLE_REQUESTED");
+                operation.Complete();
                 return true;
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
+                operation.Fail(ex);
                 PortStatus = Localization.GetLocalizedString("PROXY_DISABLE_FAILED");
                 throw;
             }
@@ -1533,18 +1557,21 @@ namespace XMAT.WebServiceCapture
             }
             _captureCallbackCancellationTokenSource?.Dispose();
             _captureCallbackCancellationTokenSource = new CancellationTokenSource();
+            _captureTelemetry ??= XmatTelemetryService.Current.Begin(TelemetryOperationKind.Capture,
+                TelemetryFeature.WebProxyCapture, XmatTelemetryService.ContextFor(this));
             try
             {
                 await _webProxy.StartProxyAsync(
                     options,
                     _captureCallbackCancellationTokenSource.Token);
             }
-            catch
+            catch (Exception ex)
             {
+                _captureTelemetry.Fail(ex);
+                _captureTelemetry = null;
                 await CleanUpAfterFailedStartAsync();
                 throw;
             }
-
             IsRunning = true;
 
             if (bShowProxyInformation)
@@ -1794,6 +1821,30 @@ namespace XMAT.WebServiceCapture
 
         internal async Task StopProxyAsync(
             IProgress<WebProxyStopProgress> progress = null)
+        {
+            var capture = _captureTelemetry;
+            try
+            {
+                await StopProxyCoreAsync(progress);
+                capture?.Complete();
+                if (ReferenceEquals(_captureTelemetry, capture))
+                {
+                    _captureTelemetry = null;
+                }
+            }
+            catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+            {
+                // A stop timeout leaves the run open for retry, including its late streaming callbacks.
+                if (!IsRunning && ReferenceEquals(_captureTelemetry, capture))
+                {
+                    capture?.Fail(ex);
+                    _captureTelemetry = null;
+                }
+                throw;
+            }
+        }
+
+        private async Task StopProxyCoreAsync(IProgress<WebProxyStopProgress> progress)
         {
             var stopStopwatch = Stopwatch.StartNew();
             WebServiceProxy concreteProxy = _webProxy as WebServiceProxy;
@@ -2150,7 +2201,8 @@ namespace XMAT.WebServiceCapture
         private (long RowId, CaptureRowKey Key, bool Resolving) AddCaptureRow(
             IReadOnlyDictionary<string, object> values,
             ClientProcessContext processContext,
-            long requestToken)
+            long requestToken,
+            TelemetryOperation capture)
         {
             using (_captureRows.EnterMutation())
             {
@@ -2189,7 +2241,8 @@ namespace XMAT.WebServiceCapture
                 }
                 IDataRecord addedRecord = DataRecordFromRow(rowId);
                 bool resolving = processContext != null && process.Status == ClientProcessStatus.NotRecorded;
-                _uiUpdateQueue.TryEnqueue(() => HandleRowAdded(addedRecord, key, resolving));
+                RecordCapturedRow(addedRecord, capture,
+                    action => _uiUpdateQueue.TryEnqueue(action), key, resolving);
                 if (processContext != null && catchUp != process && catchUp.Status != ClientProcessStatus.NotRecorded)
                 {
                     if (fallback)
@@ -2314,6 +2367,7 @@ namespace XMAT.WebServiceCapture
             SslConnectionRequestEventArgs connectionEvent,
             CancellationToken requestCancellation)
         {
+            var capture = _captureTelemetry;
             return ExecuteCapturePolicyAsync(
                 "SSL connection",
                 async cancellationToken =>
@@ -2423,7 +2477,7 @@ namespace XMAT.WebServiceCapture
                             connectionEvent
                                 .ProcessContext,
                             connectionEvent.Request
-                                .RequestNumber).Key;
+                                .RequestNumber, capture).Key;
                     return acceptConnection;
                 },
                 requestCancellation);
@@ -2498,6 +2552,7 @@ namespace XMAT.WebServiceCapture
                 ObserveAbandonedTask(scriptTask);
                 if (!cancellationToken.IsCancellationRequested)
                 {
+                    XmatTelemetryService.Current.ScriptFailure(script.Feature);
                     LogError($"{scriptName} script exceeded the {_scriptExecutionDeadline.TotalSeconds:g} second deadline.");
                 }
                 return ScriptPolicyResult.Aborted;
@@ -2512,8 +2567,16 @@ namespace XMAT.WebServiceCapture
                 PublicUtilities.AppLog(
                     LogLevel.ERROR,
                     $"{scriptName} script error {ex}");
+                XmatTelemetryService.Current.ScriptFailure(script.Feature);
                 return ScriptPolicyResult.FailedOpen;
             }
+        }
+
+        internal void RecordCapturedRow(IDataRecord record, TelemetryOperation capture, Action<Action> dispatch,
+            CaptureRowKey key = default, bool resolving = false)
+        {
+            capture?.ItemReceived();
+            dispatch(() => HandleRowAdded(record, key, resolving));
         }
 
         private static void ObserveAbandonedTask(Task task)
@@ -2570,6 +2633,7 @@ namespace XMAT.WebServiceCapture
             HttpRequestEventArgs requestEvent,
             CancellationToken requestCancellation)
         {
+            var capture = _captureTelemetry;
             return ExecuteCapturePolicyAsync(
                 "Web request",
                 async cancellationToken =>
@@ -2678,7 +2742,7 @@ namespace XMAT.WebServiceCapture
                             },
                             requestEvent.ProcessContext,
                             requestEvent.Request
-                                .RequestNumber).Key;
+                                .RequestNumber, capture).Key;
                     return acceptRequest;
                 },
                 requestCancellation);
@@ -3015,15 +3079,16 @@ namespace XMAT.WebServiceCapture
             SelectedWebSocketMessage = null;
         }
 
-        public void ImportFromFiddler(string fromFilePath)
+        public bool ImportFromFiddler(string fromFilePath, CancellationToken cancellationToken = default)
         {
-            using (var cancelTokenSource = new CancellationTokenSource())
+            using (var cancelTokenSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
                 _fiddlerAsyncImportCancelTokenSource = cancelTokenSource;
                 _importResetEvent.Reset();
                 try
                 {
-                    var cancelToken = _fiddlerAsyncImportCancelTokenSource.Token;
+                    var cancelToken = cancelTokenSource.Token;
+                    cancelToken.ThrowIfCancellationRequested();
 
                     // convert what we can from a Fiddler file into a bunch of
                     // proxy connection models...
@@ -3045,11 +3110,14 @@ namespace XMAT.WebServiceCapture
                     StatusFilterList = UpdateFilter(list);
                     list = (from p in ProxyConnections select p.Method).Distinct().ToList();
                     MethodFilterList = UpdateFilter(list);
+                    cancelToken.ThrowIfCancellationRequested();
+                    return true;
                 }
                 catch (OperationCanceledException)
                 {
-                    // we do not need to do anything...
+                    return false;
                 }
+
                 finally
                 {
                     lock (_lockObj)

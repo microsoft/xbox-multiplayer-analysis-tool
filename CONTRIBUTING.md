@@ -19,6 +19,48 @@ All contributions to this project must successfully pass all current build pipel
 
 Any new functionality added, must include appropriate testing alongside the new functionality.
 
+## Telemetry development and release policy
+
+Telemetry is XMAT-owned code in `XMAT\Logic\Telemetry`, behind `ITelemetryReporter`.
+The obsolete OpenTelemetry/OneCollector exporter and its dependencies have been removed.
+Ordinary builds include `Microsoft.Xbox.Telemetry` (the team's 1DS wrapper) and registry-generated C#
+payloads, and may export only after explicit user consent. Restoring requires authorized access to the
+internal Xbox telemetry NuGet feed. Public GitHub Actions and external contributors currently lack a
+confirmed noninteractive feed-access and binary-redistribution arrangement. Public CI explicitly builds and
+tests without product telemetry using `-p:EnableProductTelemetry=false` and does not publish binaries.
+External contributors without feed access can use the same property consistently for restore, build,
+test and publish. This opt-out removes the SDK and telemetry features; it is not runtime consent.
+
+Focused tests use injected registry
+access and fake reporters; never instantiate an emitting SDK client or modify the user's registry in tests:
+
+```powershell
+dotnet test XMAT.Tests\XMAT.Tests.csproj -p:Platform=x64 --filter FullyQualifiedName~Telemetry
+```
+
+The team authorized its existing Xbox.JS iKey; a dedicated XMAT key is not a prerequisite.
+Do not commit keys/credentials or send development events to production. Registry schemas, collection policy,
+sandbox metadata, SDK-added fields, retention/access rules, and backend enrichment still require review.
+The SDK supplies its own default ingestion key; do not copy it into source or logs.
+
+The GUI saves consent as HKCU `Software\Microsoft\Xbox Multiplayer Analysis Tool\TelemetryConsent`
+(DWORD 1 = accept, 0 = decline). Missing, invalid, and unreadable values are off. First run prompts only
+when the value is absent; Options > Product Telemetry permits both changes later. Closing/cancelling does
+not accept. Failed registry writes stop collection for the session and show a warning.
+`XMAT_SUPPRESS_TELEMETRY` set to any nonempty value suppresses telemetry, including local sampling.
+Before consent ordinary runs read only consent, not sandbox metadata. No pre-consent events are retained.
+Opt-out stops new XMAT submissions without shutting down the SDK; previously queued or dispatched SDK
+events may still be uploaded. The existing client is reused on later opt-in and shut down on application exit.
+
+The full schema and app sample-generation commands are in [TELEMETRY.md](TELEMETRY.md). Use
+`--telemetry-sample` with a new absolute output filename to inspect real
+application events without any collector key or network export. Local samples can contain the host
+sandbox; sanitize it before sharing.
+
+Every new event must use fixed enums/explicit attribute mappings. Never add arbitrary strings, command options,
+exception objects, URLs, paths, traffic contents, or environment resource detectors. Preserve capture and
+analysis behavior. Verify both generated contracts and serialized payloads without production upload;
+SDK-added common fields and health events remain subject to SDK-team confirmation.
 # Headless Parity
 
 Every capability that is not purely presentation must also work without the GUI, through the command-line tool

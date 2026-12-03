@@ -12,6 +12,7 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
+using XMAT.Telemetry;
 using XMAT.Tests.Cli;
 using XMAT.Tests.Fixtures;
 using XMAT.Tests.Operations.Analysis;
@@ -237,11 +238,13 @@ namespace XMAT.Tests
         [InlineData(nameof(OperationOutcome.CleanupFailed), true, "progress|failure " + CaptureExportErrorCodes.OutputUnprotected)]
         public async Task Export_AsksOnceBeforePublishingWhereAccessCannotBeRestricted(string outcome, bool allow, string calls)
         {
+            var reporter = new TelemetryReporter();
+            using var telemetry = new XmatTelemetryService(reporter, _ => { });
             var app = new CaptureAppModel();
             var snapshot = new Snapshot(true, Session(1));
             var dialogs = new Dialogs { AllowUnprotected = allow, Destination = new("subset.saz", CaptureExportFormat.Saz, true) };
             var operation = new Operation(app);
-            CaptureExportWorkflow workflow = Workflow(dialogs, snapshot, operation);
+            CaptureExportWorkflow workflow = Workflow(dialogs, snapshot, operation, telemetry);
             for (var export = 0; export < 2; export++)
             {
                 dialogs.Calls.Clear();
@@ -261,7 +264,43 @@ namespace XMAT.Tests
             }
 
             AssertReleased(app, snapshot);
+#if XMAT_PRODUCT_TELEMETRY
+            Assert.Equal(2, reporter.Events.Count(item => item.Kind == TelemetryEventKind.OperationStarted));
+            var completions = reporter.Events.Where(item => item.Kind == TelemetryEventKind.OperationCompleted).ToArray();
+            Assert.Equal(2, completions.Length);
+            Assert.All(completions, item => Assert.Equal(
+                outcome == nameof(OperationOutcome.CleanupFailed) ? TelemetryOutcome.Failed
+                    : outcome != null && !allow ? TelemetryOutcome.Cancelled : TelemetryOutcome.Succeeded,
+                item.Outcome));
+#endif
         }
+
+#if XMAT_PRODUCT_TELEMETRY
+        [Theory]
+        [InlineData(nameof(CaptureExportFormat.Saz), "subset.saz", nameof(TelemetryOperationKind.ExportSaz))]
+        [InlineData(nameof(CaptureExportFormat.SanitizedSaz), "subset.saz", nameof(TelemetryOperationKind.ExportSanitizedSaz))]
+        [InlineData(nameof(CaptureExportFormat.Xmatcap), "subset.xmatcap", nameof(TelemetryOperationKind.ExportCaptures))]
+        public async Task ExportTelemetry_TracksTheChosenFormatAndPublishedSize(string format, string path, string kind)
+        {
+            var reporter = new TelemetryReporter();
+            using var telemetry = new XmatTelemetryService(reporter, _ => { });
+            var app = new CaptureAppModel();
+            var snapshot = new Snapshot(true, Session(1));
+            var dialogs = new Dialogs { Destination = new(path, Enum.Parse<CaptureExportFormat>(format), false) };
+            await Workflow(dialogs, snapshot, new Operation(app), telemetry)
+                .RunAsync(app, Tab(app, "private device name"), Selection(), sanitizedOnly: false);
+
+            var start = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationStarted);
+            var completion = Assert.Single(reporter.Events, item => item.Kind == TelemetryEventKind.OperationCompleted);
+            Assert.Equal(Enum.Parse<TelemetryOperationKind>(kind), start.Operation);
+            Assert.Equal(TelemetryEntryPoint.Menu, start.EntryPoint);
+            Assert.Equal(start.OperationId, completion.OperationId);
+            Assert.Equal(TelemetryOutcome.Succeeded, completion.Outcome);
+            Assert.Equal(TelemetrySizeBucket.BelowOneMb, completion.FileSize);
+            Assert.DoesNotContain(reporter.Events.SelectMany(item => item.Attributes(telemetry.SessionId)),
+                attribute => attribute.Value.ToString().Contains("private device name", StringComparison.Ordinal));
+        }
+#endif
 
         // The GUI exports a large stored session: its row holds about 32 MiB of base64. The fixture has a fixed size, so it
         // stays small whatever the default limits; CaptureExportSnapshotTests reads rows larger than an explicit record
@@ -433,12 +472,21 @@ namespace XMAT.Tests
             return tab;
         }
 
-        private static CaptureExportWorkflow Workflow(Dialogs dialogs, Snapshot snapshot, Operation operation) =>
+        private static CaptureExportWorkflow Workflow(
+            Dialogs dialogs, Snapshot snapshot, Operation operation, XmatTelemetryService telemetry = null) =>
             new(dialogs, tab =>
             {
                 snapshot.Tabs.Add(tab);
                 return snapshot;
-            }, operation);
+            }, operation, telemetry);
+
+        private sealed class TelemetryReporter : ITelemetryReporter
+        {
+            internal List<TelemetryEvent> Events { get; } = new();
+            public void Send(TelemetryEvent item, Guid sessionId) => Events.Add(item);
+            public void Revoke() => Events.Clear();
+            public void Dispose() { }
+        }
 
         // Each snapshot that the export took is disposed once, and Stop and the lease are free again.
         private static void AssertReleased(CaptureAppModel app, Snapshot snapshot)
