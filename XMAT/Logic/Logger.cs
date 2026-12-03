@@ -37,6 +37,8 @@ namespace XMAT
             lock (_lifetimeLock)
             {
                 EnsureCanInitialize();
+                if (Path.IsPathRooted(nameOfLogFile) && !Path.IsPathFullyQualified(nameOfLogFile))
+                    throw new ArgumentException("Log path must be fully qualified or relative.", nameof(nameOfLogFile));
                 string finalPath = Path.IsPathFullyQualified(nameOfLogFile) ? nameOfLogFile
                     : Path.Combine(PublicUtilities.StorageDirectoryPath, "Logs", nameOfLogFile);
                 string logsPath = Path.GetDirectoryName(finalPath);

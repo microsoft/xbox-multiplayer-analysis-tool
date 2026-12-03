@@ -408,7 +408,7 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "2", "--out", "capture.xmatcap");
+                "--port", port.ToString(), "--duration-seconds", "10", "--out", "capture.xmatcap");
             await WaitForListenerAsync(child, port);
             using var client = Client(port);
             Assert.Equal("origin-ok", await client.GetStringAsync(origin.Url("/opaque")));

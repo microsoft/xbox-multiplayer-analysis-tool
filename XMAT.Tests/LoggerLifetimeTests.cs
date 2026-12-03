@@ -8,6 +8,15 @@ namespace XMAT.Tests
 {
     public class LoggerLifetimeTests
     {
+        [Theory]
+        [InlineData(@"C:log.txt")]
+        [InlineData(@"\log.txt")]
+        public void InitLog_RejectsRootedPathsThatAreNotFullyQualified(string path)
+        {
+            using var logger = new Logger();
+            Assert.Throws<ArgumentException>(() => logger.InitLog(path, LogLevel.DEBUG));
+        }
+
         [Fact]
         public async Task CloseLog_WaitsForTheConsumerBeforeFlushingOrDisposingTheStream()
         {
