@@ -11,7 +11,7 @@
     <AssemblyName>XMAT.DesignSystem</AssemblyName>
     <RootNamespace>XMAT.DesignSystem</RootNamespace>
     <Platforms>x64</Platforms>
-    <ApplicationIcon>..\XMAT\XMAT.ico</ApplicationIcon>
+    <ApplicationIcon>DesignSystem.ico</ApplicationIcon>
     <ImplicitUsings>disable</ImplicitUsings>
     <Nullable>disable</Nullable>
     <IsPackable>false</IsPackable>
