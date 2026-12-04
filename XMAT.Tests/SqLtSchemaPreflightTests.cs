@@ -15,7 +15,7 @@ namespace XMAT.Tests
     public class SqLtSchemaPreflightTests
     {
         private const string NativeSha256 =
-            "B7385D722C83FB52142A00477A726723745916D22A555711EE89834C1111FB2E";
+            "6AD8E149F8CE3ED3716402B4B3A2268EBBDC7B64391B5FAFED747E03BB1B9418";
 
         [Fact]
         public void Preflight_AcceptsSchemaWrittenByTheProductDatabase()
@@ -520,7 +520,7 @@ namespace XMAT.Tests
                 SqLtSchemaProfile.MaxExpressionDepth,
                 database.AppliedLimits.ExpressionDepth);
             Assert.Equal(
-                "3.53.3",
+                "3.53.4",
                 database.ReadSqliteVersion());
         }
 
@@ -1216,7 +1216,7 @@ namespace XMAT.Tests
             Assert.True(
                 File.Exists(path));
             Assert.Equal(
-                1_978_880L,
+                1_972_224L,
                 new FileInfo(path).Length);
             Assert.Equal(
                 NativeSha256,
