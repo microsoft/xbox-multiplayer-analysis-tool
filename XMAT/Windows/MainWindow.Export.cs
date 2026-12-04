@@ -38,13 +38,14 @@ namespace XMAT
                 Localization.GetLocalizedString("EXPORT_NOTHING") + SkippedLiveSessions(counts), MessageBoxImage.Information);
 
         Task<bool> ICaptureExportDialogService.ConfirmAsync(string tabName, CaptureExportCounts counts) =>
-            Task.FromResult(MessageBox.Show(
+            Task.FromResult(MessageWindow.Show(
                 this,
                 Localization.GetLocalizedString("EXPORT_CONFIRM", counts.Eligible, counts.Total, tabName) +
                     SkippedLiveSessions(counts),
                 Localization.GetLocalizedString("EXPORT_TITLE"),
                 MessageBoxButton.OKCancel,
-                MessageBoxImage.Question) == MessageBoxResult.OK);
+                MessageBoxImage.Question,
+                labels: new MessageLabels(Localization.GetLocalizedString("EXPORT_CONFIRM_ACTION"))) == MessageBoxResult.OK);
 
         // The filter chooses the format; the dialog asks before an existing file is replaced.
         Task<CaptureExportDestination> ICaptureExportDialogService.ChooseDestinationAsync(bool sanitizedOnly)
@@ -66,12 +67,13 @@ namespace XMAT
         }
 
         Task<bool> ICaptureExportDialogService.ConfirmSanitizedAsync(long unknownHeaderProvenanceSessions) =>
-            Task.FromResult(MessageBox.Show(
+            Task.FromResult(MessageWindow.Show(
                 this,
                 SanitizedExportConfirmation(unknownHeaderProvenanceSessions),
                 Localization.GetLocalizedString("EXPORT_SANITIZED_TITLE"),
                 MessageBoxButton.OKCancel,
-                MessageBoxImage.Warning) == MessageBoxResult.OK);
+                MessageBoxImage.Warning,
+                labels: new MessageLabels(Localization.GetLocalizedString("SANITIZED_EXPORT_ACTION"))) == MessageBoxResult.OK);
 
         // The consent to a sanitized archive, which first warns, from the sessions' stored metadata, how many of the sessions
         // to export have an unknown header history.
@@ -82,13 +84,14 @@ namespace XMAT
                     Environment.NewLine + Environment.NewLine + Localization.GetLocalizedString("SANITIZED_EXPORT_CONFIRM");
 
         Task<bool> ICaptureExportDialogService.ConfirmUnprotectedAsync(string path) =>
-            Task.FromResult(MessageBox.Show(
+            Task.FromResult(MessageWindow.Show(
                 this,
                 Localization.GetLocalizedString("EXPORT_UNPROTECTED_CONFIRM", path),
                 Localization.GetLocalizedString("EXPORT_UNPROTECTED_TITLE"),
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Warning,
-                MessageBoxResult.No) == MessageBoxResult.Yes);
+                MessageBoxResult.No,
+                new MessageLabels(Localization.GetLocalizedString("EXPORT_UNPROTECTED_ACTION"))) == MessageBoxResult.Yes);
 
         // The export runs on a worker and reports its phases to a progress window, which appears after a short delay with
         // the latest phase and Cancel; an export that ends sooner closes it unseen.
@@ -219,7 +222,7 @@ namespace XMAT
 
         private Task ShowExportMessage(string message, MessageBoxImage image)
         {
-            MessageBox.Show(this, message, Localization.GetLocalizedString("EXPORT_TITLE"), MessageBoxButton.OK, image);
+            MessageWindow.Show(this, message, Localization.GetLocalizedString("EXPORT_TITLE"), MessageBoxButton.OK, image);
             return Task.CompletedTask;
         }
     }

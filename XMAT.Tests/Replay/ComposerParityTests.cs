@@ -987,41 +987,60 @@ namespace XMAT.Tests.Replay
         });
 
         // The range dialog starts at 1 to 1, keeps the numbers as typed, so a leading zero pads, says how many requests a
-        // range sends and accepts only a range that a sequence can have.
+        // range sends and accepts only a range that a sequence can have, showing one it can't have as an entry error.
+        // In the new look its button says what it does, with how many requests it sends; the original look keeps OK.
         [Fact]
         public void RangeDialog_StartsAtOneToOne_KeepsTheNumbersAsTyped_AndAcceptsOnlyAValidRange()
         {
             _application.Run(_ =>
             {
-                var dialog = new SequenceRangeWindow();
+                bool wasNewLook = LookState.Current.IsNewLook;
+                LookState.Current.IsNewLook = true;
+                ResourceDictionary look = ThemeManager.CreateLook(newLook: true);
+                ThemeManager.LoadTheme(look, "Light", newLook: true, highContrast: false);
+                var dialog = new SequenceRangeWindow { Resources = look };
                 try
                 {
                     var start = (TextBox)dialog.FindName("StartBox");
                     var end = (TextBox)dialog.FindName("EndBox");
                     var ok = (Button)dialog.FindName("OkButton");
                     var count = (TextBlock)dialog.FindName("CountText");
+                    var error = dialog.FindResource("ErrorNoticeTextStyle");
                     Assert.Equal(("1", "1", "1-1"), (start.Text, end.Text, dialog.Range));
                     Assert.True(ok.IsEnabled);
                     Assert.Equal(Localization.GetLocalizedString("SEQUENCE_COUNT", 1), count.Text);
+                    Assert.Equal("Send 1 request", ok.Content);
+                    Assert.NotSame(error, count.Style);
 
                     start.Text = "08";
                     end.Text = " 11 ";
                     Assert.Equal("08-11", dialog.Range);
                     Assert.True(ok.IsEnabled);
                     Assert.Equal(Localization.GetLocalizedString("SEQUENCE_COUNT", 4), count.Text);
+                    Assert.Equal("Send 4 requests", ok.Content);
 
                     end.Text = "7";
                     Assert.False(ok.IsEnabled);
                     Assert.Equal(Localization.GetLocalizedString("SEQUENCE_INVALID"), count.Text);
+                    Assert.Equal("Send requests", ok.Content);
+                    Assert.Same(error, count.Style);
 
                     start.Text = "1";
                     end.Text = "10001";
                     Assert.False(ok.IsEnabled);
                     end.Text = "10000";
                     Assert.True(ok.IsEnabled);
+                    Assert.Equal(Localization.GetLocalizedString("SEQUENCE_SEND", 10_000), ok.Content);
+                    Assert.NotSame(error, count.Style);
+
+                    LookState.Current.IsNewLook = false;
+                    var original = new SequenceRangeWindow();
+                    Assert.Equal(Localization.GetLocalizedString("SEQUENCE_OK"), original.OkButton.Content);
+                    original.Close();
                 }
                 finally
                 {
+                    LookState.Current.IsNewLook = wasNewLook;
                     dialog.Close();
                 }
             });

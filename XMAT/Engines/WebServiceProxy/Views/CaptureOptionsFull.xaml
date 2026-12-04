@@ -4,9 +4,15 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT.WebServiceCapture"
+             xmlns:app="clr-namespace:XMAT"
+             xmlns:sys="clr-namespace:System;assembly=mscorlib"
              mc:Ignorable="d" 
              d:DesignHeight="300" d:DesignWidth="300"
              DataContext="{Binding WebProxyCapturePreferences}">
+    <UserControl.Resources>
+        <!-- In the new look a port's field fits a five-digit port inside the text box's padding, on the 4 px grid. -->
+        <sys:Double x:Key="PortFieldWidth">72</sys:Double>
+    </UserControl.Resources>
     <StackPanel Width="300" HorizontalAlignment="Left">
         <StackPanel Grid.Row="1" Orientation="Vertical" HorizontalAlignment="Left">
             <TextBlock x:Name="GeneralLabel" Grid.Row="1"  Grid.Column="0" HorizontalAlignment="Stretch"  FontWeight="Bold" Text="General"/>
@@ -15,10 +21,15 @@
         <StackPanel Grid.Row="1" Orientation="Vertical" HorizontalAlignment="Left" Margin="0,10,0,0">
             <TextBlock x:Name="ProxyPoolLabel" Grid.Row="1"  Grid.Column="0" HorizontalAlignment="Stretch"  FontWeight="Bold" Text="Proxy Port Pool"/>
         </StackPanel>
+        <!-- In the new look, "to" sits on the ports' line, 8 px from each. -->
         <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Left">
-            <TextBox x:Name="StartingPort" Width="50" Text="{Binding FirstPort, Mode=OneWay}" HorizontalContentAlignment="Center" VerticalContentAlignment="Top"/>
-            <TextBlock x:Name="PortRangeLabel" TextAlignment="Left" Text=" to "/>
-            <TextBox x:Name="EndingPort" Width="50" Text="{Binding LastPort, Mode=OneWay}" HorizontalContentAlignment="Center"/>
+            <TextBox x:Name="StartingPort" Width="{app:Look New={StaticResource PortFieldWidth}, Original=50}"
+                     Text="{Binding FirstPort, Mode=OneWay}" HorizontalContentAlignment="Center" VerticalContentAlignment="Top"/>
+            <TextBlock x:Name="PortRangeLabel" TextAlignment="Left" Text=" to "
+                       VerticalAlignment="{app:Look New=Center, Original=Stretch}"
+                       Margin="{app:Look NewToken='SpaceS,0,SpaceS,0', Original=0}"/>
+            <TextBox x:Name="EndingPort" Width="{app:Look New={StaticResource PortFieldWidth}, Original=50}"
+                     Text="{Binding LastPort, Mode=OneWay}" HorizontalContentAlignment="Center"/>
         </StackPanel>
         <StackPanel Orientation="Vertical" HorizontalAlignment="Left" Margin="0,10,0,0">
             <TextBlock x:Name="StreamingLabel" HorizontalAlignment="Stretch" FontWeight="Bold" Text="Streaming"/>
@@ -28,7 +39,7 @@
             <CheckBox x:Name="StreamAllCheckBox" IsChecked="{Binding StreamAllResponses, UpdateSourceTrigger=Explicit}">
                 <TextBlock x:Name="StreamAllLabel" TextWrapping="Wrap" Text="Stream all responses"/>
             </CheckBox>
-            <TextBlock x:Name="StreamingNote" TextWrapping="Wrap" Margin="0,2,0,4" Foreground="{DynamicResource SecondaryForegroundBrush}"
+            <TextBlock x:Name="StreamingNote" TextWrapping="Wrap" Margin="0,2,0,4" Foreground="{DynamicResource TextSecondaryBrush}"
                        Text="Streamed responses reach the device as they arrive, so scripts cannot change or block them."/>
             <StackPanel Orientation="Horizontal">
                 <TextBlock x:Name="CaptureLimitLabel" VerticalAlignment="Center" Text="Capture limit (MB):"/>

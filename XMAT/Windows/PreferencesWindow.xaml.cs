@@ -65,7 +65,7 @@ namespace XMAT
                 if (_closed)
                     return;
                 Save.IsEnabled = false;
-                MessageBox.Show(this, Localization.GetLocalizedString("CTRL_PREF_UNAVAILABLE"), Title,
+                MessageWindow.Show(this, Localization.GetLocalizedString("CTRL_PREF_UNAVAILABLE"), Title,
                     MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -97,7 +97,7 @@ namespace XMAT
                     result.Persisted ? "PREFERENCES_SAVED_MESSAGE" : "CTRL_PREF_COMMITTED_NOT_SAVED");
                 if (result.LanguageRestartRequired)
                     message += "\n\n" + Localization.GetLocalizedString("CTRL_PREF_LANGUAGE_RESTART");
-                MessageBox.Show(this, message,
+                MessageWindow.Show(this, message,
                     Title, MessageBoxButton.OK, result.Persisted ? MessageBoxImage.Information : MessageBoxImage.Warning);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
@@ -110,7 +110,7 @@ namespace XMAT
                     ArgumentException or AdministrationException { Failure: AdministrationFailure.InvalidRequest } => "CTRL_PREF_INVALID",
                     _ => "CTRL_PREF_UNAVAILABLE"
                 };
-                MessageBox.Show(this, Localization.GetLocalizedString(key), Title,
+                MessageWindow.Show(this, Localization.GetLocalizedString(key), Title,
                     MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             finally

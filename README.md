@@ -111,6 +111,7 @@ proxy can lose access to Xbox services.
 | Use a trusted agent with desktop or persistent headless XMAT | [Local Agent Access (MCP)](docs/agent-access.md) |
 | Capture and analyze packets from a console or PC | [Network capture](docs/network-capture.md) |
 | Recover from proxy problems or collect diagnostic logs | [Troubleshooting](docs/troubleshooting.md) |
+| Change XMAT's colors, style a control, or add a component to the design system | [Design system](docs/design-system.md) |
 
 Agent Access is a global, per-user feature that is disabled initially. Run `xmat help agent`, or open
 **Actions > Agent Access**, to review the trust disclosure and choose redacted/complete data,

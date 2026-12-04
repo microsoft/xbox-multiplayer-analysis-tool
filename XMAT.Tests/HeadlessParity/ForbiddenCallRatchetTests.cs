@@ -147,6 +147,7 @@ namespace XMAT.Tests.HeadlessParity
                 [Fixture + "InIterator|System.Windows.Input.CommandManager::InvalidateRequerySuggested"] = 1,
                 [Fixture + "AsDelegate|System.Windows.Input.CommandManager::InvalidateRequerySuggested"] = 1,
                 [Fixture + "Dialogs|System.Windows.MessageBox::Show"] = 1,
+                [Fixture + "Dialogs|XMAT.MessageWindow::Show"] = 1,
                 [Fixture + "Dialogs|System.Windows.Window::ShowDialog"] = 1,
                 [Fixture + "Dialogs|Microsoft.Win32.CommonDialog::ShowDialog"] = 1,
                 [Fixture + "Dispatching|System.Windows.Threading.Dispatcher::get_CurrentDispatcher"] = 1,

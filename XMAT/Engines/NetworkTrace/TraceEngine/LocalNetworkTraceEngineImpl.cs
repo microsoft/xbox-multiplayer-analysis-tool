@@ -273,7 +273,7 @@ namespace XMAT.NetworkTrace.NTDE
             if (_sessionName != null)
                 throw new NetworkTraceEngineException(Localization.GetLocalizedString("NETCAP_ERROR_START"), true);
             _sessionName = CreateSessionName();
-            if (await _runCommand(["trace", "start", "capture=yes", $"sessionname={_sessionName}",
+            if (await _runCommand(["trace", "start", "capture=yes", "report=disabled", $"sessionname={_sessionName}",
                 "provider=Microsoft-Windows-NDIS-PacketCapture", "level=4"]) != 0)
                 throw new NetworkTraceEngineException(Localization.GetLocalizedString("NETCAP_ERROR_START"), true);
         }
