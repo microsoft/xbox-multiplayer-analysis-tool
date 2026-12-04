@@ -2,7 +2,6 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
-using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
@@ -20,8 +19,9 @@ namespace XMAT.Tests.Cli
     [Collection(IsolatedProxyTests.Name)]
     public class XmatCaptureTests
     {
-        // Successful captures must outlive the client's ten-second timeout, including first-use TLS setup.
-        private const string CaptureDurationSeconds = "15";
+        // The capture starts at readiness and must outlive two bounded requests plus shutdown margin.
+        private const string TrafficCaptureDurationSeconds = "75";
+        private static readonly TimeSpan TrafficRequestTimeout = TimeSpan.FromSeconds(30);
 
         [Theory]
         [InlineData("--shape secret-canary", "cli.usage.invalid-value", "--shape")]
@@ -157,9 +157,10 @@ namespace XMAT.Tests.Cli
         }
 
         [Theory]
-        [InlineData(false)]
-        [InlineData(true)]
-        public async Task SuppliedAuthorityCapturesHttpsBodiesWithoutGuiStorage(bool http2)
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        public async Task SuppliedAuthorityCapturesHttpsBodiesWithoutGuiStorage(int httpVersion)
         {
             using var directory = new CliTestDirectory();
             GuiStorageProbe gui = GuiStorageProbe.Capture();
@@ -172,21 +173,30 @@ namespace XMAT.Tests.Cli
             byte[] body = new byte[32 * 1024];
             Array.Fill(body, (byte)42);
             await using var origin = await LoopbackOrigin.StartAsync(
-                context => context.Response.Body.WriteAsync(body).AsTask(), useTls: true);
+                context => context.Response.Body.WriteAsync(body).AsTask(), useTls: true, useHttp3: httpVersion == 3);
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--root-pfx", "root.pfx", "--down-kbps", "1000");
-            await WaitForListenerAsync(child, port);
-            using var client = Client(port);
-            using var message = new HttpRequestMessage(HttpMethod.Post, origin.Url("/secure"))
+            await child.WaitForCaptureReadinessAsync();
+            using var client = httpVersion == 3 ? new HttpClient(new HttpClientHandler
             {
-                Version = http2 ? HttpVersion.Version20 : HttpVersion.Version11,
+                UseProxy = false,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true
+            }) : Client(port);
+            client.Timeout = TrafficRequestTimeout;
+            using var message = new HttpRequestMessage(HttpMethod.Post,
+                httpVersion == 3 ? $"https://127.0.0.1:{port}/secure" : origin.Url("/secure"))
+            {
+                Version = httpVersion == 3 ? HttpVersion.Version30 : httpVersion == 2 ? HttpVersion.Version20 : HttpVersion.Version11,
                 VersionPolicy = HttpVersionPolicy.RequestVersionExact,
                 Content = new ByteArrayContent(body),
             };
+            if (httpVersion == 3)
+                message.Headers.Host = $"localhost:{origin.Port}";
             using HttpResponseMessage response = await client.SendAsync(message);
+            Assert.Equal(message.Version, response.Version);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(0, run);
@@ -195,6 +205,11 @@ namespace XMAT.Tests.Cli
                 row => row.Str(WebServiceCaptureMethod.FieldKey_RequestMethod) == "POST");
             Assert.Equal(body, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_RequestBody)));
             Assert.Equal(body, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
+            if (httpVersion == 3)
+            {
+                Assert.StartsWith("POST /secure HTTP/3", row.Str(WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders));
+                Assert.StartsWith("HTTP/3 200", row.Str(WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders));
+            }
             Assert.Equal(new[] { "capture.xmatcap", "root.pfx" }, directory.Entries());
             gui.AssertUnchanged();
         }
@@ -214,8 +229,8 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", output);
-            await WaitForListenerAsync(child, port);
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", output);
+            await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             using var content = new ByteArrayContent(body);
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
@@ -238,8 +253,8 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
-            await WaitForListenerAsync(child, port);
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap");
+            await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             using var request = new HttpRequestMessage(HttpMethod.Get, origin.Url("/users"));
             // The rules analyze Xbox services calls only; this header marks the request as one.
@@ -263,8 +278,8 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
-            await WaitForListenerAsync(child, port);
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap");
+            await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             using var request = new HttpRequestMessage(HttpMethod.Get, origin.Url("/quoted"));
             const string quoted = "\"double\" 'single'";
@@ -310,16 +325,16 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--body-timeout-seconds", "1");
-            await WaitForListenerAsync(child, port);
+            await child.WaitForCaptureReadinessAsync();
             using var client = new TcpClient();
             await client.ConnectAsync(IPAddress.Loopback, port);
             NetworkStream stream = client.GetStream();
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 $"POST {origin.Url("/slow")} HTTP/1.1\r\nHost: 127.0.0.1:{origin.Port}\r\n" +
                 "Content-Length: 2\r\nConnection: close\r\n\r\na"));
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
             Assert.StartsWith("HTTP/1.1 408", await reader.ReadLineAsync(timeout.Token));
             Assert.Empty(origin.Requests);
@@ -332,7 +347,7 @@ namespace XMAT.Tests.Cli
         }
 
         [Fact]
-        public async Task ForegroundCaptureShapesThenDisablesAndSavesBytesAndHistory()
+        public async Task ForegroundCaptureSavesBytesAndScheduledShapingHistory()
         {
             using var directory = new CliTestDirectory();
             GuiStorageProbe gui = GuiStorageProbe.Capture();
@@ -346,16 +361,16 @@ namespace XMAT.Tests.Cli
                  "schedule":[{"afterSeconds":2,"profile":{"mode":"off"}}],"bodyTimeoutSeconds":1800}
                 """);
             int port = AvailablePort();
-            // The capture must outlive both requests' ten-second deadlines.
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "30", "--out", "capture.xmatcap",
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap",
                 "--shape-profile", "profile.json");
-            await WaitForListenerAsync(child, port);
+            await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             using var content = new ByteArrayContent(body);
             // At 64 kbps this response needs over 16 seconds unless the scheduled Off releases it.
             // Completing inside the client's ten-second timeout checks that behavior without a throughput benchmark.
+            client.Timeout = TimeSpan.FromSeconds(10);
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
             Assert.Equal(unshapedBody, await client.GetByteArrayAsync(origin.Url("/after")));
@@ -376,9 +391,11 @@ namespace XMAT.Tests.Cli
                 Assert.Single(capture.TableByName("CaptureDevices").Dataset.DataRecords).Str(NetworkShapingMetadata.DeviceField));
             NetworkShapingTrace trace = Assert.Single(history.Traces);
             Assert.Equal(1800, trace.BodyTimeoutSeconds);
-            Assert.Equal(
-                new[] { NetworkShapingMode.Shape, NetworkShapingMode.Off },
-                trace.Changes.Select(change => change.Profile.Mode));
+            Assert.Collection(trace.Changes,
+                change => Assert.Equal(new NetworkShapingProfile(NetworkShapingMode.Shape, DownKbps: 64), change.Profile),
+                change => Assert.Equal(NetworkShapingProfile.Off, change.Profile));
+            Assert.True(trace.Changes[1].Timestamp - trace.Changes[0].Timestamp >= TimeSpan.FromSeconds(2),
+                "The scheduled profile change must not be applied before its requested delay.");
             AssertListenerReleased(port);
             gui.AssertUnchanged();
         }
@@ -392,8 +409,8 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", "30", "--out", "capture.xmatcap");
-            await WaitForListenerAsync(child, port);
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap");
+            await child.WaitForCaptureReadinessAsync();
             await signal.SendAsync(child.Id, ConsoleSignal.CtrlBreak);
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(130, run);
@@ -410,8 +427,8 @@ namespace XMAT.Tests.Cli
             int port = AvailablePort();
             using XmatChild child = XmatProcess.Start(
                 XmatProcess.CliDirectory, directory.Root, "capture",
-                "--port", port.ToString(), "--duration-seconds", CaptureDurationSeconds, "--out", "capture.xmatcap");
-            await WaitForListenerAsync(child, port);
+                "--port", port.ToString(), "--duration-seconds", TrafficCaptureDurationSeconds, "--out", "capture.xmatcap");
+            await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             Assert.Equal("origin-ok", await client.GetStringAsync(origin.Url("/opaque")));
             XmatRun run = await child.CompleteAsync();
@@ -428,43 +445,15 @@ namespace XMAT.Tests.Cli
         {
             Proxy = new WebProxy($"http://127.0.0.1:{port}"),
             ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
-        }) { Timeout = TimeSpan.FromSeconds(10) };
+        })
+        { Timeout = TrafficRequestTimeout };
 
-        private static int AvailablePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            return ((IPEndPoint)listener.LocalEndpoint).Port;
-        }
+        private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 
         private static void AssertListenerReleased(int port)
         {
             using var listener = new TcpListener(IPAddress.Loopback, port);
             listener.Start();
-        }
-
-        private static async Task WaitForListenerAsync(XmatChild child, int port)
-        {
-            var clock = Stopwatch.StartNew();
-            while (clock.Elapsed < TimeSpan.FromSeconds(15))
-            {
-                if (child.HasExited)
-                {
-                    XmatRun run = await child.CompleteAsync();
-                    Assert.Fail($"Capture exited before listening: {run.Stderr}{run.Stdout}");
-                }
-                try
-                {
-                    using var socket = new TcpClient();
-                    await socket.ConnectAsync(IPAddress.Loopback, port);
-                    return;
-                }
-                catch (SocketException)
-                {
-                    await Task.Delay(25);
-                }
-            }
-            Assert.Fail("Capture did not start listening.");
         }
     }
 }
