@@ -137,4 +137,9 @@
     <SolidColorBrush x:Key="{x:Static SystemColors.InfoBrushKey}" Color="{StaticResource Amber12}"/>
     <SolidColorBrush x:Key="{x:Static SystemColors.InfoTextBrushKey}" Color="{StaticResource Gray4}"/>
 
+    <SolidColorBrush x:Key="SQL_KeywordBrush" Color="{StaticResource Blue5}"/>
+    <SolidColorBrush x:Key="SQL_StringBrush" Color="{StaticResource Amber4}"/>
+    <SolidColorBrush x:Key="SQL_CommentBrush" Color="{StaticResource Green3}"/>
+    <SolidColorBrush x:Key="SQL_NumberBrush" Color="{StaticResource Gray6}"/>
+
 </ResourceDictionary>

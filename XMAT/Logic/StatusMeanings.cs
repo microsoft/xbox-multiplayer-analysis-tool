@@ -60,6 +60,7 @@ namespace XMAT
         {
             DeviceStatusEnum.Idle => StatusMeaning.Routine,
             DeviceStatusEnum.Tracing => StatusMeaning.Live,
+            DeviceStatusEnum.RecoveryRequired => StatusMeaning.Attention,
             DeviceStatusEnum.Connecting or DeviceStatusEnum.Starting or DeviceStatusEnum.Stopping or
                 DeviceStatusEnum.Downloading or DeviceStatusEnum.Disconnecting => StatusMeaning.Working,
             _ => throw Unmapped(state),

@@ -4,7 +4,7 @@
 
 using System;
 using System.ComponentModel;
-using System.IO;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -13,6 +13,7 @@ using System.Windows.Input;
 using System.Windows.Media;
 using Microsoft.CodeAnalysis;
 using Microsoft.Win32;
+using XMAT.ApplicationServices;
 using XMAT.Scripting;
 
 namespace XMAT
@@ -137,7 +138,7 @@ namespace XMAT
             TypesRow.MaxHeight = Math.Max(0, (ScriptPanes.ActualHeight - ScriptPanes.RowDefinitions[1].ActualHeight) / 2);
         }
 
-        private void LoadScript_Executed(object sender, ExecutedRoutedEventArgs e)
+        private async void LoadScript_Executed(object sender, ExecutedRoutedEventArgs e)
         {
             if (e.Parameter is not ScriptModel sm)
                 return;
@@ -154,14 +155,12 @@ namespace XMAT
                                                           new MessageLabels(Localization.GetLocalizedString("SCRIPT_OVERWRITE_ACTION"), IsDestructive: true));
                 if (result == MessageBoxResult.Yes)
                 {
-                    string script = File.ReadAllText(openFileDialog.FileName);
-                    sm.Filename = openFileDialog.FileName;
-                    sm.Script = script;
+                    await LoadScriptFileAsync(sm, openFileDialog.FileName, rememberFileName: true);
                 }
             }
         }
 
-        private void SaveScript_Executed(object sender, ExecutedRoutedEventArgs e)
+        private async void SaveScript_Executed(object sender, ExecutedRoutedEventArgs e)
         {
             if (e.Parameter is not ScriptModel sm)
                 return;
@@ -181,10 +180,20 @@ namespace XMAT
             }
 
             if (!string.IsNullOrEmpty(sm.Filename))
-                File.WriteAllText(sm.Filename, sm.Script);
+            {
+                try
+                {
+                    await ScriptFiles.SaveDesktopAsync(sm, sm.Filename);
+                }
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                {
+                    MessageWindow.Show(Localization.GetLocalizedString("SCRIPT_FILE_SAVE_FAILED", exception.Message),
+                        Localization.GetLocalizedString("SCRIPT_FILE_SAVE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                }
+            }
         }
 
-        private void RevertScript_Executed(object sender, ExecutedRoutedEventArgs e)
+        private async void RevertScript_Executed(object sender, ExecutedRoutedEventArgs e)
         {
             if (e.Parameter is not ScriptModel sm)
                 return;
@@ -193,7 +202,21 @@ namespace XMAT
                 new MessageLabels(Localization.GetLocalizedString("SCRIPT_REVERT_ACTION"), IsDestructive: true));
             if (result == MessageBoxResult.Yes)
             {
-                sm.Script = File.ReadAllText(sm.Filename);
+                await LoadScriptFileAsync(sm, sm.Filename, rememberFileName: false);
+            }
+        }
+
+        private static async Task LoadScriptFileAsync(
+            ScriptModel script, string path, bool rememberFileName)
+        {
+            try
+            {
+                await ScriptFiles.LoadDesktopAsync(script, path, rememberFileName);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("SCRIPT_FILE_LOAD_FAILED", exception.Message),
+                    Localization.GetLocalizedString("SCRIPT_FILE_LOAD_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
@@ -215,11 +238,11 @@ namespace XMAT
 
             if (sm.IsEnabled)
             {
-                sm.DisableScript();
+                await ScriptOperations.SetEnabledAsync(sm, false);
                 return;
             }
 
-            await sm.EnableScriptAsync<WebServiceCaptureScriptParams>();
+            await ScriptOperations.SetEnabledAsync(sm, true);
         }
 
         private void ValidateScript_CanExecute(object sender, CanExecuteRoutedEventArgs e)

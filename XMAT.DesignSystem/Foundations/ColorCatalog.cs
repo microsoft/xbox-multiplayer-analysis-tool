@@ -88,6 +88,13 @@ namespace XMAT.DesignSystem
         // their component uses them.
         public static IReadOnlyList<ColorRoleGroup> ComponentColorGroups { get; } = new[]
         {
+            new ColorRoleGroup("SQL editor", new[]
+            {
+                new ColorRole("SQL_KeywordBrush", "SQL keywords"),
+                new ColorRole("SQL_StringBrush", "SQL string literals"),
+                new ColorRole("SQL_CommentBrush", "SQL comments"),
+                new ColorRole("SQL_NumberBrush", "SQL number literals"),
+            }),
             new ColorRoleGroup("Buttons", new[]
             {
                 new ColorRole("ButtonTextBrush", "Button text. It's the text color, except in high contrast, which gives buttons their own text color"),
@@ -141,6 +148,10 @@ namespace XMAT.DesignSystem
         // controls by 3:1. Disabled text needn't, as WCAG allows.
         public static IReadOnlyList<ContrastGroup> ContrastGroups { get; } = new[]
         {
+            new ContrastGroup("SQL syntax", TextContrast,
+                new[] { "SQL_KeywordBrush", "SQL_StringBrush", "SQL_CommentBrush", "SQL_NumberBrush" }
+                    .Select(color => new ContrastPair(color, "SurfacePanelBrush"))
+                    .ToList()),
             new ContrastGroup("Text", TextContrast,
                 new[] { "TextPrimaryBrush", "TextSecondaryBrush", "TextLinkBrush" }
                     .SelectMany(text => new[] { "SurfaceCanvasBrush", "SurfacePanelBrush", "SurfaceWellBrush", "SurfaceHoverBrush", "SurfaceSelectedBrush" }

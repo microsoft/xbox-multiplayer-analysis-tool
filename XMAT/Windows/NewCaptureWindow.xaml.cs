@@ -105,6 +105,17 @@ namespace XMAT
 
         public string SelectedDeviceName { get; private set; }
 
+        public CaptureDeviceRequest Request => new(
+            SelectedDevice switch
+            {
+                Device.DefaultConsole => CaptureDeviceKind.DefaultXboxConsole,
+                Device.ConsoleByAddress => CaptureDeviceKind.XboxConsole,
+                Device.GenericDevice => CaptureDeviceKind.GenericProxyDevice,
+                Device.HandheldOrRemotePc => CaptureDeviceKind.WindowsHandheldOrRemoteDevice,
+                _ => CaptureDeviceKind.LocalPC
+            },
+            SelectedCaptureType, SelectedDevice == Device.ConsoleByAddress ? SelectedDeviceName : null);
+
         internal DispatcherTimer AddressPauseTimer { get; }
 
         internal Device SelectedDevice =>
@@ -353,6 +364,8 @@ namespace XMAT
     // What New Capture chose, as both looks' New Capture windows report it.
     internal interface INewCaptureDialog
     {
+        CaptureDeviceRequest Request { get; }
+
         AddDeviceWindow.AddDeviceResult Result { get; }
 
         DeviceType SelectedDeviceType { get; }

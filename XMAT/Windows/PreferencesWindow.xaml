@@ -1,16 +1,16 @@
 <Window x:Class="XMAT.PreferencesWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
-        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
-        xmlns:local="clr-namespace:XMAT"
         xmlns:wscc="clr-namespace:XMAT.WebServiceCapture"
         xmlns:ntca="clr-namespace:XMAT.NetworkTraceCaptureAnalysis"
+        xmlns:local="clr-namespace:XMAT"
+        xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+        xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
         mc:Ignorable="d"
         WindowStartupLocation="CenterOwner"
         WindowStyle="SingleBorderWindow"
         ResizeMode="NoResize"
-        x:Name="PreferencesWindowTitle" Title="Preferences" SizeToContent="Height" Width="370">
+        x:Name="PreferencesWindowTitle" Title="Preferences" SizeToContent="Height" Width="420">
     <!-- The new look shows the window on the panel surface, as its other dialogs, with the inspector's underline tabs. -->
     <Window.Style>
         <Style TargetType="Window">
@@ -35,7 +35,16 @@
                 <wscc:CaptureOptionsFull x:Name="ProxyOptions"/>
             </TabItem>
             <TabItem x:Name="TraceTab" Header="Network Analysis" Style="{DynamicResource InspectorTabItemStyle}">
-                <ntca:NetworkTraceAnalysisOptions/>
+                <ntca:NetworkTraceAnalysisOptions x:Name="TraceOptions"/>
+            </TabItem>
+            <TabItem x:Name="GeneralTab" Style="{DynamicResource InspectorTabItemStyle}">
+                <StackPanel>
+                    <TextBlock x:Name="LanguageLabel" Margin="{local:Look NewToken='HeadingDescriptionGap', Original='0,0,0,4'}"/>
+                    <ComboBox x:Name="LanguageChoice" Margin="{local:Look NewToken='0,0,0,SpaceM', Original='0,0,0,12'}"/>
+                    <TextBlock x:Name="ThemeLabel" Margin="{local:Look NewToken='HeadingDescriptionGap', Original='0,0,0,4'}"/>
+                    <ComboBox x:Name="ThemeChoice" Margin="{local:Look NewToken='0,0,0,SpaceM', Original='0,0,0,12'}"/>
+                    <TextBlock x:Name="LanguageRestart" TextWrapping="Wrap"/>
+                </StackPanel>
             </TabItem>
         </TabControl>
 
@@ -43,5 +52,5 @@
             <Button x:Name="Save" Content="_Save" Width="100" MinHeight="28" IsDefault="True" Command="Save" Margin="0,0,8,0"/>
             <Button x:Name="Cancel" Content="_Close" Width="100" MinHeight="28" IsCancel="True"/>
         </StackPanel>
-    </Grid>
+  </Grid>
 </Window>

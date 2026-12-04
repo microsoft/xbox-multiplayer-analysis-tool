@@ -20,6 +20,7 @@
     </UserControl.Resources>
     <UserControl.CommandBindings>
         <CommandBinding Command="{x:Static logic:NetworkTraceCommands.StartStopCapture}" Executed="StartStopCapture_Executed" CanExecute="StartStopCapture_CanExecute"/>
+        <CommandBinding Command="{x:Static logic:NetworkTraceCommands.AcknowledgeRecovery}" Executed="AcknowledgeRecovery_Executed" CanExecute="AcknowledgeRecovery_CanExecute"/>
     </UserControl.CommandBindings>
 
     <Grid>
@@ -57,6 +58,11 @@
                     ToolTipService.ShowOnDisabled="True">Analyze Capture</Button>
             <Separator/>
             <Button x:Name="ClearCapturesButton" Command="{x:Static app:AppCommands.ClearAllCaptures}" CommandTarget="{Binding ElementName=NetworkTraceCaptureControl}" IsEnabled="{Binding CaptureController.HaveTraces}">Clear Captures</Button>
+            <TextBlock Text="{Binding CaptureController.RecoveryStatusText}" ToolTip="{Binding CaptureController.RecoveryStatusText}"
+                       TextWrapping="Wrap" MaxWidth="420" Margin="{app:Look NewToken='SpaceS,0', Original='8,0'}"/>
+            <Button x:Name="AcknowledgeRecoveryButton" Command="{x:Static logic:NetworkTraceCommands.AcknowledgeRecovery}"
+                    CommandTarget="{Binding ElementName=NetworkTraceCaptureControl}"
+                    Visibility="{Binding CaptureController.RecoveryRequired, Converter={StaticResource BooleanToVisibilityConverter}}"/>
         </ToolBar>
         <!-- The filters, the packets and Packet Data take a web proxy capture's insets: the filters, its traffic table
              and its inspector's. The original look's insets are 0. -->
@@ -86,6 +92,7 @@
                   IsSynchronizedWithCurrentItem="True" IsReadOnly="True"
                   Visibility="{Binding CaptureController.HaveTraces, Mode=OneWay, Converter={StaticResource BooleanToVisibilityConverter}}"
                   ItemsSource="{Binding NetworkTracePackets, ElementName=NetworkTraceCaptureControl, Mode=OneWay}"
+                  SelectedItem="{Binding CaptureController.SelectedPacket, Mode=TwoWay}"
                   AutoGenerateColumns="False" GridLinesVisibility="None">
             <DataGrid.Columns>
                 <!-- In the new look, a column with a summary is wide enough for its name and its info icon, and a flag's

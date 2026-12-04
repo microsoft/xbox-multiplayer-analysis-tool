@@ -127,4 +127,9 @@
     <SolidColorBrush x:Key="IssueInfoBackgroundBrush" Color="{DynamicResource {x:Static SystemColors.WindowColorKey}}"/>
     <SolidColorBrush x:Key="IssueInfoForegroundBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
 
+    <SolidColorBrush x:Key="SQL_KeywordBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
+    <SolidColorBrush x:Key="SQL_StringBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
+    <SolidColorBrush x:Key="SQL_CommentBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
+    <SolidColorBrush x:Key="SQL_NumberBrush" Color="{DynamicResource {x:Static SystemColors.WindowTextColorKey}}"/>
+
 </ResourceDictionary>

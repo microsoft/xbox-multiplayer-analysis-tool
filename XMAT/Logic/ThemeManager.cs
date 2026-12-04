@@ -43,7 +43,10 @@ namespace XMAT
         // Applies THEME to the application's resources and announces it.
         public static void ApplyTheme(string theme)
         {
-            var app = Application.Current;
+            if (theme is not ("Light" or "Dark"))
+                throw new ArgumentException("Unsupported theme.", nameof(theme));
+            var app = Application.Current ?? throw new InvalidOperationException("A desktop application is required.");
+            ApplicationDispatch.VerifyUiAccess(app.Dispatcher);
             PrepareTheme(app.Resources, theme, LookState.Current.IsNewLook);
             RaiseThemeChanged();
         }

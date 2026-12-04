@@ -12,6 +12,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Threading;
 using Microsoft.Win32;
+using XMAT.AgentAccess;
 using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations.Processes;
@@ -33,6 +34,7 @@ namespace XMAT
         private readonly string NetTraceFilter = $"Network trace files (*.{NetTraceFileExtension})|*.{NetTraceFileExtension}";
         private readonly AnalysisReportExportWorkflow
             _analysisReportExportWorkflow;
+        private readonly AgentAccessHost _agentAccess;
 
         private Cursor _originalCursor;
         private bool _isCloseInProgress;
@@ -43,11 +45,11 @@ namespace XMAT
 
         public MainWindow()
         {
-            CaptureAppSettings.Deserialize(CaptureAppModel.AppModel);
-
-            // Apply the look and theme after preferences are deserialized
+            if (Application.Current is not App { Runtime: not null })
+            {
+                CaptureAppSettings.Deserialize(CaptureAppModel.AppModel);
+            }
             SetLook(CaptureAppModel.AppModel.PreferencesModel.UseNewLook, CaptureAppModel.AppModel.PreferencesModel.Theme);
-            // Comfort view sets the new look's spacing; the original look keeps its own.
             ComfortView.Apply(_newLookResources, CaptureAppModel.AppModel.PreferencesModel.ComfortView);
 
             _analysisReportExportWorkflow =
@@ -67,6 +69,16 @@ namespace XMAT
             // High contrast can turn on or off while the app runs, so the theme items are brought up to date as the
             // menu opens.
             EditMenu.SubmenuOpened += (_, _) => UpdateThemeMenu();
+            ConfigureAgentDesktopActions();
+            _agentAccess = CaptureAppModel.AppModel.AgentAccess;
+            _agentAccess.Changed += (_, _) =>
+            {
+                if (!Dispatcher.HasShutdownStarted)
+                {
+                    Dispatcher.BeginInvoke(new Action(UpdateAgentStatus));
+                }
+            };
+            UpdateAgentStatus();
 
             // LOC
             FileMenu.Header = Localization.GetLocalizedString("FILE_MENU");
@@ -93,6 +105,8 @@ namespace XMAT
             ChangeProxyPort.Header = Localization.GetLocalizedString("PROXY_PORT_CHANGE");
             ChangeProxyPort.ToolTip = Localization.GetLocalizedString("PROXY_PORT_CHANGE_TOOLTIP");
             ExportRootCert.Header = Localization.GetLocalizedString("EXPORT_ROOT_CERT");
+            SetupProxyTrust.Header = Localization.GetLocalizedString("PROXY_TRUST_SETUP");
+            TakeOverAgentResources.Header = Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER");
             ComposeRequest.Header = Localization.GetLocalizedString("COMPOSER_NEW_MENU");
 
             AppearanceMenu.Header = Localization.GetLocalizedString("EDIT_APPEARANCE");
@@ -178,6 +192,13 @@ namespace XMAT
             HostListManagerWindow.ShowOrActivate(this, CaptureAppModel.AppModel.HostListPolicy);
         }
 
+        private void ManageAgentAccess_Executed(object sender, ExecutedRoutedEventArgs e) =>
+            AgentAccessWindow.ShowOrActivate(this, _agentAccess);
+
+        private void UpdateAgentStatus() =>
+            AgentAccessIndicator.Content = Localization.GetLocalizedString(
+                _agentAccess.IsEnabled ? "AGENT_ACCESS_ON" : "AGENT_ACCESS_OFF");
+
         // Each new request gets its own non-modal composer, like Edit and resend; its sends are recorded in the Replays tab.
         private void ComposeRequest_Executed(object sender, ExecutedRoutedEventArgs e)
         {
@@ -189,6 +210,8 @@ namespace XMAT
             _originalCursor = Cursor;
 
             DataContext = CaptureAppModel.AppModel;
+            if (Application.Current is not App { Runtime: not null })
+                _agentAccess.MarkReady();
 
             // if we have tabs, select the first one
             if (CaptureAppModel.AppModel.CaptureDeviceContexts.Any())
@@ -261,6 +284,8 @@ namespace XMAT
             }
 
             _isCloseInProgress = true;
+            CaptureAppModel.AppModel.DesktopActions.NotifyLifecycleChanged();
+            _agentAccess.PauseRequests();
             var wasEnabled = IsEnabled;
             IsEnabled = false;
 
@@ -269,9 +294,12 @@ namespace XMAT
                 // Let WPF finish the synchronous Closing event before showing dialogs or closing again.
                 await Task.Yield();
 
+                if (!await CanCloseSqlWorkspaceAsync())
+                    return;
                 if (!await CaptureAppModel.AppModel.CanCloseAsync())
                 {
-                    if (CaptureAppModel.AppModel.IsCaptureDataOperationRunning)
+                    if (CaptureAppModel.AppModel.IsCaptureDataOperationRunning ||
+                        CaptureAppModel.AppModel.IsCaptureFileLoadRunning)
                     {
                         MessageWindow.Show(
                             Localization.GetLocalizedString("CAPTURE_DATA_BUSY_CLOSE"),
@@ -281,10 +309,21 @@ namespace XMAT
                     return;
                 }
 
+                foreach (var target in CaptureAppModel.AppModel.CaptureDeviceContexts.Where(target => target.CaptureController.IsRunning).ToArray())
+                {
+                    var stopped = await CaptureAppModel.AppModel.CaptureOperations.StopForCloseAsync(target);
+                    if (!stopped.Succeeded || stopped.IsRunning)
+                        return;
+                }
                 if (!CaptureAppSettings.Serialize(CaptureAppModel.AppModel))
                 {
                     return;
                 }
+                await _agentAccess.DisableAsync();
+                await CaptureAppModel.AppModel.DisposeInvestigationAsync();
+                await CaptureAppModel.AppModel.DisposeSqlWorkspaceAsync();
+                if (Application.Current is App { Runtime: not null } application)
+                    await application.Runtime.DisposeAsync();
                 _closeConfirmed = true;
                 Close();
             }
@@ -302,10 +341,13 @@ namespace XMAT
             {
                 if (!_closeConfirmed)
                 {
+                    CancelSqlWorkspaceClosing();
                     _analysisReportExportWorkflow.CancelClosing();
+                    _agentAccess.ResumeRequests();
                     CaptureAppModel.AppModel.CancelClosePreparation();
                 }
                 _isCloseInProgress = false;
+                CaptureAppModel.AppModel.DesktopActions.NotifyLifecycleChanged();
                 IsEnabled = wasEnabled;
             }
         }
@@ -323,35 +365,30 @@ namespace XMAT
 
         private async Task HandleCloseDeviceTabAsync(ICaptureDeviceContext captureDevice)
         {
-            if (captureDevice?.CaptureController == null ||
-                !CaptureAppModel.AppModel.TryBeginCaptureDataOperation(out var operationLease))
+            if (captureDevice?.CaptureController == null)
             {
                 return;
             }
 
-            using (operationLease)
+            try
             {
-                try
+                var result = await CaptureAppModel.AppModel.CaptureDevices.RemoveDesktopAsync(
+                    captureDevice, captureDevice.CaptureController.CanCloseAsync);
+                if (result.Failure == CaptureDeviceFailure.PersistenceFailed)
                 {
-                    if (!await captureDevice.CaptureController.CanCloseAsync())
-                    {
-                        return;
-                    }
-
-                    await CaptureAppModel.AppModel.RemoveDeviceContextAsync(captureDevice);
-                    CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+                    ShowDevicePersistenceFailure();
                 }
-                catch (Exception ex)
-                {
-                    PublicUtilities.AppLog(
-                        LogLevel.ERROR,
-                        $"Failed to close capture '{captureDevice.DeviceName}': {ex}");
-                    MessageWindow.Show(
-                        Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_MESSAGE", ex.Message),
-                        Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"),
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Error);
-                }
+            }
+            catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+            {
+                PublicUtilities.AppLog(
+                    LogLevel.ERROR,
+                    $"Failed to close capture '{captureDevice.DeviceName}': {ex}");
+                MessageWindow.Show(
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_MESSAGE", ex.Message),
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
             }
         }
 
@@ -366,7 +403,7 @@ namespace XMAT
             CaptureAppModel.AppModel.RemoveAnalysisRun(args.AnalysisRun);
         }
 
-        private void New_Executed(object sender, RoutedEventArgs e)
+        private async void New_Executed(object sender, RoutedEventArgs e)
         {
             if (!CaptureAppModel.AppModel.CanModifyCaptureData)
             {
@@ -379,44 +416,50 @@ namespace XMAT
             var confirmed = dialog.ShowDialog();
             var deviceSelector = (INewCaptureDialog)dialog;
 
-            if (confirmed ?? false)
+            if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole)
             {
-                var context = CaptureAppModel.AppModel.GetDeviceContext(deviceSelector.SelectedDeviceType, deviceSelector.SelectedDeviceName, deviceSelector.SelectedCaptureType, false);
-                if (context != null)
-                {
-                    CaptureAppModel.AppModel.SelectedDeviceContext = context;
-                    MessageWindow.Show(Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_MESSAGE"), Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
-                    return;
-                }
-                else
-                {
-                    context = CaptureAppModel.AppModel.AddDeviceContext(
-                        deviceSelector.SelectedDeviceType,
-                        deviceSelector.SelectedDeviceName,
-                        deviceSelector.SelectedCaptureType,
-                        false,
-                        null);
-                    CaptureAppModel.AppModel.SelectedDeviceContext = context;
-                    CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
-                }
+                MessageWindow.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"),
+                    Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
             }
-            else
+
+            if (confirmed != true)
+                return;
+            try
             {
-                if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole)
+                var model = CaptureAppModel.AppModel;
+                var creation = await model.CaptureDevices.PrepareAddAsync(deviceSelector.Request);
+                var result = await model.CaptureDevices.AddAsync(creation);
+                await model.CaptureCatalog.WithTargetAsync(result.CaptureId, null, (context, _) =>
                 {
-                    MessageWindow.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"), Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
-                    return;
-                }
-                else if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NeedGDKX)
-                {
-                    // Show our message box here
-                    GDKXHelper.IsGDKXInstalled(true);
-                    return;
-                }
+                    model.SelectedDeviceContext = context;
+                    return Task.FromResult(true);
+                });
+                if (!result.Changed)
+                    MessageWindow.Show(Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_MESSAGE"), Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+                if (!result.Persisted)
+                    ShowDevicePersistenceFailure();
+            }
+            catch (CaptureDeviceException exception) when (exception.Failure == CaptureDeviceFailure.NoDefaultConsole)
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"), Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            catch (CaptureDeviceException exception) when (exception.Failure == CaptureDeviceFailure.GdkRequired)
+            {
+                GDKXHelper.IsGDKXInstalled(true);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("DEVICE_OPERATION_FAILED", exception.Message),
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
-        private void Open_Executed(object sender, RoutedEventArgs e)
+        private static void ShowDevicePersistenceFailure() =>
+            MessageWindow.Show(Localization.GetLocalizedString("DEVICE_CHANGE_PERSISTENCE_FAILED"),
+                Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
+
+        private async void Open_Executed(object sender, RoutedEventArgs e)
         {
             if (!CaptureAppModel.AppModel.CanModifyCaptureData)
             {
@@ -442,76 +485,54 @@ namespace XMAT
 
             if (!string.IsNullOrEmpty(filename))
             {
-                try
-                {
-                    CaptureLoadResult load =
-                        CaptureAppModel.AppModel.LoadDataCaptures(
-                        filename);
-                    if (CaptureAppModel.AppModel
-                        .CaptureDeviceContexts.Any())
-                    {
-                        CaptureAppModel.AppModel
-                            .SelectedDeviceContext =
-                            CaptureAppModel.AppModel
-                                .CaptureDeviceContexts.Last();
-                    }
-                    string warning =
-                        CaptureOpenWarningKey(
-                            load);
-                    if (warning != null)
-                    {
-                        MessageWindow.Show(
-                            Localization.GetLocalizedString(
-                                warning),
-                            Localization.GetLocalizedString(
-                                "CAPTURE_TEXT_AMBIGUOUS_TITLE"),
-                            MessageBoxButton.OK,
-                            MessageBoxImage.Warning);
-                    }
-                }
-                catch (SqLtSchemaException ex)
-                {
-                    PublicUtilities.AppLog(
-                        LogLevel.ERROR,
-                        $"Capture open rejected ({ex.Failure}).");
-                    MessageWindow.Show(
-                        Localization.GetLocalizedString(
-                            CaptureOpenErrorKey(ex.Failure)),
-                        Localization.GetLocalizedString(
-                            "CAPTURE_OPEN_ERROR_TITLE"),
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Error);
-                }
-                catch (Exception ex) when (
-                    !ExceptionUtilities.IsFatal(ex))
-                {
-                    PublicUtilities.AppLog(
-                        LogLevel.ERROR,
-                        $"Capture open failed ({ex.GetType().FullName}).");
-                    MessageWindow.Show(
-                        Localization.GetLocalizedString(
-                            "CAPTURE_OPEN_ERROR"),
-                        Localization.GetLocalizedString(
-                            "CAPTURE_OPEN_ERROR_TITLE"),
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Error);
-                }
+                await LoadCaptureFileAsync(filename);
             }
         }
 
-        internal static string CaptureOpenErrorKey(
-            SqLtSchemaFailure failure) =>
+        internal static async Task LoadCaptureFileAsync(string path)
+        {
+            try
+            {
+                var model = CaptureAppModel.AppModel;
+                var receipt = await model.CaptureFileLoads.LoadDesktopAsync(path);
+                if (model.CaptureDeviceContexts.Any())
+                    model.SelectedDeviceContext = model.CaptureDeviceContexts.Last();
+                var warning = CaptureOpenWarningKey(new CaptureLoadResult(
+                    receipt.TextSource,
+                    receipt.AddedContexts + receipt.UpdatedContexts > 0));
+                if (warning != null)
+                    MessageWindow.Show(Localization.GetLocalizedString(warning),
+                        Localization.GetLocalizedString("CAPTURE_TEXT_AMBIGUOUS_TITLE"),
+                        MessageBoxButton.OK, MessageBoxImage.Warning);
+                if (!receipt.ViewsNotified)
+                    MessageWindow.Show(Localization.GetLocalizedString("CAPTURE_LOAD_VIEW_WARNING"),
+                        Localization.GetLocalizedString("CAPTURE_LOAD_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                var key = exception is CaptureFileException file ? file.Failure switch
+                {
+                    CaptureFileFailure.SchemaLimit => "CAPTURE_OPEN_SCHEMA_LIMIT",
+                    CaptureFileFailure.LiveDatabase => "CAPTURE_OPEN_SIDECAR",
+                    CaptureFileFailure.UnsupportedLocation => "CAPTURE_OPEN_LOCATION",
+                    CaptureFileFailure.UnsupportedVersion => "CAPTURE_OPEN_FUTURE_VERSION",
+                    CaptureFileFailure.InvalidCapture => "CAPTURE_OPEN_SCHEMA_ERROR",
+                    _ => "CAPTURE_LOAD_ERROR"
+                } : "CAPTURE_LOAD_ERROR";
+                PublicUtilities.AppLog(LogLevel.ERROR, $"Capture open failed ({exception.GetType().FullName}).");
+                MessageWindow.Show(Localization.GetLocalizedString(key),
+                    Localization.GetLocalizedString("CAPTURE_LOAD_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        internal static string CaptureOpenErrorKey(SqLtSchemaFailure failure) =>
             failure switch
             {
-                SqLtSchemaFailure.Limit =>
-                    "CAPTURE_OPEN_SCHEMA_LIMIT",
-                SqLtSchemaFailure.Sidecar =>
-                    "CAPTURE_OPEN_SIDECAR",
-                SqLtSchemaFailure.UnsupportedLocation =>
-                    "CAPTURE_OPEN_LOCATION",
-                SqLtSchemaFailure.UnsupportedVersion =>
-                    "CAPTURE_OPEN_FUTURE_VERSION",
-                _ => "CAPTURE_OPEN_SCHEMA_ERROR",
+                SqLtSchemaFailure.Limit => "CAPTURE_OPEN_SCHEMA_LIMIT",
+                SqLtSchemaFailure.Sidecar => "CAPTURE_OPEN_SIDECAR",
+                SqLtSchemaFailure.UnsupportedLocation => "CAPTURE_OPEN_LOCATION",
+                SqLtSchemaFailure.UnsupportedVersion => "CAPTURE_OPEN_FUTURE_VERSION",
+                _ => "CAPTURE_OPEN_SCHEMA_ERROR"
             };
 
         internal static string CaptureOpenWarningKey(
@@ -522,9 +543,9 @@ namespace XMAT
                 ? "CAPTURE_TEXT_AMBIGUOUS_WARNING"
                 : null;
 
-        private void Save_Executed(object sender, RoutedEventArgs e)
+        private async void Save_Executed(object sender, RoutedEventArgs e)
         {
-            if (!CaptureAppModel.AppModel.CanModifyCaptureData)
+            if (!CaptureAppModel.AppModel.CanBeginCaptureDataOperation)
             {
                 return;
             }
@@ -536,34 +557,7 @@ namespace XMAT
 
             if (saveFileDialog.ShowDialog() == true && !string.IsNullOrEmpty(saveFileDialog.FileName))
             {
-                try
-                {
-                    if (!CaptureAppModel.AppModel.TrySaveDataCaptures(
-                        saveFileDialog.FileName))
-                    {
-                        MessageWindow.Show(
-                            Localization.GetLocalizedString(
-                                "CAPTURE_SAVE_ERROR_BUSY"),
-                            Localization.GetLocalizedString(
-                                "CAPTURE_SAVE_ERROR_TITLE"),
-                            MessageBoxButton.OK,
-                            MessageBoxImage.Warning);
-                    }
-                }
-                catch (CaptureSaveException ex)
-                {
-                    PublicUtilities.AppLog(
-                        LogLevel.ERROR,
-                        $"Capture save failed ({ex.Failure}).");
-                    MessageWindow.Show(
-                        Localization.GetLocalizedString(
-                            CaptureSaveFailureMessageKey(
-                                ex.Failure)),
-                        Localization.GetLocalizedString(
-                            "CAPTURE_SAVE_ERROR_TITLE"),
-                        MessageBoxButton.OK,
-                        MessageBoxImage.Error);
-                }
+                await SaveCaptureFileAsync(saveFileDialog.FileName, CaptureArchiveFormat.CaptureDatabase);
             }
         }
 
@@ -605,37 +599,55 @@ namespace XMAT
 
             if (!string.IsNullOrEmpty(filename))
             {
-                if (!CaptureAppModel.AppModel.TryBeginCaptureDataOperation(
-                    out var operationLease,
-                    requireAllCapturesStopped: true))
+                var etl = filename.EndsWith($".{NetTraceFileExtension}", StringComparison.OrdinalIgnoreCase);
+                try
                 {
-                    return;
+                    var model = CaptureAppModel.AppModel;
+                    ICaptureFileImports imports = etl ? model.CaptureEtlImports : model.CaptureSazImports;
+                    var receipt = await imports.ImportDesktopAsync(filename);
+                    await model.CaptureCatalog.WithTargetAsync(receipt.CaptureId, null, (target, _) =>
+                    {
+                        model.SelectedDeviceContext = target;
+                        return Task.FromResult(true);
+                    });
+                    if (!receipt.ViewsNotified)
+                        MessageWindow.Show(Localization.GetLocalizedString("SAZ_IMPORT_VIEW_WARNING"),
+                            Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
+                    else if (etl && receipt.RecordCount == 0)
+                        MessageWindow.Show(Localization.GetLocalizedString("NETCAP_IMPORT_NO_PACKETS"),
+                            Localization.GetLocalizedString("NETCAP_ERROR"), MessageBoxButton.OK, MessageBoxImage.Information);
                 }
-
-                using (operationLease)
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
                 {
-                    var importType = filename.EndsWith(
-                        $".{NetTraceFileExtension}",
-                        StringComparison.OrdinalIgnoreCase)
-                        ? ImportType.NetTrace
-                        : ImportType.Fiddler;
-
-                    try
-                    {
-                        await CaptureAppModel.AppModel.ImportDataCapturesAsync(importType, filename);
-                    }
-                    catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
-                    {
-                        PublicUtilities.AppLog(LogLevel.ERROR, $"Capture import failed: {ex}");
-                        MessageWindow.Show(
-                            Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR", ex.Message),
-                            Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"),
-                            MessageBoxButton.OK,
-                            MessageBoxImage.Error);
-                    }
+                    PublicUtilities.AppLog(LogLevel.ERROR, $"Capture import failed: {exception.GetType().Name}");
+                    MessageWindow.Show(Localization.GetLocalizedString(etl ? "ETL_IMPORT_FAILED" : "SAZ_IMPORT_FAILED"),
+                        Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
         }
+
+        private static async Task SaveCaptureFileAsync(string path, CaptureArchiveFormat format)
+        {
+            try
+            {
+                var model = CaptureAppModel.AppModel;
+                var source = (await model.CaptureQueries.GetSourcesAsync()).Single(item => item.Kind == QuerySourceKind.Active);
+                await model.CaptureFiles.SaveDesktopAsync(source.Id, format, path);
+            }
+            catch (CaptureSaveException exception)
+            {
+                MessageWindow.Show(Localization.GetLocalizedString(CaptureSaveFailureMessageKey(exception.Failure)),
+                    Localization.GetLocalizedString("CAPTURE_SAVE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("CAPTURE_FILE_FAILED", exception.Message),
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void CaptureFile_CanExecute(object sender, CanExecuteRoutedEventArgs e) =>
+            e.CanExecute = CaptureAppModel.AppModel.CanBeginCaptureDataOperation;
 
         private void Exit_Executed(object sender, RoutedEventArgs e)
         {
@@ -646,16 +658,14 @@ namespace XMAT
         {
             var pw = new PreferencesWindow
             {
-                Owner = this,
-                DataContext = CaptureAppModel.AppModel.PreferencesModel
+                Owner = this
             };
             pw.ShowDialog();
         }
 
-        private void CollectLogs_Executed(object sender, RoutedEventArgs e)
+        private async void CollectLogs_Executed(object sender, RoutedEventArgs e)
         {
-            string strOutZipName = PublicUtilities.CollectLogs();
-            MessageWindow.Show(Localization.GetLocalizedString("LOGS_COLLECTED_MESSAGE", strOutZipName), Localization.GetLocalizedString("LOGS_COLLECTED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+            await ExportAdministrationArtifactAsync(AdministrationArtifactKind.DiagnosticLogs);
         }
 
         private void ViewGDKXInfo_Executed(object sender, RoutedEventArgs e)
@@ -676,24 +686,38 @@ namespace XMAT
         {
             e.CanExecute = CaptureAppModel.AppModel.SelectedDeviceContext != null &&
                           !CaptureAppModel.AppModel.SelectedDeviceContext.IsReadOnly &&
-                          CaptureAppModel.AppModel.CanModifyCaptureData;
+                          !CaptureAppModel.AppModel.SelectedDeviceContext.CaptureController.IsRunning &&
+                          CaptureAppModel.AppModel.CanModifyCaptureData &&
+                          (CaptureAppModel.AppModel.SelectedDeviceContext.CaptureController is not
+                              XMAT.NetworkTrace.NetworkTraceCaptureController trace || trace.CanClearCaptures);
         }
 
-        private void ClearAllCaptures_Executed(object sender, RoutedEventArgs e)
+        private async void ClearAllCaptures_Executed(object sender, RoutedEventArgs e)
         {
-            if (!CaptureAppModel.AppModel.CanModifyCaptureData)
+            if (!CaptureAppModel.AppModel.CanModifyCaptureData ||
+                CaptureAppModel.AppModel.SelectedDeviceContext?.CaptureController is
+                    XMAT.NetworkTrace.NetworkTraceCaptureController { CanClearCaptures: false })
             {
                 return;
             }
 
-            if (!CaptureAppModel.AppModel.TryClearAllCaptures(
-                CaptureAppModel.AppModel.SelectedDeviceContext.CaptureController))
+            var model = CaptureAppModel.AppModel;
+            if (model.SelectedDeviceContext == null)
+                return;
+            try
             {
-                MessageWindow.Show(
-                    Localization.GetLocalizedString("PROXY_OPERATION_BUSY"),
-                    Localization.GetLocalizedString("VIEW_CLEAR_CAPTURES"),
-                    MessageBoxButton.OK,
-                    MessageBoxImage.Information);
+                var target = model.CaptureCatalog.DescribeTarget(model.SelectedDeviceContext);
+                await model.CaptureDataOperations.ClearAsync(target.Id, target.Revision);
+            }
+            catch (QueryException exception) when (exception.Error == QueryError.SourceBusy)
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"),
+                    Localization.GetLocalizedString("VIEW_CLEAR_CAPTURES"), MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("ETL_CLEAR_UNAVAILABLE"),
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
 
@@ -744,7 +768,7 @@ namespace XMAT
             {
                 ICaptureAnalyzer selected = list.Where(x => x.IsSelected).First();
 
-                if (!CaptureAppModel.AppModel.TryBeginAnalysis(out var analysisLease))
+                if (!CaptureAppModel.AppModel.TryBeginAnalysis(captureDeviceContext, out var analysisLease))
                 {
                     return;
                 }
@@ -829,9 +853,9 @@ namespace XMAT
                 }
             }
         }
-        private void ExportRootCert_Executed(object sender, ExecutedRoutedEventArgs e)
+        private async void ExportRootCert_Executed(object sender, ExecutedRoutedEventArgs e)
         {
-            XMAT.WebServiceCapture.Proxy.WebServiceProxy.CertManager.ExportRootCertificate(PublicUtilities.DesktopDirectoryPath);
+            await ExportAdministrationArtifactAsync(AdministrationArtifactKind.PublicRootCertificateDer);
         }
 
         private void UpdateThemeMenu()
@@ -845,15 +869,29 @@ namespace XMAT
             HighContrastThemeNote.Visibility = SystemParameters.HighContrast ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void SelectTheme_Click(object sender, RoutedEventArgs e)
+        private async void SelectTheme_Click(object sender, RoutedEventArgs e)
         {
             var item = (MenuItem)sender;
             // The original look's Dark Mode item switches between its two themes.
             string theme = item == ToggleDarkMode ? (item.IsChecked ? "Dark" : "Light") : (string)item.Tag;
-            ThemeManager.ApplyTheme(theme);
-            CaptureAppModel.AppModel.PreferencesModel.Theme = theme;
-            UpdateThemeMenu();
-            CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+            var model = CaptureAppModel.AppModel;
+            try
+            {
+                var state = await model.ApplicationPreferences.InspectAsync();
+                var change = await model.ApplicationPreferences.ApplyAsync(state.Revision, state.Values with { Theme = theme });
+                if (!change.Persisted)
+                    MessageWindow.Show(Localization.GetLocalizedString("CTRL_PREF_COMMITTED_NOT_SAVED"),
+                        Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(Localization.GetLocalizedString("APP_PREFERENCE_CHANGE_FAILED"),
+                    Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
+            }
+            finally
+            {
+                UpdateThemeMenu();
+            }
         }
 
         private void WhatsNew_Click(object sender, RoutedEventArgs e) => new WhatsNewWindow { Owner = this }.ShowDialog();

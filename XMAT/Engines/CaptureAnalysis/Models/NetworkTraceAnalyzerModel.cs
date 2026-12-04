@@ -6,13 +6,14 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Linq;
+using XMAT.SharedInterfaces;
 
 namespace XMAT.NetworkTraceCaptureAnalysis.Models
 {
     internal class NetworkTraceAnalyzerResultsDataModel
     {
         public string Name { get; set; }
-        public int Value { get; set; }
+        public long Value { get; set; }
 
         // The count as the new look shows it, such as "1,284".
         public string ValueText => ColumnSummaryModel.Number(Value);
@@ -102,6 +103,8 @@ namespace XMAT.NetworkTraceCaptureAnalysis.Models
 
         public ObservableCollection<NetworkTraceAnalyzerResultsModel> NumericStatsLists { get; }
         public ObservableCollection<NetworkTraceAnalyzerResultsDataModel> NumericStats { get; }
+        internal NetworkTraceStatisticsResult CanonicalAnalysis { get; set; }
+        internal CaptureDataResult InvestigationData { get; set; }
 
         public event PropertyChangedEventHandler PropertyChanged;
     }

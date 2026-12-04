@@ -221,14 +221,14 @@ namespace XMAT.Tests
 
         // Each device is reported with the type and name its capture tab shows, as the original look's dialog does.
         [Theory]
-        [InlineData("ThisPc", false, DeviceType.LocalPC, "Local PC", CaptureType.WebProxy)]
-        [InlineData("ThisPc", true, DeviceType.LocalPC, "Local PC", CaptureType.NetworkTrace)]
-        [InlineData("DefaultConsole", true, DeviceType.XboxConsole, DefaultConsoleAddress, CaptureType.NetworkTrace)]
-        [InlineData("ConsoleByAddress", false, DeviceType.XboxConsole, "devkit07", CaptureType.WebProxy)]
-        [InlineData("GenericDevice", false, DeviceType.GenericProxyDevice, "Generic Device", CaptureType.WebProxy)]
-        [InlineData("HandheldOrRemotePc", false, DeviceType.GenericProxyDevice, "Windows Handheld or Remote Windows Device", CaptureType.WebProxy)]
+        [InlineData("ThisPc", false, DeviceType.LocalPC, "Local PC", CaptureType.WebProxy, CaptureDeviceKind.LocalPC)]
+        [InlineData("ThisPc", true, DeviceType.LocalPC, "Local PC", CaptureType.NetworkTrace, CaptureDeviceKind.LocalPC)]
+        [InlineData("DefaultConsole", true, DeviceType.XboxConsole, DefaultConsoleAddress, CaptureType.NetworkTrace, CaptureDeviceKind.DefaultXboxConsole)]
+        [InlineData("ConsoleByAddress", false, DeviceType.XboxConsole, "devkit07", CaptureType.WebProxy, CaptureDeviceKind.XboxConsole)]
+        [InlineData("GenericDevice", false, DeviceType.GenericProxyDevice, "Generic Device", CaptureType.WebProxy, CaptureDeviceKind.GenericProxyDevice)]
+        [InlineData("HandheldOrRemotePc", false, DeviceType.GenericProxyDevice, "Windows Handheld or Remote Windows Device", CaptureType.WebProxy, CaptureDeviceKind.WindowsHandheldOrRemoteDevice)]
         public void AddCapture_ReportsTheDeviceAndCaptureType(
-            string device, bool networkTrace, DeviceType type, string name, CaptureType capture)
+            string device, bool networkTrace, DeviceType type, string name, CaptureType capture, CaptureDeviceKind kind)
         {
             _application.Run(_ =>
             {
@@ -246,6 +246,8 @@ namespace XMAT.Tests
                 Assert.Equal(type, window.SelectedDeviceType);
                 Assert.Equal(name, window.SelectedDeviceName);
                 Assert.Equal(capture, window.SelectedCaptureType);
+                Assert.Equal(new CaptureDeviceRequest(kind, capture,
+                    kind == CaptureDeviceKind.XboxConsole ? name : null), ((INewCaptureDialog)window).Request);
             });
         }
 

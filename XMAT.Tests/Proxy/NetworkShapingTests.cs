@@ -502,18 +502,19 @@ namespace XMAT.Tests.Proxy
             {
                 controller.Apply(new(NetworkShapingMode.Shape, DownKbps: 1_000_000));
             }
-            int heldBufferSlots = 0;
-            if (shaped)
-            {
-                // Hold the shared pool empty deterministically instead of waiting for stalled sockets to fill it.
-                while (controller.BufferSlots.Wait(0))
-                {
-                    heldBufferSlots++;
-                }
-            }
-
+            int heldSlots = 0;
             try
             {
+                // Exhaust the shared pool without relying on OS socket buffer sizes or queue scheduling.
+                if (shaped)
+                {
+                    while (controller.BufferSlots.Wait(0))
+                    {
+                        heldSlots++;
+                    }
+                    Assert.Equal(256, heldSlots);
+                }
+
                 await using var proxy = await StartAsync(controller);
                 using var stalled = new StalledClients();
                 for (int i = 0; i < 8; i++)
@@ -538,10 +539,8 @@ namespace XMAT.Tests.Proxy
             }
             finally
             {
-                if (heldBufferSlots > 0)
-                {
-                    controller.BufferSlots.Release(heldBufferSlots);
-                }
+                if (heldSlots > 0)
+                    controller.BufferSlots.Release(heldSlots);
             }
         }
 

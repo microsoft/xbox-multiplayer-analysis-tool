@@ -120,4 +120,10 @@
     <!-- The original look had no links, so they take the Windows link blue. -->
     <SolidColorBrush x:Key="TextLinkBrush" Color="#FF0066CC"/>
 
+    <SolidColorBrush x:Key="SQL_KeywordBrush" Color="#FF0000AA"/>
+    <SolidColorBrush x:Key="SQL_StringBrush" Color="#FFA31515"/>
+    <SolidColorBrush x:Key="SQL_CommentBrush" Color="#FF007A32"/>
+    <SolidColorBrush x:Key="SQL_NumberBrush" Color="#FF006B6B"/>
+    <SolidColorBrush x:Key="SurfaceWellBrush" Color="#FFF7F7F7"/>
+
 </ResourceDictionary>
