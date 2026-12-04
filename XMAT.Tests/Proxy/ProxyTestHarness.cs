@@ -193,13 +193,16 @@ namespace XMAT.Tests.Proxy
         }
 
         internal static int GetAvailableProxyPort()
+            => GetAvailableProxyPort(() => RandomNumberGenerator.GetInt32(1024, 65536));
+
+        internal static int GetAvailableProxyPort(Func<int> nextCandidate)
         {
             var candidates = new HashSet<int>();
             SocketException lastConflict = null;
             while (candidates.Count < 32)
             {
                 // Avoid recycling one transport's port-zero choices when the other rejects them.
-                int port = RandomNumberGenerator.GetInt32(1024, 65536);
+                int port = nextCandidate();
                 if (!candidates.Add(port))
                     continue;
 
@@ -207,14 +210,16 @@ namespace XMAT.Tests.Proxy
                 {
                     ExclusiveAddressUse = true
                 };
-                using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp)
+                using var udp = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
                 {
+                    // MsQuic's dual-stack client bindings can coexist with an IPv4-only probe.
+                    DualMode = true,
                     ExclusiveAddressUse = true
                 };
                 try
                 {
                     listener.Start();
-                    udp.Bind(new IPEndPoint(IPAddress.Any, port));
+                    udp.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
                     return port;
                 }
                 catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
