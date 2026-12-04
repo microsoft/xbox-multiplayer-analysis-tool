@@ -44,14 +44,14 @@ namespace XMAT
             using var delayCancellation = new CancellationTokenSource();
             try
             {
-                var completed = await Task.WhenAny(
+                Task completed = await Task.WhenAny(
                     operationTask,
                     Task.Delay(delay, delayCancellation.Token));
                 return completed != operationTask && !operationTask.IsCompleted;
             }
             finally
             {
-                delayCancellation.Cancel();
+                await delayCancellation.CancelAsync();
             }
         }
 
