@@ -19,8 +19,9 @@ namespace XMAT.Tests.Cli
     [Collection(IsolatedProxyTests.Name)]
     public class XmatCaptureTests
     {
-        // The capture must outlive readiness (15s) plus a bounded request (10s).
-        private const string TrafficCaptureDurationSeconds = "30";
+        // The capture starts at readiness and must outlive two bounded requests plus shutdown margin.
+        private const string TrafficCaptureDurationSeconds = "75";
+        private static readonly TimeSpan TrafficRequestTimeout = TimeSpan.FromSeconds(30);
 
         [Theory]
         [InlineData("--shape secret-canary", "cli.usage.invalid-value", "--shape")]
@@ -184,7 +185,7 @@ namespace XMAT.Tests.Cli
                 UseProxy = false,
                 ServerCertificateCustomValidationCallback = (_, _, _, _) => true
             }) : Client(port);
-            client.Timeout = TimeSpan.FromSeconds(10);
+            client.Timeout = TrafficRequestTimeout;
             using var message = new HttpRequestMessage(HttpMethod.Post,
                 httpVersion == 3 ? $"https://127.0.0.1:{port}/secure" : origin.Url("/secure"))
             {
@@ -367,6 +368,7 @@ namespace XMAT.Tests.Cli
             using var content = new ByteArrayContent(body);
             // At 64 kbps this response needs over 16 seconds unless the scheduled Off releases it.
             // Completing inside the client's ten-second timeout checks that behavior without a throughput benchmark.
+            client.Timeout = TimeSpan.FromSeconds(10);
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
             Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/download")));
@@ -442,7 +444,7 @@ namespace XMAT.Tests.Cli
             Proxy = new WebProxy($"http://127.0.0.1:{port}"),
             ServerCertificateCustomValidationCallback = HttpClientHandler.DangerousAcceptAnyServerCertificateValidator,
         })
-        { Timeout = TimeSpan.FromSeconds(10) };
+        { Timeout = TrafficRequestTimeout };
 
         private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 

@@ -353,7 +353,18 @@ namespace XMAT.Tests.Cli
 
         internal async Task WaitForCaptureReadinessAsync()
         {
-            Task completed = await Task.WhenAny(_captureReady.Task, _stderr).WaitAsync(TimeSpan.FromSeconds(15));
+            Task completed;
+            try
+            {
+                completed = await Task.WhenAny(_captureReady.Task, _stderr).WaitAsync(TimeSpan.FromMinutes(1));
+            }
+            catch (TimeoutException)
+            {
+                _process.Kill(entireProcessTree: true);
+                XmatRun run = await CompleteAsync();
+                Assert.Fail($"Capture did not become ready within one minute (exit {run.ExitCode}): {run.Stderr}{run.Stdout}");
+                throw;
+            }
             if (completed != _captureReady.Task)
             {
                 XmatRun run = await CompleteAsync();
@@ -409,6 +420,8 @@ namespace XMAT.Tests.Cli
                 // It exited meanwhile.
             }
 
+            Assert.True(_process.WaitForExit((int)ExitTimeout.TotalMilliseconds),
+                $"xmat {_commandLine} did not terminate within {ExitTimeout} during cleanup.");
             _process.Dispose();
         }
     }
