@@ -26,7 +26,7 @@ namespace XMAT.Tests.Proxy
             ResponseStreaming = new ResponseStreamingOptions { AutoStreamMediaAndEvents = false }
         };
         private readonly X509Certificate2 _certificate = ProxyTestHarness.CreateCertificate();
-        private readonly string _logPath = Path.Combine(Path.GetTempPath(), $"xmat-http3-{Guid.NewGuid():N}.log");
+        private readonly string _logPath = Path.Join(Path.GetTempPath(), $"xmat-http3-{Guid.NewGuid():N}.log");
         private readonly ConcurrentQueue<ClientRequest> _requests = new();
         private readonly ConcurrentQueue<ServerResponse> _responses = new();
         private int _port;
@@ -55,13 +55,15 @@ namespace XMAT.Tests.Proxy
         {
             try
             {
-                await _proxy.StopProxyAsync();
-                if (File.Exists(_logPath))
-                    _output.WriteLine(await File.ReadAllTextAsync(_logPath));
+                using (_certificate)
+                {
+                    await _proxy.StopProxyAsync();
+                    if (File.Exists(_logPath))
+                        _output.WriteLine(await File.ReadAllTextAsync(_logPath));
+                }
             }
             finally
             {
-                _certificate.Dispose();
                 File.Delete(_logPath);
             }
         }

@@ -119,8 +119,10 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             finally
             {
-                _connections.TryRemove(context.ConnectionId, out _);
-                connection.Dispose();
+                using (connection)
+                {
+                    _connections.TryRemove(context.ConnectionId, out _);
+                }
                 _proxy.RaiseConnectionClosed(connectionId, process);
             }
         }
