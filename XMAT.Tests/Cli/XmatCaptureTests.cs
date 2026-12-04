@@ -352,8 +352,10 @@ namespace XMAT.Tests.Cli
             using var directory = new CliTestDirectory();
             GuiStorageProbe gui = GuiStorageProbe.Capture();
             byte[] body = Enumerable.Range(0, 128 * 1024).Select(index => (byte)(index % 251)).ToArray();
+            byte[] unshapedBody = Enumerable.Range(0, 2 * 1024 * 1024).Select(index => (byte)(index % 251)).ToArray();
             await using var origin = await LoopbackOrigin.StartAsync(
-                context => context.Response.Body.WriteAsync(body).AsTask());
+                context => context.Response.Body.WriteAsync(
+                    context.Request.Path == "/after" ? unshapedBody : body).AsTask());
             File.WriteAllText(Path.Join(directory.Root, "profile.json"), """
                 {"version":1,"initial":{"mode":"shape","downKbps":64},
                  "schedule":[{"afterSeconds":2,"profile":{"mode":"off"}}],"bodyTimeoutSeconds":1800}
@@ -371,7 +373,7 @@ namespace XMAT.Tests.Cli
             client.Timeout = TimeSpan.FromSeconds(10);
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
-            Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/download")));
+            Assert.Equal(unshapedBody, await client.GetByteArrayAsync(origin.Url("/after")));
             XmatRun run = await child.CompleteAsync();
             CliAssert.ExitCode(0, run);
             Assert.False(run.WindowSeen);
@@ -383,8 +385,8 @@ namespace XMAT.Tests.Cli
             var rows = capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords.ToArray();
             Assert.Equal(2, rows.Length);
             Assert.Equal(body, Convert.FromBase64String(rows[0].Str(WebServiceCaptureMethod.FieldKey_RequestBody)));
-            Assert.All(rows, row =>
-                Assert.Equal(body, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody))));
+            Assert.Equal(body, Convert.FromBase64String(rows[0].Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
+            Assert.Equal(unshapedBody, Convert.FromBase64String(rows[1].Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
             NetworkShapingMetadata history = NetworkShapingMetadata.Parse(
                 Assert.Single(capture.TableByName("CaptureDevices").Dataset.DataRecords).Str(NetworkShapingMetadata.DeviceField));
             NetworkShapingTrace trace = Assert.Single(history.Traces);

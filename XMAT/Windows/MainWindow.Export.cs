@@ -103,19 +103,20 @@ namespace XMAT
                 Task<OperationResult<ExportCaptureResult>> running = Task.Run(() => export(window, cancellation.Token));
                 _ = running.ContinueWith(
                     _ => finished.TrySetResult(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-                Task firstCompleted;
-                using (var delayCancellation = new CancellationTokenSource())
+                using var showDelayCancellation = new CancellationTokenSource();
+                Task completed;
+                try
                 {
-                    try
-                    {
-                        firstCompleted = await Task.WhenAny(running, Task.Delay(250, delayCancellation.Token));
-                    }
-                    finally
-                    {
-                        delayCancellation.Cancel();
-                    }
+                    completed = await Task.WhenAny(
+                        running,
+                        Task.Delay(TimeSpan.FromMilliseconds(250), showDelayCancellation.Token));
                 }
-                if (firstCompleted != running)
+                finally
+                {
+                    await showDelayCancellation.CancelAsync();
+                }
+
+                if (completed != running)
                 {
                     window.ShowDialog();
                 }

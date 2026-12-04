@@ -192,8 +192,9 @@ namespace XMAT.Tests.Proxy
             _certificate.Dispose();
         }
 
+        // Keep listeners outside Windows' default ephemeral client-port range between restarts.
         internal static int GetAvailableProxyPort()
-            => GetAvailableProxyPort(() => RandomNumberGenerator.GetInt32(1024, 65536));
+            => GetAvailableProxyPort(() => RandomNumberGenerator.GetInt32(1024, 49152));
 
         internal static int GetAvailableProxyPort(Func<int> nextCandidate)
         {
