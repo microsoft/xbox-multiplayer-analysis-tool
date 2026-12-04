@@ -354,7 +354,7 @@ namespace XMAT.Tests.Cli
             await using var origin = await LoopbackOrigin.StartAsync(
                 context => context.Response.Body.WriteAsync(body).AsTask());
             File.WriteAllText(Path.Join(directory.Root, "profile.json"), """
-                {"version":1,"initial":{"mode":"shape","downKbps":1000},
+                {"version":1,"initial":{"mode":"shape","downKbps":64},
                  "schedule":[{"afterSeconds":2,"profile":{"mode":"off"}}],"bodyTimeoutSeconds":1800}
                 """);
             int port = AvailablePort();
@@ -365,6 +365,8 @@ namespace XMAT.Tests.Cli
             await child.WaitForCaptureReadinessAsync();
             using var client = Client(port);
             using var content = new ByteArrayContent(body);
+            // At 64 kbps this response needs over 16 seconds unless the scheduled Off releases it.
+            // Completing inside the client's ten-second timeout checks that behavior without a throughput benchmark.
             using HttpResponseMessage response = await client.PostAsync(origin.Url("/upload"), content);
             Assert.Equal(body, await response.Content.ReadAsByteArrayAsync());
             Assert.Equal(body, await client.GetByteArrayAsync(origin.Url("/download")));
@@ -386,7 +388,7 @@ namespace XMAT.Tests.Cli
             NetworkShapingTrace trace = Assert.Single(history.Traces);
             Assert.Equal(1800, trace.BodyTimeoutSeconds);
             Assert.Collection(trace.Changes,
-                change => Assert.Equal(new NetworkShapingProfile(NetworkShapingMode.Shape, DownKbps: 1000), change.Profile),
+                change => Assert.Equal(new NetworkShapingProfile(NetworkShapingMode.Shape, DownKbps: 64), change.Profile),
                 change => Assert.Equal(NetworkShapingProfile.Off, change.Profile));
             Assert.True(trace.Changes[1].Timestamp - trace.Changes[0].Timestamp >= TimeSpan.FromSeconds(2),
                 "The scheduled profile change must not be applied before its requested delay.");

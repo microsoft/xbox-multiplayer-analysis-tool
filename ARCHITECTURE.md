@@ -273,6 +273,7 @@ The data abstraction layer wraps SQLite via `Microsoft.Data.Sqlite`:
 | Package | Version | Purpose |
 |---|---|---|
 | `Microsoft.Data.Sqlite` | 10.0.7 | SQLite database operations for capture storage |
+| `SQLitePCLRaw.lib.e_sqlite3` | 3.53.3 | Native SQLite engine; schema preflight tests pin its version and Windows x64 DLL identity |
 | `Microsoft.Web.WebView2` | 1.0.3912.50 | Chromium-based web view for HTML report rendering |
 | `Microsoft.CodeAnalysis.CSharp.Scripting` | 5.3.0 | Dynamic C# script compilation for traffic modification |
 | `JsonDocumentPath` | 1.0.3 | JSON path queries for document navigation |
