@@ -32,8 +32,8 @@ namespace XMAT.Tests.Operations.Analysis
             _application.Run(window =>
             {
                 var results = new AnalysisResultsModel();
-                Task.Run(() => PublicUtilities.SafeInvoke(() =>
-                    results.ActiveProcessStep = AnalysisResultsModel.ProcessStep.DumpingRuleResults))
+                Task.Run(() => XboxLiveCaptureAnalyzer.SetProcessStatus(
+                    results, AnalysisResultsModel.ProcessStep.DumpingRuleResults))
                     .GetAwaiter().GetResult();
 
                 results.ActiveProcessStep = AnalysisResultsModel.ProcessStep.Complete;

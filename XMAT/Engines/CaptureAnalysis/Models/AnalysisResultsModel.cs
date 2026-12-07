@@ -43,11 +43,6 @@ namespace XMAT.XboxLiveCaptureAnalysis.Models
             get => _activeProcessStep;
             set
             {
-                // Progress queued before completion can reach the dispatcher after the terminal update.
-                if (_activeProcessStep == ProcessStep.Complete && value != ProcessStep.Complete)
-                {
-                    return;
-                }
                 if (value == ProcessStep.Complete &&
                     _activeProcessStep != ProcessStep.Complete)
                 {
