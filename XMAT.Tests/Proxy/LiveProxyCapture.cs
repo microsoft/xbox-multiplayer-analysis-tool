@@ -4,7 +4,6 @@
 
 using System.Collections.Concurrent;
 using System.Net;
-using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using XMAT.DataAbstractionLayer;
@@ -68,7 +67,7 @@ namespace XMAT.Tests.Proxy
                 new ProxyPortPool(),
                 proxyFactory: () => proxy)
             {
-                Port = FreePort(),
+                Port = (ushort)ProxyTestHarness.GetAvailableProxyPort(),
             };
             controller.Initialize(deferPortAllocation: true);
             IDataTable table = database.CreateTable(
@@ -123,13 +122,6 @@ namespace XMAT.Tests.Proxy
                         $"Stopping a live capture failed: {exception.GetType().Name}: {exception.Message}");
                 }
             }
-        }
-
-        private static ushort FreePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            return (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
         }
     }
 }

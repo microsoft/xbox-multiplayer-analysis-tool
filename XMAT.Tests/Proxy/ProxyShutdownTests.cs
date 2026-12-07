@@ -41,14 +41,7 @@ namespace XMAT.Tests.Proxy
             }
         }
 
-        private static int GetFreePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
+        private static int GetFreePort() => ProxyTestHarness.GetAvailableProxyPort();
 
         private static WebServiceProxyOptions Options(int port) => new()
         {

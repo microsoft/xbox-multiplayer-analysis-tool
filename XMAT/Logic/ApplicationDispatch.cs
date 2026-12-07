@@ -63,7 +63,10 @@ namespace XMAT
                 try
                 { exitCode = await run(dispatcher); }
                 catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
-                { Trace.TraceError("The XMAT runtime could not finish."); }
+                {
+                    Trace.TraceError("The XMAT runtime could not finish: {0} (0x{1:X8}).{2}{3}",
+                        exception.GetType().FullName, exception.HResult, Environment.NewLine, exception.StackTrace);
+                }
                 finally { dispatcher.BeginInvokeShutdown(DispatcherPriority.Background); }
             }));
             try

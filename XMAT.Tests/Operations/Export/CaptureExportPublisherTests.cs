@@ -14,6 +14,86 @@ namespace XMAT.Tests.Operations.Export
 {
     public sealed class CaptureExportPublisherTests
     {
+        [Theory]
+        [InlineData(FileShare.Read)]
+        [InlineData(FileShare.Read | FileShare.Delete)]
+        public async Task Publish_RetriesAccessDeniedFromAReaderWithoutRewritingTheStagedOutput(FileShare sharing)
+        {
+            using var directory = new ExportTestDirectory();
+            string destination = directory.PathOf("read-during-replacement.xmatcap");
+            File.WriteAllText(destination, "old");
+            using var reader = new FileStream(destination, FileMode.Open, FileAccess.Read, sharing);
+            var moves = 0;
+            var writes = 0;
+            var publisher = new CaptureExportPublisher
+            {
+                MoveFile = (source, target, overwrite) =>
+                {
+                    moves++;
+                    try
+                    {
+                        File.Move(source, target, overwrite);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        reader.Dispose();
+                        throw;
+                    }
+                },
+            };
+
+            PublishedCapture result = await publisher.PublishAsync(
+                destination, true, false, _ => { },
+                (staged, token) =>
+                {
+                    writes++;
+                    return File.WriteAllTextAsync(staged, "complete", token);
+                }, CancellationToken.None);
+
+            Assert.Equal(2, moves);
+            Assert.Equal(1, writes);
+            Assert.Equal("complete", File.ReadAllText(destination));
+            Assert.True(result.ReplacedExisting);
+            Assert.True(result.Protected);
+            Assert.Equal(Sha256(destination), result.Sha256);
+            Assert.Equal(new[] { destination }, Directory.GetFileSystemEntries(directory.Root));
+        }
+
+        [Fact]
+        public async Task Publish_PersistentAccessDenialRemainsAnErrorAndCancellationPreservesTheDestination()
+        {
+            using var directory = new ExportTestDirectory();
+            string destination = directory.PathOf("denied.xmatcap");
+            File.WriteAllText(destination, "old");
+            using var reader = new FileStream(destination, FileMode.Open, FileAccess.Read, FileShare.Read);
+            using var cancellation = new CancellationTokenSource();
+            var publisher = new CaptureExportPublisher();
+            Task<PublishedCapture> Publish() => publisher.PublishAsync(
+                destination, true, false, _ => { },
+                (staged, token) => File.WriteAllTextAsync(staged, "complete", token), cancellation.Token);
+
+            await Assert.ThrowsAsync<UnauthorizedAccessException>(Publish);
+            Assert.Equal("old", File.ReadAllText(destination));
+            Assert.Equal(new[] { destination }, Directory.GetFileSystemEntries(directory.Root));
+
+            publisher.MoveFile = (source, target, overwrite) =>
+            {
+                try
+                {
+                    File.Move(source, target, overwrite);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    cancellation.Cancel();
+                    throw;
+                }
+            };
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(Publish);
+            Assert.Equal("old", File.ReadAllText(destination));
+            Assert.Equal(new[] { destination }, Directory.GetFileSystemEntries(directory.Root));
+        }
+
         [Fact]
         public async Task Publish_CommitsACompleteFileAtomicallyAndReportsItsIdentity()
         {

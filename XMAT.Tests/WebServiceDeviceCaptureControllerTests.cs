@@ -456,10 +456,7 @@ namespace XMAT.Tests
         [InlineData(true)]
         public async Task EnableDeviceProxyingOrRollBackAsync_DeviceSetupFailure_StopsListener(bool throws)
         {
-            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            ushort port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
 
             var controller = new WebServiceDeviceCaptureController("rollback-test", DeviceType.XboxConsole, false)
             {
@@ -494,10 +491,7 @@ namespace XMAT.Tests
         [Fact]
         public async Task EnableDeviceProxyingOrRollBackAsync_XboxFailureStopsWithoutProbe()
         {
-            using var listener = new System.Net.Sockets.TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            ushort port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
             var device = new TestDeviceConfiguration(
                 new ProxyConfiguration(ProxyConfigurationState.Unknown));
             var controller = new WebServiceDeviceCaptureController(
@@ -870,10 +864,7 @@ namespace XMAT.Tests
         [InlineData("reboot")]
         public async Task XboxSetupWriteFailure_RetainsListenerOnlyWhenDeviceMayUseIt(string phase)
         {
-            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            var port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            var port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
             var controller = new WebServiceDeviceCaptureController(
                 "xbox-write-failure", DeviceType.XboxConsole, false, new ProxyPortPool())
             {
@@ -958,10 +949,7 @@ namespace XMAT.Tests
         [Fact]
         public async Task XboxSetupFailure_RollsBackTheListener()
         {
-            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
-            listener.Start();
-            ushort port = (ushort)((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            ushort port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
 
             var controller = new WebServiceDeviceCaptureController("xbox-rollback-test", DeviceType.XboxConsole, false)
             {
@@ -1253,12 +1241,7 @@ namespace XMAT.Tests
                 string proxyHost = null,
                 TimeSpan? enableFailureProbeTimeout = null)
         {
-            using var listener = new System.Net.Sockets.TcpListener(
-                IPAddress.Loopback,
-                0);
-            listener.Start();
-            ushort port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
+            ushort port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
             var controller = new WebServiceDeviceCaptureController(
                 "local-pc-fallback",
                 DeviceType.LocalPC,

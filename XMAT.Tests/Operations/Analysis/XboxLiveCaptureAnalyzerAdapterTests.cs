@@ -27,6 +27,27 @@ namespace XMAT.Tests.Operations.Analysis
         }
 
         [Fact]
+        public void CompletionIsNotReversedByProgressAlreadyQueuedOnTheDispatcher()
+        {
+            _application.Run(window =>
+            {
+                var results = new AnalysisResultsModel();
+                Task.Run(() => PublicUtilities.SafeInvoke(() =>
+                    results.ActiveProcessStep = AnalysisResultsModel.ProcessStep.DumpingRuleResults))
+                    .GetAwaiter().GetResult();
+
+                results.ActiveProcessStep = AnalysisResultsModel.ProcessStep.Complete;
+                DateTime completedAt = results.CompletedAt;
+                WpfTestHost.Pump();
+
+                Assert.True(results.IsComplete);
+                Assert.False(results.IsProcessing);
+                Assert.Equal(completedAt, results.CompletedAt);
+                Assert.NotNull(results.CreateExportSource());
+            });
+        }
+
+        [Fact]
         public async Task RunAsync_PreservesLegacyFilesAndReportViewModels()
         {
             using var directory = new TestDirectory();
