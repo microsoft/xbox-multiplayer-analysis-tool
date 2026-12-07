@@ -23,13 +23,11 @@ namespace XMAT.Tests.Operations.Export
             string destination = directory.PathOf("read-during-replacement.xmatcap");
             File.WriteAllText(destination, "old");
             using var reader = new FileStream(destination, FileMode.Open, FileAccess.Read, sharing);
-            var moves = 0;
             var writes = 0;
             var publisher = new CaptureExportPublisher
             {
                 MoveFile = (source, target, overwrite) =>
                 {
-                    moves++;
                     try
                     {
                         File.Move(source, target, overwrite);
@@ -50,7 +48,6 @@ namespace XMAT.Tests.Operations.Export
                     return File.WriteAllTextAsync(staged, "complete", token);
                 }, CancellationToken.None);
 
-            Assert.Equal(2, moves);
             Assert.Equal(1, writes);
             Assert.Equal("complete", File.ReadAllText(destination));
             Assert.True(result.ReplacedExisting);

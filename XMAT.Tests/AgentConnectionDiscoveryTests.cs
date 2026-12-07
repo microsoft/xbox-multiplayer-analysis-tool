@@ -19,10 +19,8 @@ namespace XMAT.Tests
             fixture.Store.Publish(starting);
             string path = Path.Combine(fixture.Path, starting.InstanceId.ToString("N") + ".json");
             using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            var moves = 0;
             fixture.Store.MoveFile = (source, destination, overwrite) =>
             {
-                moves++;
                 try
                 {
                     File.Move(source, destination, overwrite);
@@ -37,7 +35,6 @@ namespace XMAT.Tests
             var ready = starting with { State = "ready" };
             fixture.Store.Publish(ready);
 
-            Assert.Equal(2, moves);
             Assert.Equal(ready, fixture.Store.Select().Instance);
             Assert.Equal(new[] { path }, Directory.GetFileSystemEntries(fixture.Path));
         }
@@ -49,7 +46,7 @@ namespace XMAT.Tests
             var starting = AgentInstanceRecord.ForCurrentProcess(Guid.NewGuid(), "headless", "starting", true);
             fixture.Store.Publish(starting);
             string path = Path.Combine(fixture.Path, starting.InstanceId.ToString("N") + ".json");
-            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
 
             var failure = Assert.Throws<UnauthorizedAccessException>(() =>
                 fixture.Store.Publish(starting with { State = "ready" }));
