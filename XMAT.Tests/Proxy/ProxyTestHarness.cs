@@ -4,6 +4,7 @@
 
 using System.Collections.Concurrent;
 using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using Microsoft.AspNetCore.Connections;
@@ -189,6 +190,47 @@ namespace XMAT.Tests.Proxy
             await _intercepted.DisposeAsync();
             _upstream.Dispose();
             _certificate.Dispose();
+        }
+
+        // Keep listeners outside Windows' default ephemeral client-port range between restarts.
+        internal static int GetAvailableProxyPort()
+            => GetAvailableProxyPort(() => RandomNumberGenerator.GetInt32(1024, 49152));
+
+        internal static int GetAvailableProxyPort(Func<int> nextCandidate)
+        {
+            var candidates = new HashSet<int>();
+            SocketException lastConflict = null;
+            while (candidates.Count < 32)
+            {
+                // Avoid recycling one transport's port-zero choices when the other rejects them.
+                int port = nextCandidate();
+                if (!candidates.Add(port))
+                    continue;
+
+                using var listener = new TcpListener(IPAddress.Any, port)
+                {
+                    ExclusiveAddressUse = true
+                };
+                using var udp = new Socket(AddressFamily.InterNetworkV6, SocketType.Dgram, ProtocolType.Udp)
+                {
+                    // MsQuic's dual-stack client bindings can coexist with an IPv4-only probe.
+                    DualMode = true,
+                    ExclusiveAddressUse = true
+                };
+                try
+                {
+                    listener.Start();
+                    udp.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+                    return port;
+                }
+                catch (SocketException ex) when (ex.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+                {
+                    lastConflict = ex;
+                }
+            }
+            throw new IOException(
+                $"Could not find a proxy port available for both TCP and UDP. Checked ports: {string.Join(", ", candidates)}.",
+                lastConflict);
         }
 
         internal static X509Certificate2 CreateCertificate()
