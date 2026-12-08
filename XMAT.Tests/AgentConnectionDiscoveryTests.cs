@@ -12,6 +12,51 @@ namespace XMAT.Tests
     public class AgentConnectionDiscoveryTests
     {
         [Fact]
+        public void PublishingReadinessRetriesWhileDiscoveryHasThePreviousRecordOpen()
+        {
+            using var fixture = new DiscoveryDirectory();
+            var starting = AgentInstanceRecord.ForCurrentProcess(Guid.NewGuid(), "headless", "starting", true);
+            fixture.Store.Publish(starting);
+            string path = Path.Combine(fixture.Path, starting.InstanceId.ToString("N") + ".json");
+            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            fixture.Store.MoveFile = (source, destination, overwrite) =>
+            {
+                try
+                {
+                    File.Move(source, destination, overwrite);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    reader.Dispose();
+                    throw;
+                }
+            };
+
+            var ready = starting with { State = "ready" };
+            fixture.Store.Publish(ready);
+
+            Assert.Equal(ready, fixture.Store.Select().Instance);
+            Assert.Equal(new[] { path }, Directory.GetFileSystemEntries(fixture.Path));
+        }
+
+        [Fact]
+        public void PublishingReadinessPreservesThePreviousRecordWhenAccessRemainsDenied()
+        {
+            using var fixture = new DiscoveryDirectory();
+            var starting = AgentInstanceRecord.ForCurrentProcess(Guid.NewGuid(), "headless", "starting", true);
+            fixture.Store.Publish(starting);
+            string path = Path.Combine(fixture.Path, starting.InstanceId.ToString("N") + ".json");
+            using var reader = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+            var failure = Assert.Throws<UnauthorizedAccessException>(() =>
+                fixture.Store.Publish(starting with { State = "ready" }));
+
+            Assert.Equal(5, failure.HResult & 0xFFFF);
+            Assert.Equal(starting, Assert.Single(fixture.Store.Read()));
+            Assert.Equal(new[] { path }, Directory.GetFileSystemEntries(fixture.Path));
+        }
+
+        [Fact]
         public void StatusDiscoveryDoesNotCreateStorageAndDistinguishesReadinessAndAmbiguity()
         {
             using var fixture = new DiscoveryDirectory();

@@ -191,7 +191,9 @@ namespace XMAT.Operations.Export
                 {
                     throw new CaptureExportDestinationException("export.output.exists");
                 }
-                catch (Exception exception) when (IsLocking(exception) && attempt < FileSystemAttempts)
+                catch (Exception exception) when (attempt < FileSystemAttempts &&
+                    (IsLocking(exception) ||
+                        exception is UnauthorizedAccessException && (exception.HResult & 0xFFFF) == 5))
                 {
                     await Task.Delay(RetryDelay, cancellationToken).ConfigureAwait(false);
                 }

@@ -202,8 +202,15 @@ namespace XMAT.XboxLiveCaptureAnalysis
         private static string Selectors(ImmutableArray<string> selectors, string emptyKey) =>
             selectors.IsDefaultOrEmpty ? Localization.GetLocalizedString(emptyKey) : string.Join(", ", selectors);
 
-        private static void SetProcessStatus(AnalysisResultsModel model, AnalysisResultsModel.ProcessStep step) =>
-            PublicUtilities.SafeInvoke(() => model.ActiveProcessStep = step);
+        internal static void SetProcessStatus(AnalysisResultsModel model, AnalysisResultsModel.ProcessStep step) =>
+            PublicUtilities.SafeInvoke(() =>
+            {
+                // Progress posted before completion can reach the dispatcher after the terminal update.
+                if (!model.IsComplete)
+                {
+                    model.ActiveProcessStep = step;
+                }
+            });
 
         private void ObserveOperationException(Type type, string stack)
         {

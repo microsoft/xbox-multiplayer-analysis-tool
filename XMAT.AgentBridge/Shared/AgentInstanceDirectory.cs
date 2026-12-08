@@ -11,6 +11,7 @@ using System.Linq;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 
 namespace XMAT.AgentConnection
 {
@@ -36,6 +37,8 @@ namespace XMAT.AgentConnection
     {
         private const int MaximumRecords = 64;
         private const int MaximumRecordBytes = 16 * 1024;
+        private const int MaximumPublishAttempts = 10;
+        private static readonly TimeSpan PublishRetryDelay = TimeSpan.FromMilliseconds(100);
         private static readonly JsonSerializerOptions JsonOptions = new()
         {
             PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -44,6 +47,8 @@ namespace XMAT.AgentConnection
         };
         private readonly string _directory;
         private readonly string _trustedExecutable;
+
+        internal Action<string, string, bool> MoveFile { get; set; } = File.Move;
 
         internal static string DefaultDirectory => Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -110,7 +115,21 @@ namespace XMAT.AgentConnection
             try
             {
                 File.WriteAllText(temporary, JsonSerializer.Serialize(record, JsonOptions), new UTF8Encoding(false));
-                File.Move(temporary, path, overwrite: true);
+                for (var attempt = 1; ; attempt++)
+                {
+                    try
+                    {
+                        MoveFile(temporary, path, true);
+                        break;
+                    }
+                    catch (Exception exception) when (attempt < MaximumPublishAttempts &&
+                        (exception is IOException or UnauthorizedAccessException) &&
+                        (exception.HResult & 0xFFFF) is 5 or 32 or 33)
+                    {
+                        // Windows can deny replacement even when a discovery reader allows delete sharing.
+                        Thread.Sleep(PublishRetryDelay);
+                    }
+                }
             }
             finally { File.Delete(temporary); }
         }
