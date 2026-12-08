@@ -336,6 +336,7 @@ namespace XMAT.Tests.Cli
         private readonly string _commandLine;
         private readonly Task<string> _stdout;
         private readonly Task<string> _stderr;
+        private readonly TaskCompletionSource _captureReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         internal XmatChild(Process process, string commandLine)
         {
@@ -343,12 +344,45 @@ namespace XMAT.Tests.Cli
             _commandLine = commandLine;
             _process.StandardInput.Close();
             _stdout = process.StandardOutput.ReadToEndAsync();
-            _stderr = process.StandardError.ReadToEndAsync();
+            _stderr = ReadStderrAsync(process.StandardError);
         }
 
         internal int Id => _process.Id;
 
         internal bool HasExited => _process.HasExited;
+
+        internal async Task WaitForCaptureReadinessAsync()
+        {
+            Task completed;
+            try
+            {
+                completed = await Task.WhenAny(_captureReady.Task, _stderr).WaitAsync(TimeSpan.FromMinutes(1));
+            }
+            catch (TimeoutException)
+            {
+                _process.Kill(entireProcessTree: true);
+                XmatRun run = await CompleteAsync();
+                Assert.Fail($"Capture did not become ready within one minute (exit {run.ExitCode}): {run.Stderr}{run.Stdout}");
+                throw;
+            }
+            if (completed != _captureReady.Task)
+            {
+                XmatRun run = await CompleteAsync();
+                Assert.Fail($"Capture exited before readiness: {run.Stderr}{run.Stdout}");
+            }
+        }
+
+        private async Task<string> ReadStderrAsync(StreamReader reader)
+        {
+            var output = new StringBuilder();
+            while (await reader.ReadLineAsync() is string line)
+            {
+                output.AppendLine(line);
+                if (line == "xmat: explicit proxy listening; capture ends at the requested duration.")
+                    _captureReady.TrySetResult();
+            }
+            return output.ToString();
+        }
 
         internal async Task<XmatRun> CompleteAsync()
         {
@@ -386,6 +420,8 @@ namespace XMAT.Tests.Cli
                 // It exited meanwhile.
             }
 
+            Assert.True(_process.WaitForExit((int)ExitTimeout.TotalMilliseconds),
+                $"xmat {_commandLine} did not terminate within {ExitTimeout} during cleanup.");
             _process.Dispose();
         }
     }
