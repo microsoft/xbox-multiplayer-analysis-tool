@@ -9,7 +9,7 @@ namespace XMAT.DataAbstractionLayer
 {
     internal static class SqLtCreateTableParser
     {
-        // Fail closed over every entry in SQLite version-3.53.4 tool/mkkeywordhash.c,
+        // Fail closed over every entry in SQLite version-3.55.0 tool/mkkeywordhash.c,
         // including WITHIN, whose ORDERSET mask is disabled in the bundled build.
         private static readonly HashSet<string> Keywords =
             new(
