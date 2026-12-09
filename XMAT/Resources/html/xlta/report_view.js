@@ -269,6 +269,66 @@ var escapeHtml = function(value) {
 	return $("<div>").text(value == null ? "" : value).html();
 };
 
+// XMAT's theme, which the app's new look gives the page (StatsReportView): the colors of its roles, its data colors
+// for the charts' lines, and its type sizes. Without one, as in a report opened from a folder, the page keeps its own
+// colors. The app sets window.xmatReportTheme before the page loads, and calls xmatApplyTheme when the theme changes.
+var xmatThemeVariables = {
+	page: "--xmat-page", well: "--xmat-well", canvas: "--xmat-canvas", text: "--xmat-text",
+	textSecondary: "--xmat-text-secondary", border: "--xmat-border", thumb: "--xmat-thumb", track: "--xmat-track",
+	notice: "--xmat-notice", fontSize: "--xmat-font-size", titleSize: "--xmat-title-size"
+};
+
+function xmatShowTheme(theme) {
+	var root = document.documentElement;
+	for (var name in xmatThemeVariables) {
+		var value = theme ? theme[name] : null;
+		if (value === null || value === undefined) {
+			root.style.removeProperty(xmatThemeVariables[name]);
+		} else {
+			root.style.setProperty(xmatThemeVariables[name], typeof value === "number" ? value + "px" : value);
+		}
+	}
+	root.classList.toggle("xmat-theme", !!theme);
+}
+
+// Shows the page in THEME, or in its own colors when THEME is null, and draws its charts again.
+function xmatApplyTheme(theme) {
+	theme = theme || null;
+	if (JSON.stringify(theme) === JSON.stringify(window.xmatReportTheme || null)) {
+		return;
+	}
+	window.xmatReportTheme = theme;
+	xmatShowTheme(theme);
+	if (window.statsPage) {
+		statsPage._buildCountsGraph();
+		statsPage._buildTimelineGraph();
+	}
+}
+
+// OPTIONS for a chart in XMAT's theme, when there is one: the plot in the theme's well with grid lines of its border
+// color, the bars in the neutral color of XMAT's histograms and the lines in its data colors.
+function xmatChartOptions(options, kind) {
+	var theme = window.xmatReportTheme;
+	if (!theme) {
+		return options;
+	}
+	var themed = {
+		grid: { backgroundColor: theme.well, borderWidth: 0, tickColor: theme.border, color: theme.textSecondary },
+		legend: { labelBoxBorderColor: theme.border }
+	};
+	if (kind === "bars") {
+		themed.colors = [ theme.bar ];
+		themed.series = { bars: { fill: 1, lineWidth: 0 } };
+	} else {
+		themed.colors = theme.series;
+	}
+	return $.extend(true, {}, options, themed);
+}
+
+if (window.xmatReportTheme) {
+	xmatShowTheme(window.xmatReportTheme);
+}
+
 function StatsPage() {
 	this.timelineGraphData = [];
 	this.timelineGraphOptions = {
@@ -286,7 +346,7 @@ function StatsPage() {
 				tickDecimals: 0,
 				tickFormatter: function(number, obj) {
 					var seconds = number % 60;
-					var minutes = (number / 60).toFixed(0);
+					var minutes = Math.floor(number / 60);
 					
 					if(seconds < 10) {
 						return (minutes + ":0" + seconds);
@@ -482,11 +542,11 @@ StatsPage.prototype = {
 	},
 	_buildCountsGraph: function() {
 		this.callCountgraph.empty();
-		$.plot(this.callCountgraph, [ this.callCountGraphData ], this.callCountGraphOptions);
+		$.plot(this.callCountgraph, [ this.callCountGraphData ], xmatChartOptions(this.callCountGraphOptions, "bars"));
 	},
 	_buildTimelineGraph: function() {
 		this.timelineGraph.empty();
-		$.plot(this.timelineGraph, this.timelineGraphData, this.timelineGraphOptions);
+		$.plot(this.timelineGraph, this.timelineGraphData, xmatChartOptions(this.timelineGraphOptions, "lines"));
 	}
 }
 

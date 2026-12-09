@@ -159,6 +159,7 @@ namespace XMAT
             if (Workspace == null)
                 return;
             var menu = new ContextMenu { PlacementTarget = HistoryButton, Placement = PlacementMode.Bottom };
+            GroupedMenu.ApplyLook(menu);
             foreach (var entry in Workspace.History)
             {
                 var item = new MenuItem { Header = entry.DisplayName, ToolTip = entry.Sql };

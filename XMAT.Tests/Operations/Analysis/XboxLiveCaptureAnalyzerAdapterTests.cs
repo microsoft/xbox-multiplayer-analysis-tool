@@ -89,7 +89,7 @@ namespace XMAT.Tests.Operations.Analysis
                 {
                     var analysisModel = Assert.IsType<AnalysisResultsModel>(
                         analysis.Run.AnalysisData);
-                    Assert.True(analysisModel.IsComplete);
+                    AssertCompletes(analysisModel);
                     Assert.Equal(
                         new[] { "PerEndpointReportModel", "StatsReportModel" },
                         analysisModel.Reports
@@ -188,7 +188,7 @@ namespace XMAT.Tests.Operations.Analysis
                         Assert.IsType<
                             AnalysisResultsModel>(
                                 run.AnalysisData);
-                    Assert.True(results.IsComplete);
+                    AssertCompletes(results);
                 });
                 Assert.Equal(
                     12,
@@ -811,6 +811,28 @@ namespace XMAT.Tests.Operations.Analysis
             retryLease.Dispose();
             Assert.False(model.IsAnalysisRunning);
         }
+
+        // The analyzer sets the model's step with PublicUtilities.SafeInvoke, which queues it on the UI dispatcher when
+        // the analysis ends on another thread, so the step can follow the task that reports success. Pumps the dispatcher
+        // until the model is complete, for up to ten seconds.
+        private static void AssertCompletes(AnalysisResultsModel results)
+        {
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (!results.IsComplete && clock.Elapsed < TimeSpan.FromSeconds(10))
+            {
+                WpfTestHost.Pump();
+                Thread.Sleep(10);
+            }
+
+            Assert.True(results.IsComplete,
+                $"The analysis model is at {results.ActiveProcessStep}. Application dispatcher: " +
+                $"{Describe(System.Windows.Application.Current?.Dispatcher)}.");
+        }
+
+        private static string Describe(System.Windows.Threading.Dispatcher dispatcher) => dispatcher == null
+            ? "none"
+            : $"thread {dispatcher.Thread.ManagedThreadId}, {(dispatcher.Thread.IsAlive ? "alive" : "ended")}, " +
+                $"shutdown {(dispatcher.HasShutdownStarted ? "started" : "not started")}";
 
         private sealed class TestCaptureDeviceContext :
             ICaptureDeviceContext

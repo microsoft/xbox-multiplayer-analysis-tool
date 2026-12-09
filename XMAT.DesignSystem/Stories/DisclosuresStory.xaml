@@ -1,0 +1,82 @@
+<ds:Story x:Class="XMAT.DesignSystem.DisclosuresStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:sys="clr-namespace:System;assembly=mscorlib"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          Title="Disclosures"
+          Summary="A disclosure shows or hides what's under its header row, such as the endpoints, rules and findings in an analysis report's details. Every expander in the new look is one. Its chevron points right while it's closed and down while it's open, and what it holds starts under its header. Details shows what a summary leaves out, under the summary."
+          Section="Components"
+          DefinedIn="XMAT/Styles/Disclosures.xaml, XMAT/Controls/Disclosure.cs">
+    <StackPanel>
+        <ds:StoryUsage>
+            <ds:StoryUsage.UseFor>
+                <sys:String>Long content that people read one part at a time, such as an analysis report's findings, grouped by endpoint and rule.</sys:String>
+                <sys:String>The rest of a notice or message that most people don't need, such as an error's technical text: use Details.</sys:String>
+            </ds:StoryUsage.UseFor>
+            <ds:StoryUsage.NotFor>
+                <sys:String>Moving between views of the same thing: use tabs.</sys:String>
+                <sys:String>Turning an option on or off: use a check box or a toggle switch.</sys:String>
+            </ds:StoryUsage.NotFor>
+        </ds:StoryUsage>
+
+        <ds:StorySection Title="Disclosure" StyleName="Expander (default style), DisclosureStyle"
+                         Description="The header row is as wide as the disclosure and at least 28px tall: a 12px chevron, and 8px after it the header, which can start with a badge. The row takes the hover fill of the app's rows, and keyboard focus outlines it. Select it, or press Space while it has focus, to open or close it.">
+            <ds:StoryExample Caption="Closed">
+                <Expander Width="360" Header="Call Frequency">
+                    <TextBlock Text="Detects when an endpoint is called more often than its limits allow." TextWrapping="Wrap"/>
+                </Expander>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Open: what it holds starts under its header">
+                <Expander Width="360" Header="Burst Detection" IsExpanded="True">
+                    <TextBlock Text="Analyzes the calls frequency and detects periods of increased calls for investigation."
+                               TextWrapping="Wrap"/>
+                </Expander>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="A badge before the header's text">
+                <Expander Width="360">
+                    <Expander.Header>
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="1 warning" Padding="6,0" Margin="{DynamicResource InlineGap}" VerticalAlignment="Center"
+                                       Background="{DynamicResource WarningSoftBrush}" Foreground="{DynamicResource WarningTextBrush}"/>
+                            <TextBlock Text="Burst Detection" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Expander.Header>
+                    <TextBlock Text="Burst increase of 6 calls to endpoint found." TextWrapping="Wrap"/>
+                </Expander>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Nested, as an endpoint's rules are">
+                <Expander Width="360" IsExpanded="True">
+                    <Expander.Header>
+                        <TextBlock Text="leaderboards.xboxlive.com" FontSize="{DynamicResource SectionTitleFontSize}" FontWeight="SemiBold"/>
+                    </Expander.Header>
+                    <StackPanel>
+                        <Expander Header="Call Frequency"/>
+                        <Expander Header="Burst Detection"/>
+                        <Expander Header="Polling Detection"/>
+                    </StackPanel>
+                </Expander>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Unavailable">
+                <Expander Width="360" Header="Throttled Call Detection" IsEnabled="False"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Details" StyleName="DetailsDisclosureStyle (an Expander)"
+                         Description="What matters most first, then Details, a toggle that shows the rest under it, such as the whole notice at the top of Edit and resend, or a message's technical text in the code font, which scrolls both ways rather than wrapping. Tab reaches Details, and Space or Enter opens it.">
+            <ds:StoryExample Caption="Closed">
+                <Expander Width="560" Style="{DynamicResource DetailsDisclosureStyle}"
+                          Header="Sends directly from this PC, bypassing system proxies and capture scripts. Headers, including credentials, go to the edited URL.">
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="Sends directly from this PC, bypassing system proxies and capture scripts. The original capture is unchanged. Limit: 30 seconds and a 16 MiB response per request."/>
+                </Expander>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Open">
+                <Expander Width="560" Style="{DynamicResource DetailsDisclosureStyle}" IsExpanded="True"
+                          Header="Sends directly from this PC, bypassing system proxies and capture scripts. Headers, including credentials, go to the edited URL.">
+                    <TextBlock TextWrapping="Wrap" Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="Sends directly from this PC, bypassing system proxies and capture scripts. The original capture is unchanged. Limit: 30 seconds and a 16 MiB response per request."/>
+                </Expander>
+            </ds:StoryExample>
+        </ds:StorySection>
+    </StackPanel>
+</ds:Story>

@@ -28,8 +28,8 @@ namespace XMAT
             Title = Localization.GetLocalizedString("DATA_REPORT_WINDOW_TITLE");
             Width = 1000;
             Height = 650;
-            SetResourceReference(BackgroundProperty, "WindowBackgroundBrush");
-            SetResourceReference(ForegroundProperty, "PrimaryForegroundBrush");
+            SetResourceReference(BackgroundProperty, "SurfaceCanvasBrush");
+            SetResourceReference(ForegroundProperty, "TextPrimaryBrush");
             var root = new DockPanel { Margin = new Thickness(12) };
             var provenance = new TextBlock
             {
@@ -61,8 +61,8 @@ namespace XMAT
                     CanUserAddRows = false,
                     CanUserDeleteRows = false
                 };
-                grid.SetResourceReference(BackgroundProperty, "PanelBackgroundBrush");
-                grid.SetResourceReference(ForegroundProperty, "PrimaryForegroundBrush");
+                grid.SetResourceReference(BackgroundProperty, "SurfacePanelBrush");
+                grid.SetResourceReference(ForegroundProperty, "TextPrimaryBrush");
                 tabs.Items.Add(new TabItem { Header = Localization.GetLocalizedString(key), Content = grid });
             }
         }

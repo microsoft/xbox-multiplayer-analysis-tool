@@ -61,7 +61,9 @@ namespace XMAT.Tests
                         var callback = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                         await Task.Run(() => PublicUtilities.SafeInvoke(() => callback.SetResult(Environment.CurrentManagedThreadId)));
                         var publishedThread = await callback.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        File.WriteAllText(Path.Combine(state, "observed.json"), JsonSerializer.Serialize(new
+                        var observationPath = Path.Combine(state, "observed.json");
+                        var stagedObservationPath = observationPath + ".tmp";
+                        File.WriteAllText(stagedObservationPath, JsonSerializer.Serialize(new
                         {
                             hasApplication = Application.Current != null,
                             dispatcherThread,
@@ -73,6 +75,7 @@ namespace XMAT.Tests
                             webViewLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(assembly =>
                                 assembly.GetName().Name.Contains("WebView", StringComparison.OrdinalIgnoreCase))
                         }));
+                        File.Move(stagedObservationPath, observationPath);
                     });
             }
             finally { policy.DisposeAsync().AsTask().GetAwaiter().GetResult(); }

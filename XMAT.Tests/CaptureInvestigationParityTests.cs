@@ -377,6 +377,12 @@ namespace XMAT.Tests
                         ECaptureAnalyzerResult.Success, error);
                 var model = Assert.IsType<NetworkTraceAnalyzerModel>(run.AnalysisData);
                 Assert.Equal(1, model.CanonicalAnalysis.TotalPackets);
+                Assert.Equal(
+                    new[] { NetworkTraceMeasure.Packets, NetworkTraceMeasure.Packets, NetworkTraceMeasure.Packets,
+                        NetworkTraceMeasure.Bytes, NetworkTraceMeasure.Bytes, NetworkTraceMeasure.AverageBytes },
+                    model.NumericStatsLists.Select(statistic => statistic.Measure));
+                Assert.Equal(NetworkTraceGrouping.Protocol, model.NumericStatsLists[0].GroupedBy);
+                Assert.All(model.NumericStatsLists.Skip(1), statistic => Assert.Equal(NetworkTraceGrouping.Source, statistic.GroupedBy));
                 var report = Assert.Single(Complete(setup.Model.CaptureInvestigation.GetCompletedReportsAsync()));
                 Assert.Equal(CaptureDataKind.NetworkTrace, report.Kind);
                 Assert.Equal(CaptureAnalysisScope.DesktopVisibleRecords, report.Scope);

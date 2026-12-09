@@ -134,7 +134,7 @@ namespace XMAT.Models
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Could not save application settings: {ex}");
-                MessageBox.Show(
+                MessageWindow.Show(
                     Localization.GetLocalizedString("PROXY_SETTINGS_SAVE_FAILED", ex.Message),
                     Localization.GetLocalizedString("PROXY_CAPTURE_ERROR_TITLE"),
                     MessageBoxButton.OK, MessageBoxImage.Error);

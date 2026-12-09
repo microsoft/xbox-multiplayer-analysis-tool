@@ -33,6 +33,7 @@ namespace XMAT.WebServiceCapture
         private ProxyConnectionsCollection _rows;
         private ProxyConnectionModel _row;
         private RecordedVerification _shown;
+        private VerifyDiffPresentation _body;
 
         // row is a row of controller's tab with a recorded verification; format prepares the text off the UI thread, and
         // stops once its token is cancelled; tests replace it to choose when it completes.
@@ -66,6 +67,8 @@ namespace XMAT.WebServiceCapture
 
             _rows.CollectionChanged += Rows_CollectionChanged;
             _controller.PropertyChanged += Controller_PropertyChanged;
+            // A weak handler, so the shared look doesn't keep the window alive.
+            PropertyChangedEventManager.AddHandler(LookState.Current, Look_PropertyChanged, nameof(LookState.IsNewLook));
             Presented = PresentAsync(_shown, format ?? VerifyDiffPresentation.Of, _formatting.Token);
         }
 
@@ -77,6 +80,7 @@ namespace XMAT.WebServiceCapture
 
         protected override void OnClosed(EventArgs e)
         {
+            PropertyChangedEventManager.RemoveHandler(LookState.Current, Look_PropertyChanged, nameof(LookState.IsNewLook));
             Forget();
             base.OnClosed(e);
         }
@@ -133,10 +137,23 @@ namespace XMAT.WebServiceCapture
 
             SummaryText.Text = presentation.Summary;
             DetailText.Text = presentation.Detail;
-            BodyDiffText.Text = presentation.Body;
+            _body = presentation;
+            ShowBody();
             JsonDiffText.Text = presentation.Json;
             ShowMessage(presentation.Message);
         }
+
+        // The body's differences, with the legend that says how to read them: the new look shows it above them, where it
+        // wraps, and the original look at the start of their text.
+        private void ShowBody()
+        {
+            bool apart = LookState.Current.IsNewLook && !string.IsNullOrEmpty(_body?.Legend);
+            LegendText.Text = apart ? _body.Legend : string.Empty;
+            LegendText.Visibility = apart ? Visibility.Visible : Visibility.Collapsed;
+            BodyDiffText.Text = _body == null ? string.Empty : apart ? _body.Body : _body.BodyWithLegend;
+        }
+
+        private void Look_PropertyChanged(object sender, PropertyChangedEventArgs e) => ShowBody();
 
         private void Rows_CollectionChanged(object sender, NotifyCollectionChangedEventArgs e)
         {
@@ -190,10 +207,11 @@ namespace XMAT.WebServiceCapture
             _controller = null;
             _shown = null;
             _row = null;
+            _body = null;
             _formatting.Cancel();
             SummaryText.Text = string.Empty;
             DetailText.Text = string.Empty;
-            BodyDiffText.Text = string.Empty;
+            ShowBody();
             JsonDiffText.Text = string.Empty;
             ShowMessage(null);
         }

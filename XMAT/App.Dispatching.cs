@@ -48,6 +48,6 @@ namespace XMAT
 
         internal static MessageBoxResult ShowMessage(
             Window owner, string message, string title, MessageBoxButton buttons, MessageBoxImage image) =>
-            MessageBox.Show(owner, message, title, buttons, image);
+            MessageWindow.Show(owner, message, title, buttons, image);
     }
 }

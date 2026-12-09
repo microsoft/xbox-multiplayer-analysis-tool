@@ -38,7 +38,8 @@ namespace XMAT.WebServiceCapture.Models
         {
             SourceAddress = sourceAddress;
             DestinationAddress = destinationAddress;
-            _pingStatus = @"<unknown ping status>";
+            // Nothing until the address is pinged: Ping Device shows how the ping went.
+            _pingStatus = string.Empty;
             _canPing = true;
             IsSelected = isSelected;
         }

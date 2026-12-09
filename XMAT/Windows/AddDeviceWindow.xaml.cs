@@ -10,9 +10,9 @@ using XMAT.SharedInterfaces;
 namespace XMAT
 {
     /// <summary>
-    /// Interaction logic for AddDeviceWindow.xaml
+    /// Interaction logic for AddDeviceWindow.xaml: New Capture in the original look. NewCaptureWindow is the new look's.
     /// </summary>
-    public partial class AddDeviceWindow : Window
+    public partial class AddDeviceWindow : Window, INewCaptureDialog
     {
         public enum AddDeviceResult
         {
@@ -26,7 +26,7 @@ namespace XMAT
         public CaptureType SelectedCaptureType { get; private set; }
         public string SelectedDeviceName { get; private set; }
         internal CaptureDeviceKind SelectedDeviceKind { get; private set; }
-        internal CaptureDeviceRequest Request => new(
+        public CaptureDeviceRequest Request => new(
             SelectedDeviceKind, SelectedCaptureType,
             SelectedDeviceKind == CaptureDeviceKind.XboxConsole ? SelectedDeviceName : null);
 
@@ -113,7 +113,7 @@ namespace XMAT
             {
                 if (CustomIpHostnameConsole.IsChecked.GetValueOrDefault())
                 {
-                    OkButton.IsEnabled = IsConsoleIPOrHostnameValid(ConsoleIpOrHostname.Text);
+                    OkButton.IsEnabled = ConsoleAddress.IsValid(ConsoleIpOrHostname.Text);
                 }
                 else if (GenericDevice.IsChecked.GetValueOrDefault())
                 {

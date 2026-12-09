@@ -298,7 +298,7 @@ namespace XMAT.Tests
                     });
                     WpfTestHost.Pump();
                     Assert.NotSame(highlighting, view.Editor.SyntaxHighlighting);
-                    Assert.Equal(((SolidColorBrush)window.FindResource("TextBoxBackgroundBrush")).Color,
+                    Assert.Equal(((SolidColorBrush)window.FindResource("SurfacePanelBrush")).Color,
                         ((SolidColorBrush)view.Editor.Background).Color);
                     Assert.Equal(text, view.Editor.Text);
                     Assert.Equal(caret, view.Editor.CaretOffset);
@@ -369,7 +369,8 @@ namespace XMAT.Tests
             var source = document.Root.Element(Presentation + "Grid");
             var element = new XElement(source);
             foreach (var attribute in element.DescendantsAndSelf().Attributes().Where(attribute =>
-                attribute.Name.LocalName is "Click" or "DeviceTabClosed" or "AnalysisTabAdded" or "AnalysisTabClosed").ToArray())
+                attribute.Name.LocalName is "Click" or "Checked" or "Unchecked" or "SubmenuOpened" or
+                    "DeviceTabClosed" or "AnalysisTabAdded" or "AnalysisTabClosed").ToArray())
             {
                 attribute.Remove();
             }
@@ -388,6 +389,11 @@ namespace XMAT.Tests
             {
                 if (namespaces.TryGetValue(child.Name.NamespaceName, out var value))
                     child.Name = XName.Get(child.Name.LocalName, value);
+                foreach (var attribute in child.Attributes().Where(attribute => namespaces.ContainsKey(attribute.Name.NamespaceName)).ToArray())
+                {
+                    child.SetAttributeValue(XName.Get(attribute.Name.LocalName, namespaces[attribute.Name.NamespaceName]), attribute.Value);
+                    attribute.Remove();
+                }
             }
             return (Grid)XamlReader.Parse(element.ToString());
         }
