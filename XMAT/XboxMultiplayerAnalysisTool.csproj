@@ -67,8 +67,8 @@
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.12.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" />
-    <PackageReference Include="ModelContextProtocol.Core" Version="2.3.0" />
-    <PackageReference Include="SQLite" Version="3.55.0" />
+    <PackageReference Include="ModelContextProtocol.Core" Version="2.4.1" />
+    <PackageReference Include="SQLite" Version="3.53.4" />
   </ItemGroup>
 
   <ItemGroup>
