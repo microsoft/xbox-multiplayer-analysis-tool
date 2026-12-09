@@ -44,7 +44,7 @@ namespace XMAT
         public static void ApplyTheme(string theme)
         {
             if (theme is not ("Light" or "Dark"))
-                throw new ArgumentException("Unsupported theme.", nameof(theme));
+                throw new ArgumentOutOfRangeException(nameof(theme), theme, "Unknown appearance theme.");
             var app = Application.Current ?? throw new InvalidOperationException("A desktop application is required.");
             ApplicationDispatch.VerifyUiAccess(app.Dispatcher);
             PrepareTheme(app.Resources, theme, LookState.Current.IsNewLook);

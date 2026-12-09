@@ -117,6 +117,50 @@ using the old endpoint, confirm that in the popup, then update its settings to t
 new endpoint shown by XMAT. Different apps can use independently configured generic
 listeners, but two global proxy endpoints do not duplicate the same device traffic.
 
+## Native HTTP/3 capture
+
+On a QUIC-capable PC, starting a web proxy capture also opens **UDP on the same numeric port** as the
+existing TCP proxy. HTTP/1.1 and HTTP/2 continue to use the TCP listener. Native HTTP/3 requires
+Windows 11 or Windows Server 2022 or later, .NET's QUIC support, and UDP connectivity on both the
+client-to-XMAT and XMAT-to-origin legs. See Microsoft's [QUIC prerequisites](https://learn.microsoft.com/dotnet/fundamentals/networking/quic/quic-overview#platform-dependencies).
+If QUIC is unavailable, XMAT logs a warning and keeps TCP capture available. An occupied UDP port on
+a supported PC is a startup error: XMAT rolls back the listener rather than claiming HTTP/3 is running.
+
+**A system HTTP proxy setting or Enable Xbox Proxy alone does not route QUIC through XMAT.**
+The client must explicitly connect QUIC to XMAT's address and UDP port while preserving the actual
+origin's HTTPS authority (including its port) and TLS server name (SNI). The client must trust the
+capture's signing certificate. XMAT does not configure UDP routing, firewall rules, or certificate
+trust for this transport; a client that cannot preserve those origin values cannot use native capture.
+
+For example, with a capture on `127.0.0.1:8888`, an HTTP/3-capable curl build can route a request to
+XMAT without changing its destination authority:
+
+```powershell
+curl.exe --http3-only --noproxy "*" --connect-to "example.com:443:127.0.0.1:8888" --cacert .\xmat-root.pem https://example.com/
+```
+
+Use the **public CA certificate in PEM format** for `xmat-root.pem`, matching the CA used by this
+capture; never give curl the private signing key. The origin must actually serve HTTP/3. Check
+`curl.exe --version` for HTTP/3 support; not every Windows curl build includes it. See the
+[curl HTTP/3 guide](https://curl.se/docs/http3.html). For another client PC, replace `127.0.0.1` with
+XMAT's reachable address and independently permit the required UDP traffic.
+
+Requests reuse the shared capture, request/response script, body-limit, streaming, save, and analysis
+pipeline. The origin leg also uses **HTTP/3 only**: a TCP-only origin produces a captured `502`, not
+a silent downgrade. Origin `Alt-Svc` headers remain in the capture but are removed from forwarded
+responses so they cannot redirect subsequent requests around the configured capture endpoint.
+Other application routing decisions still need to keep targeting XMAT.
+
+Each QUIC connection is restricted to its TLS host and one origin port; a mismatched authority receives
+`421`. Missing SNI and bypassed hosts are rejected rather than decrypted or passed through an opaque
+QUIC tunnel. Existing SSL policies and live policy rechecks apply. Native QUIC process ownership is
+unresolved; process filters do not identify a UDP process. **Native QUIC is not network-shaped**, even
+when a shaping profile is selected. MASQUE, WebTransport, HTTP/3 WebSocket upgrades, transparent UDP
+interception, and HTTP/3 composer/replay selection are not included.
+
+The [foreground CLI capture](cli.md#foreground-proxy-capture) uses the same native transport when an
+explicit `--root-pfx` is supplied; no GUI is required.
+
 ## Network shaping
 
 Choose **Network Shaping** in a capture tab to limit download/upload bandwidth and add latency or jitter.
@@ -138,6 +182,7 @@ are required. The pacer allows up to about 50 ms of burst credit to absorb timer
 
 Only the **client-to-XMAT leg** is shaped: HTTP/1.1, intercepted HTTPS including HTTP/2, opaque bypass tunnels
 and proxied WebSockets. CONNECT and TLS handshakes also incur latency. XMAT-to-origin traffic is not shaped.
+Native HTTP/3 uses UDP and is excluded from all shaping modes, including Broken and Disconnect.
 Timestamped queues pipeline latency rather than adding a delay to every sequential read. Each connection
 direction keeps a private 64 KiB chunk reserve, so a stalled peer cannot block other connections. Only shaped
 connections borrow extra chunks, without waiting, from a 4 MiB pool shared per listener to pipeline latency.
@@ -1331,7 +1376,7 @@ XMAT keeps the server's framing toward the device. A chunked response stays chun
 for HTTP/1.1 devices, including its trailers; `Content-Length` stays `Content-Length`
 (updated when a script changes the body). HTTP/1.0 devices never get chunked responses:
 a response that the server sent without a `Content-Length`, buffered or streamed, ends
-when XMAT closes the connection. HTTP/2 devices get trailers too, but HTTPS devices that
+when XMAT closes the connection. HTTP/2 and native HTTP/3 devices get trailers too, but HTTPS devices that
 use HTTP/1.1 can't (the HTTPS engine XMAT uses can't send them), so XMAT also drops the
 `Trailer` header for them. XMAT forwards and announces only the trailer fields that HTTP
 allows after a body (RFC 9110), such as checksums, and leaves out fields such as
@@ -1345,9 +1390,9 @@ doesn't end with `chunked` is malformed and gets `400 Bad Request`; one that app
 another coding before `chunked` (such as `gzip, chunked`) gets `501 Not Implemented`.
 Neither is forwarded. A server response that uses another coding is replaced with
 `502 Bad Gateway` before any of it reaches the device. A request body without a length
-(sent chunked, or over HTTP/2 without a `Content-Length`) goes to the server without one
+(sent chunked, or over HTTP/2 or HTTP/3 without a `Content-Length`) goes to the server without one
 too: with chunked framing when the server uses HTTP/1.1, and in DATA frames when it uses
-HTTP/2. XMAT answers `Expect: 100-continue` itself once the request's headers check out,
+HTTP/2 or HTTP/3. XMAT answers `Expect: 100-continue` itself once the request's headers check out,
 and doesn't forward it; it ignores that expectation in an HTTP/1.0 request, as HTTP
 requires. A request with any other expectation gets `417 Expectation Failed`. Captures
 store the decoded body without `Transfer-Encoding` and keep trailers apart from the
@@ -1412,7 +1457,7 @@ combining hosts, and older data without host provenance explain why no action is
 ## Request body limits
 
 The proxy buffers complete request bodies so capture scripts can inspect or edit
-them. Plain HTTP and intercepted HTTPS (HTTP/1.1 and HTTP/2) use the same bounds:
+them. Plain HTTP and intercepted HTTPS (HTTP/1.1, HTTP/2 and native HTTP/3) use the same bounds:
 
 - **32 MiB** maximum body size per request.
 - **30 seconds** maximum wait without body data.

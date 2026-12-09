@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows;
@@ -22,6 +23,7 @@ namespace XMAT.Tests
     internal static class TestAgentHostProgram
     {
         internal const string DirectoryPrefix = "XMAT.AgentHost.Tests.";
+        internal const string RuntimeDiagnosticsName = "runtime.log";
         internal static string StateDirectory(string installation) => Path.Combine(installation, "HostState");
 
         [STAThread]
@@ -34,6 +36,12 @@ namespace XMAT.Tests
             var state = StateDirectory(installation);
             if (args is ["--test-launch"])
                 return LaunchAsync(installation, state).GetAwaiter().GetResult();
+            Directory.CreateDirectory(state);
+            using var diagnostics = new TextWriterTraceListener(Path.Combine(state, RuntimeDiagnosticsName));
+            Trace.Listeners.Add(diagnostics);
+            Trace.AutoFlush = true;
+            if (args is ["--test-runtime-failure"])
+                return ApplicationDispatch.RunRuntime(_ => throw new InvalidOperationException("Synthetic private startup detail."));
             if (!AgentHostArguments.TryParse(args, out var host))
                 return 2;
             HeadlessStorage.Configure(Path.Combine(state, "Application"));
@@ -53,7 +61,9 @@ namespace XMAT.Tests
                         var callback = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
                         await Task.Run(() => PublicUtilities.SafeInvoke(() => callback.SetResult(Environment.CurrentManagedThreadId)));
                         var publishedThread = await callback.Task.WaitAsync(TimeSpan.FromSeconds(5));
-                        File.WriteAllText(Path.Combine(state, "observed.json"), JsonSerializer.Serialize(new
+                        var observationPath = Path.Combine(state, "observed.json");
+                        var stagedObservationPath = observationPath + ".tmp";
+                        File.WriteAllText(stagedObservationPath, JsonSerializer.Serialize(new
                         {
                             hasApplication = Application.Current != null,
                             dispatcherThread,
@@ -65,6 +75,7 @@ namespace XMAT.Tests
                             webViewLoaded = AppDomain.CurrentDomain.GetAssemblies().Any(assembly =>
                                 assembly.GetName().Name.Contains("WebView", StringComparison.OrdinalIgnoreCase))
                         }));
+                        File.Move(stagedObservationPath, observationPath);
                     });
             }
             finally { policy.DisposeAsync().AsTask().GetAwaiter().GetResult(); }

@@ -12,6 +12,7 @@ using System.Windows;
 using System.Windows.Controls;
 using XMAT.Models;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Proxy;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -138,14 +139,11 @@ namespace XMAT.Tests
         {
             _application.Run(window =>
             {
-                using var oldSocket = new TcpListener(IPAddress.Loopback, 0);
-                using var newSocket = new TcpListener(IPAddress.Loopback, 0);
+                var oldPort = (ushort)ProxyTestHarness.GetAvailableProxyPort();
+                using var oldSocket = new TcpListener(IPAddress.Loopback, oldPort);
                 oldSocket.Start();
-                newSocket.Start();
-                var oldPort = (ushort)((IPEndPoint)oldSocket.LocalEndpoint).Port;
-                var newPort = (ushort)((IPEndPoint)newSocket.LocalEndpoint).Port;
+                var newPort = (ushort)ProxyTestHarness.GetAvailableProxyPort();
                 oldSocket.Stop();
-                newSocket.Stop();
                 var pool = new ProxyPortPool();
                 var device = new Device(new(ProxyConfigurationState.Enabled, new("127.0.0.1", oldPort)));
                 var controller = new WebServiceDeviceCaptureController("loopback-change", DeviceType.LocalPC, false, pool, device)
@@ -204,10 +202,7 @@ namespace XMAT.Tests
         {
             _application.Run(window =>
             {
-                using var portSocket = new TcpListener(IPAddress.Loopback, 0);
-                portSocket.Start();
-                var port = (ushort)((IPEndPoint)portSocket.LocalEndpoint).Port;
-                portSocket.Stop();
+                var port = (ushort)ProxyTestHarness.GetAvailableProxyPort();
                 var write = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 var device = new Device(new(ProxyConfigurationState.Enabled, new("127.0.0.1", 9000)))
                 {

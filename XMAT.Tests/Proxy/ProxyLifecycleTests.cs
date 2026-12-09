@@ -14,18 +14,12 @@ namespace XMAT.Tests.Proxy
     // Lifecycle behaviour of the proxy host (start, stop, failure reporting).
     // Startup failures must surface and roll back, and Running is reported only once both
     // listeners are ready.
+    [Collection(IsolatedProxyTests.Name)]
     public class ProxyLifecycleTests
     {
         private const string LogName = "xmat-lifecycle-tests.log";
 
-        private static int GetFreePort()
-        {
-            using var listener = new TcpListener(IPAddress.Loopback, 0);
-            listener.Start();
-            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
-            listener.Stop();
-            return port;
-        }
+        private static int GetFreePort() => ProxyTestHarness.GetAvailableProxyPort();
 
         private static WebServiceProxyOptions Options(int port) => new()
         {
@@ -401,22 +395,30 @@ namespace XMAT.Tests.Proxy
         {
             int port = GetFreePort();
             var proxy = new WebServiceProxy();
-            Task secondStop = null;
+            var secondStop = new TaskCompletionSource<Task>(TaskCreationOptions.RunContinuationsAsynchronously);
+            int restarted = 0;
             proxy.ProxyStopped += (_, _) =>
             {
-                if (secondStop != null)
+                if (Interlocked.Exchange(ref restarted, 1) != 0)
                     return;
 
                 // Runs after the first stop released the gate. The restart must not be joined
                 // by (or stopped through) the old stop operation.
-                proxy.StartProxyAsync(Options(port)).GetAwaiter().GetResult();
-                secondStop = proxy.StopProxyAsync();
+                try
+                {
+                    proxy.StartProxyAsync(Options(port)).GetAwaiter().GetResult();
+                    secondStop.TrySetResult(proxy.StopProxyAsync());
+                }
+                catch (Exception ex)
+                {
+                    secondStop.TrySetException(ex);
+                }
             };
             await proxy.StartProxyAsync(Options(port));
 
             await proxy.StopProxyAsync();
-            Assert.NotNull(secondStop);
-            await secondStop.WaitAsync(TimeSpan.FromSeconds(15));
+            Task stopping = await secondStop.Task.WaitAsync(TimeSpan.FromSeconds(15));
+            await stopping.WaitAsync(TimeSpan.FromSeconds(15));
 
             Assert.Equal(ProxyState.Stopped, proxy.State);
             Assert.False(proxy.HasOutstandingResources);

@@ -18,6 +18,24 @@ namespace XMAT.Tests
     public class AgentHostProcessTests
     {
         [Fact]
+        public async Task FailedRuntimeRecordsItsExceptionTypeAndStackWithoutPrivateMessageDetails()
+        {
+            await using var fixture = new HostInstallation();
+            var start = new ProcessStartInfo(Path.Combine(fixture.Path, "XMAT.Tests.exe"))
+            { UseShellExecute = false, CreateNoWindow = true };
+            start.ArgumentList.Add("--test-runtime-failure");
+            using var process = Process.Start(start);
+            fixture.Track(process);
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+
+            Assert.Equal(70, process.ExitCode);
+            string diagnostics = fixture.ReadRuntimeDiagnostics();
+            Assert.Contains(typeof(InvalidOperationException).FullName, diagnostics);
+            Assert.Contains(nameof(ApplicationDispatch.RunRuntime), diagnostics);
+            Assert.DoesNotContain("Synthetic private startup detail.", diagnostics);
+        }
+
+        [Fact]
         public async Task StartingPresenceValidatesTheKernelImageBeforeTheManagedHostLoads()
         {
             await using var fixture = new HostInstallation();
@@ -95,7 +113,8 @@ namespace XMAT.Tests
             while ((instance = fixture.Instances.Select().Instance) == null)
             {
                 if (process.HasExited)
-                    Assert.Fail($"The isolated test runtime exited before readiness (exit {process.ExitCode}): {await stderr}");
+                    Assert.Fail($"The isolated test runtime exited before readiness (exit {process.ExitCode}): " +
+                        $"{await stderr}{Environment.NewLine}{fixture.ReadRuntimeDiagnostics()}");
                 await Task.Delay(20, timeout.Token);
             }
             fixture.Own(instance);
@@ -264,6 +283,12 @@ namespace XMAT.Tests
 
             internal void Own(AgentInstanceRecord instance) => _owned = instance;
             internal void Track(Process process) => _started.Add((process.Id, process.StartTime.ToUniversalTime().Ticks));
+
+            internal string ReadRuntimeDiagnostics()
+            {
+                string path = System.IO.Path.Combine(State, TestAgentHostProgram.RuntimeDiagnosticsName);
+                return File.Exists(path) ? File.ReadAllText(path) : "No runtime diagnostics were recorded.";
+            }
 
             internal async Task WaitForObservationsAsync()
             {

@@ -25,6 +25,11 @@ download budgets are shared per listener, independently by direction. The
 origin-facing connection is not shaped. Keep pacing and latency in the shared
 non-UI proxy core so the GUI and CLI use the same behavior.
 
+The native HTTP/3 endpoint is a separate UDP listener on the public host's same numeric port.
+It reuses capture and forwarding but never passes through the TCP shaping middleware. No shaping
+mode, including `Broken` or `Disconnect`, affects native QUIC; stopping the capture still stops both
+transports. Do not describe recorded shaping history as a measurement or impairment of QUIC traffic.
+
 ## Behavioral and data invariants
 
 - `Off`, `Shape`, `Broken`, and `Disconnect` have distinct semantics. `Broken`
