@@ -36,7 +36,9 @@ namespace XMAT.ApplicationServices
         {
             _workspaceRoot = workspaceRoot;
             _recordIds = recordIds?.ToArray() ?? Array.Empty<long>();
-            _shaping = shaping == null ? null : Encoding.UTF8.GetBytes(NetworkShapingMetadata.Serialize(shaping));
+            _shaping = shaping != null && NetworkShapingMetadata.FitsLimits(shaping)
+                ? Encoding.UTF8.GetBytes(NetworkShapingMetadata.Serialize(shaping))
+                : null;
             _documents = analysis.Consoles
                 .SelectMany((console, index) => console.Reports.Where(KnownDocument)
                     .OrderBy(report => report.GetType().Name, StringComparer.Ordinal)

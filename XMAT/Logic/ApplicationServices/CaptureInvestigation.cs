@@ -318,9 +318,10 @@ namespace XMAT.ApplicationServices
             {
                 if (analyze)
                 {
+                    // The investigation report owns shaping history; the rules pass writes only its legacy dumps.
                     var canonical = await Task.Run(() => preparation.Web.AnalyzeRecords(
                         webRecords, desktopOutputDirectory, desktopRunId ?? 0, processFilter: processFilter,
-                        cancellationToken: cancellationToken, shaping: preparation.Shaping), cancellationToken);
+                        cancellationToken: cancellationToken), cancellationToken);
                     canonicalWeb = canonical;
                     eligible = canonical.ConvertedRecords;
                     if (!ProcessFilter.IsEmpty(processFilter))
