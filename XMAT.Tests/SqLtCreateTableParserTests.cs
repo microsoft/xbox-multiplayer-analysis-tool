@@ -10,9 +10,9 @@ namespace XMAT.Tests
     public class SqLtCreateTableParserTests
     {
         [Fact]
-        public void RestrictedKeywords_MatchSqlite3534KeywordTable()
+        public void RestrictedKeywords_MatchSqlite3550KeywordTable()
         {
-            const string Sqlite3534Keywords =
+            const string Sqlite3550Keywords =
                 "ABORT ACTION ADD AFTER ALL ALTER ALWAYS ANALYZE AND AS ASC ATTACH AUTOINCREMENT BEFORE BEGIN " +
                 "BETWEEN BY CASCADE CASE CAST CHECK COLLATE COLUMN COMMIT CONFLICT CONSTRAINT CREATE CROSS CURRENT " +
                 "CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP DATABASE DEFAULT DEFERRED DEFERRABLE DELETE DESC DETACH " +
@@ -25,7 +25,7 @@ namespace XMAT.Tests
                 "THEN TIES TO TRANSACTION TRIGGER UNBOUNDED UNION UNIQUE UPDATE USING VACUUM VALUES VIEW VIRTUAL WHEN " +
                 "WHERE WINDOW WITH WITHIN WITHOUT";
             string[] expected =
-                Sqlite3534Keywords.Split(
+                Sqlite3550Keywords.Split(
                     ' ',
                     StringSplitOptions.RemoveEmptyEntries);
 
