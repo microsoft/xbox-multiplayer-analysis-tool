@@ -807,6 +807,9 @@ Capture failures use stable codes and never echo paths or values:
   can still complete if Ctrl+C arrives at that moment: `DIR` is then complete and the run reports its result as usual
   (exit code 0 or 10). A run whose analysis had already ended with an error keeps that error's exit code, and if the
   staging folder cannot be removed the exit code is 7, whatever else happened. A second Ctrl+C ends xmat at once.
+  When another process holds a file open, xmat retries the final rename for up to five seconds. NTFS can report
+  either a sharing violation or access denied for an open child; a permanent access denial can therefore take the
+  same five seconds to report. Cancellation interrupts the wait. No retry replaces an existing `DIR`.
   Closing the console window, logging off or shutting down cancels too, but Windows ends xmat a few seconds later. If
   xmat is killed, delete the `.xmat-staging-*` folder it leaves next to `DIR`.
 - `xmat compose --raw` is the one exception: a raw send that began is always recorded. A cancellation before the first

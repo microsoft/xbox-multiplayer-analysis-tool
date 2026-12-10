@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Security;
@@ -31,7 +32,7 @@ namespace XMAT.Cli
     {
         internal const string StagingPrefix = ".xmat-staging-";
         private const int RetryAttempts = 10;
-        private const int CommitAttempts = 50;
+        private static readonly TimeSpan CommitRetryWindow = TimeSpan.FromSeconds(5);
         private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
 
         private readonly string _name;
@@ -268,12 +269,13 @@ namespace XMAT.Cli
         }
 
         // The commit: renames the staging folder to --out in one step, through the handle that holds it and relative to the
-        // held parent, retrying for about five seconds. Cancellation is checked before each attempt (OperationCanceledException);
-        // the wider window lets a console signal queued while a large synchronous producer finishes stop the commit. Returns
+        // held parent, with bounded retries for transient sharing failures. Returns
         // false when --out appeared meanwhile, a dangling link included, which is never replaced. A rename that succeeded is
         // the publication: from then on nothing removes the folder, whatever follows.
-        internal bool TryCommit(ICliCommitObserver observer, CancellationToken cancellationToken)
+        internal bool TryCommit(ICliCommitObserver observer, CancellationToken cancellationToken, TimeProvider clock = null)
         {
+            clock ??= TimeProvider.System;
+            long start = clock.GetTimestamp();
             for (int attempt = 1; ; attempt++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -285,17 +287,35 @@ namespace XMAT.Cli
                 try
                 {
                     AnchoredHandles.Rename(Handle, Parent, _name);
-                    _published = true;
-                    Release();
-                    return true;
                 }
-                catch (Exception ex) when (attempt < CommitAttempts && IsFileSystemFailure(ex))
+                catch (IOException ex)
                 {
+                    if (AnchoredHandles.Exists(Parent, _name))
+                        return false;
+                    if (!IsRetryableDirectoryRename(ex) || clock.GetElapsedTime(start) >= CommitRetryWindow)
+                        throw;
                     observer?.CommitAttemptFailed(attempt);
-                    cancellationToken.WaitHandle.WaitOne(RetryDelay);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    TimeSpan remaining = CommitRetryWindow - clock.GetElapsedTime(start);
+                    if (remaining <= TimeSpan.Zero)
+                        throw;
+                    cancellationToken.WaitHandle.WaitOne(remaining < RetryDelay ? remaining : RetryDelay);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (clock.GetElapsedTime(start) >= CommitRetryWindow)
+                        throw;
+                    continue;
                 }
+
+                _published = true;
+                Release();
+                return true;
             }
         }
+
+        // NTFS also reports ERROR_ACCESS_DENIED for a directory with an open child. That error cannot
+        // distinguish a lock from a permanent denial; allow it only on this no-replace rename, within the deadline.
+        internal static bool IsRetryableDirectoryRename(IOException failure) =>
+            failure.InnerException is Win32Exception { NativeErrorCode: 5 or 32 or 33 };
 
         // Removes the staging folder: what is in it through its final path while it is held open, links themselves and
         // never what they point to, then the folder itself through the handle. False when it could not be removed (exit
