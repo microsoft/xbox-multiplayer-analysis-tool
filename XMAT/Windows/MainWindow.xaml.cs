@@ -51,6 +51,7 @@ namespace XMAT
             }
             SetLook(CaptureAppModel.AppModel.PreferencesModel.UseNewLook, CaptureAppModel.AppModel.PreferencesModel.Theme);
             ComfortView.Apply(_newLookResources, CaptureAppModel.AppModel.PreferencesModel.ComfortView);
+            VimSettings.Current.IsEnabled = CaptureAppModel.AppModel.PreferencesModel.VimKeys;
 
             _analysisReportExportWorkflow =
                 new AnalysisReportExportWorkflow(

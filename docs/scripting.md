@@ -106,6 +106,69 @@ are not undone.
 Use **Load** and **Save** to work with scripts on disk. **Revert to Saved** undoes
 changes since the last save.
 
+## Vim keys
+
+To edit scripts and [SQL queries](sql-workspace.md) with a basic set of Vim keys, select
+**Edit > Preferences > Application > Use Vim keys in the script and SQL editors** and click
+**Save**. The setting is off by default and applies to open editors right away.
+
+Each editor starts in Normal mode, with a block caret, where typed characters run commands
+instead of inserting text. A line under the editor shows **-- NORMAL --**, **-- INSERT --**,
+**-- VISUAL --** or **-- VISUAL LINE --**, and screen readers announce each change.
+
+| Keys | What they do |
+|---|---|
+| `i` `a` `I` `A` `o` `O`, **Insert** | Start Insert mode |
+| **Esc**, **Ctrl+[** | Return to Normal mode; the caret steps back one character |
+| `v`, `V` | Start Visual mode, by character or by line |
+| `h` `j` `k` `l` `w` `b` `e` `0` `^` `$` `gg` `G` | Move; a count repeats the motion (`3w`), and `{count}G` goes to that line |
+| `x`, `D`, `C`, `J` | Delete the character, delete or change to the end of the line, join two lines |
+| `dd`, `cc`, `yy` | Delete, change or copy the line |
+| `d`, `c` or `y` and a motion | Delete, change or copy as far as the motion goes, for example `dw`, `c$` or `y2j` |
+| `p`, `P` | Paste after or before the caret; copied lines go below or above the line |
+| `u`, **Ctrl+R** | Undo, redo |
+| `d` or `x`, `c`, `y`, `>`, `<` in Visual mode | Delete, change, copy, indent or unindent the selection |
+
+In Normal mode, **Enter**, **Backspace** and **Space** move the caret, **Delete** deletes the
+character under it, and **Tab** and **Shift+Tab** do nothing. The arrow keys, **Home**,
+**End**, **Page Up** and **Page Down** move the caret as usual. In Visual mode the arrows,
+**Home** and **End** move the selection like `h` `j` `k` `l` `0` `$`, while **Page Up**,
+**Page Down**, **Ctrl+Left**, **Ctrl+Right**, **Ctrl+Home** and **Ctrl+End** end Visual mode.
+Selecting text with the mouse, **Shift** and an arrow key, or **Ctrl+A** starts Visual mode.
+
+Other shortcuts keep working, such as **Ctrl+C**, **Ctrl+X**, **Ctrl+V**, **Ctrl+Z**,
+**Ctrl+Y**, **Ctrl+Tab**, and the SQL editor's **F5**, **Ctrl+Enter** and **Ctrl+Space**.
+They use the Windows clipboard, while `y`, `d` and `p` use a single register of their own.
+**Ctrl+V** in Normal mode pastes before the character under the caret, and in Visual mode it
+replaces the selection. While the SQL completion list is open, **Up**, **Down**, **Enter**,
+**Tab** and **Esc** work the list. Typing in Normal mode never opens it.
+
+### Differences from Vim
+
+- There are no `:` commands, `/` or `?` search, `.` repeat, marks, macros, named registers
+  or text objects, and no `s`, `S`, `R`, `r`, `f`, `t`, Visual-mode `o`, or Normal-mode `>>`
+  and `<<`. What you type after `:`, `/` or `?` is ignored up to **Enter** or **Esc**, and
+  after `s`, `S` or `R` up to **Esc**. Commands such as `r`, `f` and `t` ignore the character
+  after them. None of these change the text.
+- A count before `i`, `a`, `I`, `A`, `o` or `O` is ignored. `J` always joins with one space.
+  `j` and `k` count a tab as one column. Words in CJK text and emoji are found more simply
+  than in Vim, and a combining mark counts as a character of its own.
+- Each Normal-mode command and each Insert session is one undo step, but a command that
+  changes nothing adds none. Vim adds an invisible step for some of them, such as `x` on an
+  empty line or `p` with nothing to paste. After a `c` that changes whole lines, such as `2cc`
+  or `cj`, undo puts the caret on the first changed line; Vim puts it on the second.
+- Changes made without Vim's keys, such as pasting with **Ctrl+V** in Normal mode, dragging
+  text, accepting a completion or inserting from the script editor's property list, are undo
+  steps of their own.
+- The indent that `o`, `O` and `cc` leave on an otherwise empty line is removed when you press
+  **Esc** without typing anything. Unlike Vim, pressing **Enter**, **Backspace** or **Delete**
+  first keeps what is left of it, and the indent that **Enter** adds in Insert mode stays on
+  **Esc**.
+- **Enter**, **Backspace** and **Space** are not motions after `d`, `c` or `y`, or in Visual
+  mode. `dd` in an empty document copies an empty line; Vim keeps its register as it was.
+- In a read-only editor, an edit in Visual mode just ends Visual mode. An editor that leaves
+  the window, for example when you switch tabs, comes back in Normal mode.
+
 ## Limitations
 
 The editor has no IntelliSense or completion.

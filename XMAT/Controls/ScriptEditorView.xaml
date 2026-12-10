@@ -82,16 +82,30 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition x:Name="TypesRow" Height="0"/>
                 </Grid.RowDefinitions>
-                <!-- TextEditor.Text is not a dependency property, so the code-behind keeps it in sync with the selected
-                     script. Colors are roles, like the SQL editor's, so both looks and every theme can draw it. -->
-                <editor:TextEditor x:Name="ScriptEditor" VerticalAlignment="Stretch" FontFamily="Consolas"
-                                   ShowLineNumbers="True" WordWrap="False"
-                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible"
-                                   Background="{DynamicResource SurfacePanelBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
-                                   BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
-                                   LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
-                                   Padding="{local:Look NewToken='SpaceXS', Original='4'}"
-                                   PreviewKeyDown="ScriptEditor_PreviewKeyDown" TextChanged="ScriptEditor_TextChanged"/>
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <!-- TextEditor.Text is not a dependency property, so the code-behind keeps it in sync with the selected
+                         script. Colors are roles, like the SQL editor's, so both looks and every theme can draw it. -->
+                    <editor:TextEditor x:Name="ScriptEditor" VerticalAlignment="Stretch" FontFamily="Consolas"
+                                       ShowLineNumbers="True" WordWrap="False"
+                                       HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible"
+                                       Background="{DynamicResource SurfacePanelBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                       BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                       LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
+                                       Padding="{local:Look NewToken='SpaceXS', Original='4'}"
+                                       local:VimKeys.IsEnabled="{Binding IsEnabled, Source={x:Static local:VimSettings.Current}, Mode=OneWay}"
+                                       PreviewKeyDown="ScriptEditor_PreviewKeyDown" TextChanged="ScriptEditor_TextChanged"/>
+                    <!-- The mode of the Vim keys, while they are on. -->
+                    <TextBlock x:Name="ScriptVimMode" Grid.Row="1" Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,2,0,0'}"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Text="{Binding Path=(local:VimKeys.ModeText), ElementName=ScriptEditor}"
+                               AutomationProperties.Name="{Binding Path=(local:VimKeys.ModeName), ElementName=ScriptEditor}"
+                               Visibility="{Binding Path=(local:VimKeys.IsEnabled), ElementName=ScriptEditor, Converter={StaticResource BooleanToVisibilityConverter}}"
+                               local:LiveRegion.Mode="Polite"/>
+                </Grid>
                 <GridSplitter x:Name="ScriptTypesSplitter" Grid.Column="1" MinWidth="{local:Look New=12, Original=4}" MinHeight="{local:Look New=12, Original=4}"
                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
                 <Grid x:Name="TypeReferencePane" Grid.Column="2">

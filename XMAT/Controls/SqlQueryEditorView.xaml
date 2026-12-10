@@ -7,14 +7,31 @@
   DataContextChanged="View_DataContextChanged"
   PreviewKeyDown="View_PreviewKeyDown"
   Loaded="View_Loaded">
-  <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
-    <editor:TextEditor x:Name="Editor" ShowLineNumbers="True" FontFamily="Consolas" FontSize="13"
-      Background="{DynamicResource SurfacePanelBrush}"
-      Foreground="{DynamicResource TextPrimaryBrush}"
-      LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
-      HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
-      WordWrap="False" Padding="{local:Look NewToken='SpaceXS', Original='4'}" TextChanged="Editor_TextChanged"
-      AutomationProperties.Name="{sql:SqlText SQL_EDITOR_LABEL}"
-      ToolTip="{sql:SqlText SQL_EDITOR_TOOLTIP}"/>
-  </Border>
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
+  </UserControl.Resources>
+  <Grid>
+    <Grid.RowDefinitions>
+      <RowDefinition Height="*"/>
+      <RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <Border BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1">
+      <editor:TextEditor x:Name="Editor" ShowLineNumbers="True" FontFamily="Consolas" FontSize="13"
+        Background="{DynamicResource SurfacePanelBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
+        HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+        WordWrap="False" Padding="{local:Look NewToken='SpaceXS', Original='4'}" TextChanged="Editor_TextChanged"
+        local:VimKeys.IsEnabled="{Binding IsEnabled, Source={x:Static local:VimSettings.Current}, Mode=OneWay}"
+        AutomationProperties.Name="{sql:SqlText SQL_EDITOR_LABEL}"
+        ToolTip="{sql:SqlText SQL_EDITOR_TOOLTIP}"/>
+    </Border>
+    <!-- The mode of the Vim keys, while they are on. -->
+    <TextBlock x:Name="SqlVimMode" Grid.Row="1" Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,2,0,0'}"
+      Foreground="{DynamicResource TextSecondaryBrush}"
+      Text="{Binding Path=(local:VimKeys.ModeText), ElementName=Editor}"
+      AutomationProperties.Name="{Binding Path=(local:VimKeys.ModeName), ElementName=Editor}"
+      Visibility="{Binding Path=(local:VimKeys.IsEnabled), ElementName=Editor, Converter={StaticResource BooleanToVisibilityConverter}}"
+      local:LiveRegion.Mode="Polite"/>
+  </Grid>
 </UserControl>

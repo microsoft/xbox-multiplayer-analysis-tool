@@ -45,6 +45,22 @@ namespace XMAT.Tests
             Assert.False(preferences.ComfortView);
         }
 
+        // Vim keys are off unless they were saved on, including in settings saved before they existed.
+        [Fact]
+        public void VimKeys_AreOffByDefaultAndSavedWithThePreferences()
+        {
+            Assert.False(new AppPreferencesModel().VimKeys);
+
+            var older = new AppPreferencesModel();
+            older.DeserializeFrom(JsonSerializer.Deserialize<AppPreferencesModel>("{\"Theme\":\"Dark\",\"ComfortView\":false}"));
+            Assert.False(older.VimKeys);
+
+            string saved = JsonSerializer.Serialize(new AppPreferencesModel { VimKeys = true });
+            var preferences = new AppPreferencesModel();
+            preferences.DeserializeFrom(JsonSerializer.Deserialize<AppPreferencesModel>(saved));
+            Assert.True(preferences.VimKeys);
+        }
+
         // The traffic overview is shown unless it was hidden, including in settings saved before it existed.
         [Theory]
         [InlineData("{\"Theme\":\"Dark\",\"ComfortView\":false}", true)]
