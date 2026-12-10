@@ -611,7 +611,7 @@ namespace XMAT.Tests.Cli
             Assert.Equal(
                 new[]
                 {
-                    CliCommands.Agent, CliCommands.Analyze, CliCommands.Capture, CliCommands.Compose,
+                    CliCommands.Agent, CliCommands.Analyze, CliCommands.AutoResponder, CliCommands.Capture, CliCommands.Compose,
                     CliCommands.Curl, CliCommands.Doctor, CliCommands.Export,
                     CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.SaveRequest,
                 },

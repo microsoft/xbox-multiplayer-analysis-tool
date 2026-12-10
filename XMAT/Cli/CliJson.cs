@@ -121,6 +121,11 @@ namespace XMAT.Cli
                     writer.WriteEndObject();
                 }
 
+                if (report.AutoResponder != null)
+                {
+                    WriteAutoResponder(writer, report.AutoResponder);
+                }
+
                 if (report.Commands != null)
                 {
                     WriteCommands(writer, report.Commands);
@@ -890,6 +895,38 @@ namespace XMAT.Cli
                 "valuesChanged",
                 report.Counts.ValuesChanged);
             writer.WriteEndObject();
+        }
+
+        private static void WriteAutoResponder(Utf8JsonWriter writer, CliAutoResponderReport report)
+        {
+            writer.WriteStartObject("autoResponder");
+            writer.WriteString("operation", report.Operation);
+            if (report.Result == null)
+            {
+                writer.WriteNull("ruleCount");
+                writer.WriteNull("matchedRuleIndex");
+                writer.WriteNull("responseStatus");
+            }
+            else
+            {
+                writer.WriteNumber("ruleCount", report.Result.RuleCount);
+                WriteNullableNumber(writer, "matchedRuleIndex", report.Result.MatchedRuleIndex);
+                WriteNullableNumber(writer, "responseStatus", report.Result.ResponseStatus);
+            }
+
+            writer.WriteEndObject();
+        }
+
+        private static void WriteNullableNumber(Utf8JsonWriter writer, string name, int? value)
+        {
+            if (value is int number)
+            {
+                writer.WriteNumber(name, number);
+            }
+            else
+            {
+                writer.WriteNull(name);
+            }
         }
 
         private static void WriteDoctor(Utf8JsonWriter writer, CliDoctorReport doctor)

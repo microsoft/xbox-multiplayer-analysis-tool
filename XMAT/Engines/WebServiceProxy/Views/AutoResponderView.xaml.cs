@@ -5,18 +5,18 @@
 using System;
 using System.Globalization;
 using System.IO;
-using System.Linq;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using Microsoft.Win32;
 using XMAT.WebServiceCapture.Models;
-using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.WebServiceCapture
 {
     public partial class AutoResponderView : UserControl
     {
+        private AutoResponderMatchMode _newRuleMatchMode = AutoResponderMatchMode.LegacyGlob;
+
         public static readonly DependencyProperty RulesProperty = DependencyProperty.Register(
             nameof(Rules), typeof(AutoResponderRules), typeof(AutoResponderView));
         public static readonly DependencyProperty SelectedCaptureProperty = DependencyProperty.Register(
@@ -66,6 +66,7 @@ namespace XMAT.WebServiceCapture
             BodyBox.Text = preset.BodyText;
             Base64Box.IsChecked = false;
             DelayBox.Text = preset.DelayMilliseconds.ToString(CultureInfo.InvariantCulture);
+            _newRuleMatchMode = AutoResponderMatchMode.LegacyGlob;
         }
 
         private void RuleList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -79,21 +80,23 @@ namespace XMAT.WebServiceCapture
             HeadersBox.Text = rule.HeadersText;
             BodyBox.Text = rule.BodyText;
             Base64Box.IsChecked = rule.BodyIsBase64;
+            _newRuleMatchMode = rule.MatchMode;
             ErrorText.Text = string.Empty;
         }
 
-        private AutoResponderRule ReadRule()
+        private AutoResponderRule ReadRule(Guid? id = null, AutoResponderMatchMode matchMode = AutoResponderMatchMode.LegacyGlob, bool enabled = true)
         {
             if (!int.TryParse(StatusBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int status) ||
                 !int.TryParse(DelayBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int delay))
                 throw new ArgumentException(Text("AUTORESPONDER_INVALID_NUMBER"));
-            return new AutoResponderRule(PatternBox.Text, MethodBox.Text.Trim(), status, HeadersBox.Text, BodyBox.Text, delay, Base64Box.IsChecked == true);
+            return new AutoResponderRule(PatternBox.Text, MethodBox.Text.Trim(), status, HeadersBox.Text, BodyBox.Text, delay,
+                Base64Box.IsChecked == true, matchMode, enabled, id);
         }
 
         private void Add_Click(object sender, RoutedEventArgs e)
         {
             if (Rules == null) return;
-            try { Rules.Add(ReadRule()); ErrorText.Text = string.Empty; }
+            try { Rules.Add(ReadRule(matchMode: _newRuleMatchMode)); ErrorText.Text = string.Empty; }
             catch (ArgumentException ex) { ErrorText.Text = ex.Message; }
         }
 
@@ -103,7 +106,7 @@ namespace XMAT.WebServiceCapture
             { ErrorText.Text = Text("AUTORESPONDER_SELECT_RULE"); return; }
             try
             {
-                AutoResponderRule updated = ReadRule();
+                AutoResponderRule updated = ReadRule(selected.Id, selected.MatchMode, selected.Enabled);
                 Rules.Replace(selected, updated);
                 RuleList.SelectedItem = updated;
                 ErrorText.Text = string.Empty;
@@ -134,32 +137,22 @@ namespace XMAT.WebServiceCapture
         private void CapturedResponse_Click(object sender, RoutedEventArgs e)
         {
             ProxyConnectionModel capture = SelectedCapture;
-            if (capture == null || string.IsNullOrEmpty(capture.ResponseLineAndHeaders) || capture.IsResponseStreaming ||
-                capture.ResponseBodyTruncatedAt != 0 || capture.ResponseBody == null || capture.ResponseBody.Length > 1024 * 1024)
-            { ErrorText.Text = Text("AUTORESPONDER_CAPTURE_INVALID"); return; }
-            string[] lines = capture.ResponseLineAndHeaders.Split("\r\n");
-            if (lines.Skip(1).Any(line => line.StartsWith("Transfer-Encoding:", StringComparison.OrdinalIgnoreCase)))
-            { ErrorText.Text = Text("AUTORESPONDER_CAPTURE_FRAMED"); return; }
-            var capturedHeaders = new HeaderCollection();
-            foreach (string line in lines.Skip(1))
+            if (!AutoResponderRule.TryCreateFromCapturedResponse(capture, out AutoResponderRule rule, out bool hasTransferEncoding))
             {
-                int colon = line.IndexOf(':');
-                if (colon > 0) capturedHeaders.Add(line[..colon], line[(colon + 1)..].Trim());
+                ErrorText.Text = Text(hasTransferEncoding ? "AUTORESPONDER_CAPTURE_FRAMED" : "AUTORESPONDER_CAPTURE_INVALID");
+                return;
             }
-            var connectionHeaders = ProxyHeaderUtilities.GetConnectionHeaderNames(capturedHeaders);
-            var headers = new StringBuilder();
-            foreach (string line in lines.Skip(1))
-            {
-                int colon = line.IndexOf(':');
-                if (colon <= 0) continue;
-                string name = line[..colon];
-                if (name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) || ProxyHeaderUtilities.IsHopByHopHeader(name, connectionHeaders)) continue;
-                headers.AppendLine(line);
-            }
-            StatusBox.Text = capture.Status;
-            HeadersBox.Text = headers.ToString();
-            BodyBox.Text = Convert.ToBase64String(capture.ResponseBody);
-            Base64Box.IsChecked = true;
+            // A capture-derived draft must not overwrite an unrelated selection.
+            RuleList.SelectedItem = null;
+            ScenarioBox.SelectedIndex = 0;
+            PatternBox.Text = rule.Pattern;
+            MethodBox.Text = rule.Method;
+            StatusBox.Text = rule.Status.ToString(CultureInfo.InvariantCulture);
+            DelayBox.Text = "0";
+            HeadersBox.Text = rule.HeadersText;
+            BodyBox.Text = rule.BodyText;
+            Base64Box.IsChecked = rule.BodyIsBase64;
+            _newRuleMatchMode = rule.MatchMode;
             ErrorText.Text = Text("AUTORESPONDER_CAPTURE_LOADED");
         }
 

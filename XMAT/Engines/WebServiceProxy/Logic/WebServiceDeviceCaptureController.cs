@@ -3039,6 +3039,9 @@ namespace XMAT.WebServiceCapture
                     response.FirstLineAndHeaders),
                 new FieldValue<string>(WebProxyCaptureSchema.ResponseTrailers, response.Trailers.ToString()),
                 new FieldValue<long>(WebProxyCaptureSchema.ResponseBodyTruncatedAt, response.CaptureTruncatedAt),
+                new FieldValue<string>(
+                    WebProxyCaptureSchema.ResponseInterventionField,
+                    responseEvent.CaptureIntervention.ToStoredValue()),
             };
             if (!_storedResponseBodies.TryGetValue(response, out byte[] stored) || !ReferenceEquals(stored, body))
             {

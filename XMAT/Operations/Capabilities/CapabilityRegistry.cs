@@ -18,10 +18,13 @@ namespace XMAT.Operations.Capabilities
         internal const string MarkCaptureTextOperation = "XMAT.Operations.CaptureFiles.MarkCaptureTextOperation";
         internal const string FilterCaptureSessionsOperation = "XMAT.Operations.Captures.FilterCaptureSessionsOperation";
         internal const string ExportCaptureSessionsOperation = "XMAT.Operations.Export.ExportCaptureSessionsOperation";
+        internal const string AutoResponderRulesOperation = "XMAT.Operations.AutoResponder.AutoResponderRulesOperation";
         internal const string CaptureProxyRoute =
-            "capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] " +
+            "capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] " +
             "[--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N] " +
             "[--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]";
+        internal const string CaptureAutoResponderRoute =
+            "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE";
 
         private const string Owner = "XMAT-021";
         private const string MainWindowXaml = "Windows/MainWindow.xaml";
@@ -209,6 +212,10 @@ namespace XMAT.Operations.Capabilities
                     EnumValue(CaptureTypeEnum, "WebProxy"),
                 }),
             Capability.Supported(
+                "capture.break-request", "Pause an exact loopback request in a local terminal", "S10",
+                cli: "capture --port N --duration-seconds N --out FILE --break-request URL",
+                operation: "XMAT.Operations.Captures.CaptureProxyOperation"),
+            Capability.Supported(
                 "capture.generic", "Capture an explicit-proxy (generic) device", "S5",
                 cli: CaptureProxyRoute,
                 operation: "XMAT.Operations.Captures.CaptureProxyOperation",
@@ -285,8 +292,10 @@ namespace XMAT.Operations.Capabilities
             Capability.Planned(
                 "script.validate", "Validate a capture script without running it", "S8a", Owner,
                 gui: new[] { Command(ScriptCommandsPrefix + "ValidateScript") }),
-            Capability.Planned(
-                "capture.auto-responder", "Mock proxy responses with ordered rules", "S8a", Owner,
+            Capability.Supported(
+                "capture.auto-responder", "Mock proxy responses with ordered rules", "S10",
+                cli: CaptureAutoResponderRoute,
+                operation: "XMAT.Operations.Captures.CaptureProxyOperation",
                 gui: new[]
                 {
                     Click(AutoResponderXaml, "Add_Click"),
@@ -297,6 +306,23 @@ namespace XMAT.Operations.Capabilities
                     Click(AutoResponderXaml, "Save_Click"),
                     Click(AutoResponderXaml, "Load_Click"),
                 }),
+            Capability.Supported(
+                "autoresponder.rules.import-saz", "Preview or save disabled response rules from a SAZ archive", "S10",
+                cli: "autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]",
+                operation: "XMAT.Operations.AutoResponder.AutoResponderSazImportOperation", gui: null),
+            Capability.Supported(
+                "autoresponder.rules.offline",
+                "Validate AutoResponder rules and test their first-match behavior without sending requests",
+                "S10",
+                cli: "autoresponder validate RULES_FILE",
+                operation: AutoResponderRulesOperation,
+                gui: null) with
+                {
+                   AdditionalCliRoutes = new[]
+                   {
+                       "autoresponder test RULES_FILE --url URL [--method METHOD]",
+                   },
+                },
             // The lists last only for the session, but they change what the proxy captures, so they are not
             // presentation.
             Capability.Planned(

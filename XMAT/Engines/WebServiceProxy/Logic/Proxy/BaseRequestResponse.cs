@@ -6,6 +6,7 @@ using System;
 using System.ComponentModel;
 using System.ComponentModel.DataAnnotations;
 using System.Text;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -103,6 +104,8 @@ namespace XMAT.WebServiceCapture.Proxy
         // When the body passed the capture limit, BodyBytes keeps only its first
         // CaptureTruncatedAt bytes and the full body was still forwarded; 0 when complete.
         internal int CaptureTruncatedAt { get; set; }
+
+        internal ResponseIntervention Intervention { get; set; } = ResponseIntervention.Unknown;
 
         public override string FirstLineAndHeaders { get => RefreshFirstLineAndHeaders($"{Version} {Status} {StatusDescription}"); }
     }

@@ -32,6 +32,7 @@ namespace XMAT.Tests.Proxy
                 Find<TextBox>(view, "StatusBox").Text = "503";
                 Click(view, "UpdateButton");
                 Assert.Equal(503, Assert.Single(rules.Items).Status);
+                Assert.Equal(added.Id, Assert.Single(rules.Items).Id);
                 Find<CheckBox>(view, "EnabledBox").IsChecked = false;
                 Assert.Null(rules.Match("GET", new Uri("https://example.com/api/a")));
             });
@@ -56,7 +57,53 @@ namespace XMAT.Tests.Proxy
                 Assert.DoesNotContain("Content-Length", headers);
                 Assert.Equal("AP8=", Find<TextBox>(view, "BodyBox").Text);
                 Assert.True(Find<CheckBox>(view, "Base64Box").IsChecked);
+                Click(view, "AddButton");
+
+                AutoResponderRule rule = Assert.Single(view.Rules.Items);
+                Assert.Equal(AutoResponderMatchMode.Exact, rule.MatchMode);
+                Assert.Equal("GET", rule.Method);
+                Assert.Equal("https://example.com/", rule.Pattern);
+                Assert.NotNull(view.Rules.Match("GET", new Uri("https://example.com/")));
+                Assert.Null(view.Rules.Match("GET", new Uri("https://example.com/other")));
             });
+        }
+
+        [Fact]
+        public void CapturedResponse_RejectsFramedAndInconsistentResponses()
+        {
+            var framed = new ProxyConnectionModel(1, "200", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "GET", "/", "GET / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n",
+                new byte[] { 0, 255 }, "127.0.0.1");
+            var inconsistent = new ProxyConnectionModel(2, "201", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "GET", "/", "GET / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                new byte[] { 0, 255 }, "127.0.0.1");
+            var uninspectable = new ProxyConnectionModel(3, "200", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "GET", "/", "GET / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                new byte[] { 0, 255 }, "127.0.0.1");
+            uninspectable.SetHeaderProvenance(XMAT.DataAbstractionLayer.HeaderProvenance.Uninspectable);
+            var oversized = new ProxyConnectionModel(4, "200", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "GET", "/", "GET / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                new byte[1024 * 1024 + 1], "127.0.0.1");
+            var wildcardMethod = new ProxyConnectionModel(5, "200", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "*", "/", "* / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                Array.Empty<byte>(), "127.0.0.1");
+            var connectMethod = new ProxyConnectionModel(6, "200", DateTime.Now, TimeSpan.Zero,
+                "https", "example.com", "CONNECT", "/", "CONNECT / HTTP/1.1\r\n", Array.Empty<byte>(),
+                "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                Array.Empty<byte>(), "127.0.0.1");
+
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(framed, out _, out bool hasTransferEncoding));
+            Assert.True(hasTransferEncoding);
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(inconsistent, out _, out _));
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(uninspectable, out _, out _));
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(oversized, out _, out _));
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(wildcardMethod, out _, out _));
+            Assert.False(AutoResponderRule.TryCreateFromCapturedResponse(connectMethod, out _, out _));
         }
 
         private static T Find<T>(AutoResponderView view, string name) where T : FrameworkElement =>

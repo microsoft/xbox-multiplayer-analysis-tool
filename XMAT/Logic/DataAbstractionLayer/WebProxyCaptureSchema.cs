@@ -27,6 +27,66 @@ namespace XMAT.DataAbstractionLayer
         Uninspectable = 1,
     }
 
+    internal enum ResponseInterventionKind
+    {
+        Unknown = -1,
+        None = 0,
+        AutoResponder = 1,
+        ProxyGenerated = 2,
+        AutoResponderMiss = 3,
+        BreakpointAborted = 4,
+        BreakpointExpired = 5,
+        BreakpointLimit = 6,
+    }
+
+    internal readonly record struct ResponseIntervention(
+        ResponseInterventionKind Kind,
+        Guid? RuleId = null)
+    {
+        internal static ResponseIntervention Unknown => new(ResponseInterventionKind.Unknown);
+        internal static ResponseIntervention None => new(ResponseInterventionKind.None);
+        internal static ResponseIntervention ProxyGenerated => new(ResponseInterventionKind.ProxyGenerated);
+        internal static ResponseIntervention AutoResponderMiss => new(ResponseInterventionKind.AutoResponderMiss);
+
+        internal static ResponseIntervention ForAutoResponder(Guid ruleId) =>
+            ruleId == Guid.Empty
+                ? throw new ArgumentException("A responder rule ID is required.", nameof(ruleId))
+                : new(ResponseInterventionKind.AutoResponder, ruleId);
+
+        internal string ToStoredValue() => Kind switch
+        {
+            ResponseInterventionKind.None => "none",
+            ResponseInterventionKind.ProxyGenerated => "proxy-generated",
+            ResponseInterventionKind.AutoResponderMiss => "auto-responder-miss",
+            ResponseInterventionKind.BreakpointAborted => "breakpoint-aborted",
+            ResponseInterventionKind.BreakpointExpired => "breakpoint-expired",
+            ResponseInterventionKind.BreakpointLimit => "breakpoint-limit",
+            ResponseInterventionKind.AutoResponder when RuleId is Guid ruleId && ruleId != Guid.Empty =>
+                $"auto-responder:{ruleId:D}",
+            _ => string.Empty,
+        };
+
+        internal static ResponseIntervention ParseStoredValue(string value)
+        {
+            if (string.Equals(value, "none", StringComparison.Ordinal))
+                return None;
+            if (string.Equals(value, "proxy-generated", StringComparison.Ordinal))
+                return ProxyGenerated;
+            if (string.Equals(value, "auto-responder-miss", StringComparison.Ordinal))
+                return AutoResponderMiss;
+            if (value == "breakpoint-aborted") return new(ResponseInterventionKind.BreakpointAborted);
+            if (value == "breakpoint-expired") return new(ResponseInterventionKind.BreakpointExpired);
+            if (value == "breakpoint-limit") return new(ResponseInterventionKind.BreakpointLimit);
+            const string AutoResponderPrefix = "auto-responder:";
+            if (value != null &&
+                value.StartsWith(AutoResponderPrefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(value.AsSpan(AutoResponderPrefix.Length), "D", out Guid ruleId) &&
+                ruleId != Guid.Empty)
+                return ForAutoResponder(ruleId);
+            return Unknown;
+        }
+    }
+
     internal static class WebProxyCaptureSchema
     {
         internal const string ClientProcessName = "ClientProcessName";
@@ -35,6 +95,7 @@ namespace XMAT.DataAbstractionLayer
         internal const string ClientProcessStatus = "ClientProcessStatus";
         internal const string ResponseTrailers = "ResponseTrailers";
         internal const string ResponseBodyTruncatedAt = "ResponseBodyTruncatedAt";
+        internal const string ResponseInterventionField = "ResponseIntervention";
         internal const string HeadersUninspectable = "HeadersUninspectable";
 
         internal static IReadOnlyList<IField> Fields { get; } =
@@ -63,6 +124,7 @@ namespace XMAT.DataAbstractionLayer
                     new Field<string>(ClientProcessStatus),
                     new Field<string>(ResponseTrailers),
                     new Field<long>(ResponseBodyTruncatedAt),
+                    new Field<string>(ResponseInterventionField),
                     new Field<long>(HeadersUninspectable),
                 });
 
@@ -80,6 +142,12 @@ namespace XMAT.DataAbstractionLayer
                 truncatedAt > 0
                 ? truncatedAt
                 : 0;
+
+        internal static ResponseIntervention ReadResponseIntervention(IDataRecord record) =>
+            record is IOptionalTypedDataRecord optional &&
+                optional.TryReadString(ResponseInterventionField, out string intervention)
+                ? ResponseIntervention.ParseStoredValue(intervention)
+                : ResponseIntervention.Unknown;
 
         // The stored HeadersUninspectable value: -1, 0 or 1 (HeaderProvenance). A capture saved before the column existed,
         // or a row without the field, has an unknown history. NULL or any other stored value can't be trusted, so it

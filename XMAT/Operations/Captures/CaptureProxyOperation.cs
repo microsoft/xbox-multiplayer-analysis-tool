@@ -16,6 +16,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
+using XMAT.Operations.AutoResponder;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Export;
 using XMAT.WebServiceCapture.Models;
@@ -25,12 +26,16 @@ namespace XMAT.Operations.Captures
 {
     internal sealed record CaptureProxyRequest(
         int Port, int DurationSeconds, string OutputPath, NetworkShapingPlan Shaping,
-        string RootPfx = null, IPAddress ListenAddress = null);
+        string RootPfx = null, IPAddress ListenAddress = null, string AutoResponderFilePath = null);
 
     internal sealed record CaptureProxyResult(long Records, PublishedCapture Publication, NetworkShapingMetadata Shaping);
 
     internal sealed class CaptureProxyOperation : IOperation<CaptureProxyRequest, CaptureProxyResult>
     {
+        private readonly BreakpointCoordinator _breakpoints;
+
+        internal CaptureProxyOperation(BreakpointCoordinator breakpoints = null) => _breakpoints = breakpoints;
+
         public async Task<OperationResult<CaptureProxyResult>> ExecuteAsync(
             CaptureProxyRequest request, OperationContext context, CancellationToken cancellationToken)
         {
@@ -43,6 +48,22 @@ namespace XMAT.Operations.Captures
                 {
                     return invalid;
                 }
+                AutoResponderRuleSet autoResponderRules = null;
+                if (request.AutoResponderFilePath != null)
+                {
+                    OperationResult<AutoResponderRuleSet> loaded = await Task.Run(
+                        () => AutoResponderRuleFileReader.Read(request.AutoResponderFilePath, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                    if (!loaded.Succeeded)
+                    {
+                        return new OperationResult<CaptureProxyResult>(
+                            loaded.Outcome,
+                            null,
+                            loaded.Diagnostics);
+                    }
+                    autoResponderRules = loaded.Value;
+                }
+
                 X509Certificate2 authority;
                 try
                 {
@@ -65,7 +86,8 @@ namespace XMAT.Operations.Captures
                     }
                     using (certificates)
                     {
-                        return await CaptureAsync(request, certificates, context, cancellationToken).ConfigureAwait(false);
+                        return await CaptureAsync(
+                            request, autoResponderRules, certificates, context, cancellationToken).ConfigureAwait(false);
                     }
                 }
             }
@@ -118,8 +140,8 @@ namespace XMAT.Operations.Captures
                 : null;
         }
 
-        private static async Task<OperationResult<CaptureProxyResult>> CaptureAsync(
-            CaptureProxyRequest request, CertificateManager certificates,
+        private async Task<OperationResult<CaptureProxyResult>> CaptureAsync(
+            CaptureProxyRequest request, AutoResponderRuleSet autoResponderRules, CertificateManager certificates,
             OperationContext context, CancellationToken cancellationToken)
         {
             long records = 0;
@@ -143,6 +165,12 @@ namespace XMAT.Operations.Captures
                         {
                             ResponseStreaming = new ResponseStreamingOptions(),
                         };
+                        if (autoResponderRules != null)
+                        {
+                            var rules = new AutoResponderRules();
+                            rules.ApplyImport(autoResponderRules);
+                            proxy.AutoResponder = rules;
+                        }
                         if (request.RootPfx == null)
                         {
                             diagnostics.Add(new OperationDiagnostic(
@@ -182,6 +210,8 @@ namespace XMAT.Operations.Captures
                                     DisableHttp3 = request.RootPfx == null,
                                     LogFilePath = log,
                                     CurrentLogLevel = LogLevel.NONE,
+                                    RequestBreakpoints = _breakpoints,
+                                    BreakpointCaptureEnding = running.Token,
                                     Shaping = shaping,
                                     BodyTimeoutSeconds = request.Shaping.BodyTimeoutSeconds,
                                 }, token).ConfigureAwait(false);
@@ -191,12 +221,11 @@ namespace XMAT.Operations.Captures
                                 listenUnavailable = true;
                                 throw;
                             }
+                            running.CancelAfter(TimeSpan.FromSeconds(request.DurationSeconds));
                             context.Progress.Report(new OperationProgress("capture.listening", request.Port));
                             schedule = ScheduleAsync(shaping, request.Shaping, diagnostics, running.Token);
-                            Task duration = Task.Delay(TimeSpan.FromSeconds(request.DurationSeconds), token);
-                            Task finished = await Task.WhenAny(duration, recorder.Failure.Task, schedule).ConfigureAwait(false);
-                            await finished.ConfigureAwait(false);
-                            if (finished == recorder.Failure.Task)
+                            // The shared deadline revokes decisions/sends independently of schedule cleanup.
+                            if (await Task.WhenAny(recorder.Failure.Task, schedule).ConfigureAwait(false) == recorder.Failure.Task)
                             {
                                 throw new InvalidOperationException("Capture recording failed or reached its safety limit.");
                             }

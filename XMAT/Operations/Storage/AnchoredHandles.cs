@@ -254,6 +254,12 @@ namespace XMAT.Operations.Storage
             return duplicate;
         }
 
+        // A read-only snapshot of a regular local file. Never follow the final entry or share writes/deletion.
+        internal static SafeFileHandle OpenInputFile(SafeFileHandle parent, string name) =>
+            Open(parent, name, ReadData | ReadAttributes | Synchronize, ShareRead, FileOpen,
+                NonDirectoryFile | SynchronousIoNonAlert | OpenReparsePoint, null, out int status)
+                ?? throw Failure("The input file could not be opened.", status);
+
         // Opens one existing child relative to a held folder, as itself and synchronously. It can be read and written but
         // never deleted, and it shares reads and writes but not deletion. Null when the name is absent.
         internal static SafeFileHandle OpenExistingFile(

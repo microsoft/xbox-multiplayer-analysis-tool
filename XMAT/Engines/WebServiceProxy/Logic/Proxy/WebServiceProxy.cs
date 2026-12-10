@@ -32,6 +32,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public int BodyTimeoutSeconds { get; set; }
         public IPAddress ListenAddress { get; set; }
         public bool DisableHttp3 { get; set; }
+        internal BreakpointCoordinator RequestBreakpoints { get; set; }
+        internal CancellationToken BreakpointCaptureEnding { get; set; }
     }
 
     internal class WebServiceProxy : IWebServiceProxy
@@ -193,6 +195,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal BypassListModel BypassList { get; set; }
         internal AutoResponderRules AutoResponder { get; set; } = new();
+        internal BreakpointCoordinator RequestBreakpoints { get; private set; }
         internal ClientProcessResolver ProcessResolver { get; set; } = ClientProcessResolverHost.Shared;
         internal Guid RunId => _runId;
 
@@ -486,7 +489,9 @@ namespace XMAT.WebServiceCapture.Proxy
 
                     // Created before Starting is published so a stop that arrives during startup
                     // always has a token to cancel.
-                    _cts = new CancellationTokenSource();
+                    _cts = options.RequestBreakpoints != null && options.BreakpointCaptureEnding.CanBeCanceled
+                        ? CancellationTokenSource.CreateLinkedTokenSource(options.BreakpointCaptureEnding)
+                        : new CancellationTokenSource();
                     SetState(ProxyState.Starting);
                     FaultException = null;
                     AbortedConnectionCount = 0;
@@ -545,6 +550,11 @@ namespace XMAT.WebServiceCapture.Proxy
             }
 
             Reset();
+            if (options.RequestBreakpoints != null)
+            {
+                options.RequestBreakpoints.ClaimForRun(options.ListenAddress, options.BreakpointCaptureEnding);
+                RequestBreakpoints = options.RequestBreakpoints;
+            }
 
             using var startCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -833,6 +843,8 @@ namespace XMAT.WebServiceCapture.Proxy
             var totalStopwatch = Stopwatch.StartNew();
             List<Exception> disposalFailures = new();
             await CancelRunAsync().ConfigureAwait(false);
+            if (RequestBreakpoints != null)
+                await RequestBreakpoints.StopAcceptingAndDrainAsync().ConfigureAwait(false);
 
             // One budget covers both hosts. When it expires the hosts abort what is left.
             using var budget = new CancellationTokenSource();
@@ -876,6 +888,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
             _httpClient?.Dispose();
             _httpClient = null;
+            RequestBreakpoints = null;
             _cts?.Dispose();
             _cts = null;
             DisposeStreamedResponseFinalization();

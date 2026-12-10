@@ -215,6 +215,8 @@ namespace XMAT.DataAbstractionLayer
                     [WebProxyCaptureSchema.ResponseTrailers] = Text(WebProxyCaptureSchema.ResponseTrailers),
                     [WebProxyCaptureSchema.ResponseBodyTruncatedAt] =
                         Integer(WebProxyCaptureSchema.ResponseBodyTruncatedAt),
+                    [WebProxyCaptureSchema.ResponseInterventionField] =
+                        Text(WebProxyCaptureSchema.ResponseInterventionField),
                     [WebProxyCaptureSchema.HeadersUninspectable] =
                         Integer(WebProxyCaptureSchema.HeadersUninspectable),
                 };

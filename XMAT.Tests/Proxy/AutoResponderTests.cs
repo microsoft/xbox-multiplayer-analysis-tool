@@ -2,9 +2,12 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
-using System.Net;
+using System.Collections.Specialized;
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
 using System.Text;
+using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -17,6 +20,40 @@ namespace XMAT.Tests.Proxy
     public class AutoResponderTests
     {
         [Fact]
+        public void Matcher_MatchesWithoutAResponseDefinition()
+        {
+            var matcher = new AutoResponderMatcher("https://*.example.test/Case/*", "POST");
+
+            Assert.True(matcher.Matches("post", new Uri("https://api.example.test/Case/item")));
+            Assert.False(matcher.Matches("GET", new Uri("https://api.example.test/Case/item")));
+            Assert.False(matcher.Matches("POST", new Uri("https://api.example.test/case/item")));
+            Assert.False(matcher.Matches("POST", new Uri("https://unrelated.test/Case/item")));
+        }
+
+        [Theory]
+        [InlineData(null, "GET", "pattern")]
+        [InlineData("", "GET", "pattern")]
+        [InlineData("file:///example.test/path", "GET", "pattern")]
+        [InlineData("ftp://example.test/path", "GET", "pattern")]
+        [InlineData("https://example.test/\r\nInjected", "GET", "pattern")]
+        [InlineData("https://example.test/", null, "method")]
+        [InlineData("https://example.test/", "", "method")]
+        [InlineData("https://example.test/", "GET POST", "method")]
+        public void Matcher_ValidatesWithoutAResponseDefinition(string pattern, string method, string parameter)
+        {
+            var error = Assert.Throws<ArgumentException>(() => new AutoResponderMatcher(pattern, method));
+            Assert.Equal(parameter, error.ParamName);
+        }
+
+        [Fact]
+        public void Matcher_RejectsOverlongPatternsBeforeCompiling()
+        {
+            var error = Assert.Throws<ArgumentException>(() =>
+                new AutoResponderMatcher("https://example.test/" + new string('a', 2048), "GET"));
+            Assert.Equal("pattern", error.ParamName);
+        }
+
+        [Fact]
         public void Rules_MatchMethodAndAbsoluteUrlInOrder()
         {
             var rules = new AutoResponderRules();
@@ -28,6 +65,301 @@ namespace XMAT.Tests.Proxy
             Assert.Null(rules.Match("POST", new Uri("https://another.example/api/item")));
             rules.Remove(rules.Items[0]);
             Assert.Equal(503, rules.Match("POST", new Uri("https://example.com/api/item")).Status);
+        }
+
+        [Fact]
+        public void Rules_PublishChangesForAddReplaceRemoveAndImport()
+        {
+            var rules = new AutoResponderRules();
+            var first = new AutoResponderRule("https://example.com/*", "*", 429, "", "", 0);
+            var second = new AutoResponderRule("https://example.com/*", "*", 503, "", "", 0);
+            var replacement = new AutoResponderRule("https://example.com/*", "*", 401, "", "", 0, id: first.Id);
+            var imported = new AutoResponderRules();
+            var importedRule = new AutoResponderRule("https://example.com/*", "*", 204, "", "", 0);
+            var url = new Uri("https://example.com/");
+            AutoResponderRule published = null;
+            ((INotifyPropertyChanged)rules.Items).PropertyChanged += (_, _) =>
+                Assert.Same(published, rules.Match("GET", url));
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+                Assert.Same(published, rules.Match("GET", url));
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, args) =>
+            {
+                if (args.Action == NotifyCollectionChangedAction.Replace)
+                    Assert.Same(published, rules.Match("GET", url));
+            };
+
+            rules.Add(first);
+            published = first;
+            rules.Add(second);
+            Assert.Same(first, rules.Match("GET", new Uri("https://example.com/")));
+
+            rules.Replace(first, replacement);
+            published = replacement;
+            Assert.Same(replacement, rules.Match("GET", new Uri("https://example.com/")));
+            Assert.Equal(first.Id, replacement.Id);
+
+            rules.Remove(replacement);
+            published = second;
+            Assert.Same(second, rules.Match("GET", new Uri("https://example.com/")));
+
+            imported.Add(importedRule);
+            rules.Import(imported.Export());
+            AutoResponderRule restored = Assert.Single(rules.Items);
+            published = restored;
+            Assert.Equal(importedRule.Status, restored.Status);
+            Assert.Same(restored, rules.Match("GET", url));
+
+            rules.Import(new AutoResponderRules().Export());
+            published = null;
+            Assert.Null(rules.Match("GET", url));
+        }
+
+        [Fact]
+        public void Rules_RejectDuplicateIdsWithoutChangingThePublishedList()
+        {
+            var rules = new AutoResponderRules();
+            var first = new AutoResponderRule("https://example.test/one", "GET", 200, "", "", 0);
+            var duplicate = new AutoResponderRule("https://example.test/two", "GET", 200, "", "", 0, id: first.Id);
+            rules.Add(first);
+
+            Assert.Throws<ArgumentException>(() => rules.Add(duplicate));
+            Assert.Same(first, Assert.Single(rules.Items));
+            Assert.Same(first, rules.Match("GET", new Uri("https://example.test/one")));
+        }
+
+        [Fact]
+        public void Rules_MatchRemainsCurrentWhenANotificationThrows()
+        {
+            var rules = new AutoResponderRules();
+            var rule = new AutoResponderRule("https://example.test/*", "*", 429, "", "", 0);
+            var url = new Uri("https://example.test/");
+            rules.Add(rule);
+            Assert.Same(rule, rules.Match("GET", url));
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+                throw new InvalidOperationException("Synthetic observer failure.");
+
+            Assert.Throws<InvalidOperationException>(() => rules.Remove(rule));
+
+            Assert.Empty(rules.Items);
+            Assert.Null(rules.Match("GET", url));
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void Rules_MatchDoesNotAllocateARuleListPerRequest(bool enabled)
+        {
+            var rules = new AutoResponderRules { Enabled = enabled };
+            for (int i = 0; i < 128; i++)
+                rules.Add(new AutoResponderRule($"https://example.test/{i}", "POST", 200, "", "", 0));
+            var url = new Uri("https://example.test/");
+            Assert.Null(rules.Match("GET", url));
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            int misses = 0;
+            for (int i = 0; i < 2048; i++)
+                if (rules.Match("GET", url) == null) misses++;
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.Equal(2048, misses);
+            Assert.InRange(allocated, 0, 16384);
+        }
+
+        [Theory]
+        [InlineData(AutoResponderMatchMode.Exact, "https://EXAMPLE.test/Case?x=1", "https://example.test/Case?x=1", true)]
+        [InlineData(AutoResponderMatchMode.Exact, "https://example.test/Case", "https://example.test/case", false)]
+        [InlineData(AutoResponderMatchMode.Contains, "/Case?x=", "https://example.test/Case?x=1", true)]
+        [InlineData(AutoResponderMatchMode.Contains, "/case", "https://example.test/Case", false)]
+        [InlineData(AutoResponderMatchMode.Not, "/health", "https://example.test/api", true)]
+        [InlineData(AutoResponderMatchMode.Not, "/health", "https://example.test/health", false)]
+        [InlineData(AutoResponderMatchMode.Regex, @"^https://example\.test/Case/\d+$", "https://example.test/Case/42", true)]
+        [InlineData(AutoResponderMatchMode.Regex, @"^https://example\.test/Case/\d+$", "https://example.test/Case/x", false)]
+        public void Rules_TypedMatchModesUseCanonicalAbsoluteUrls(
+            AutoResponderMatchMode mode, string pattern, string requestUrl, bool expected)
+        {
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(pattern, "GET", 200, "", "", 0, matchMode: mode));
+            Assert.Equal(expected, rules.Match("GET", new Uri(requestUrl)) != null);
+            Assert.Null(rules.Match("POST", new Uri(requestUrl)));
+        }
+
+        [Fact]
+        public void RuleSets_V2StageIsInertUntilExplicitApplyAndPreservesIdentityAndOrder()
+        {
+            var source = new AutoResponderRules();
+            var exact = new AutoResponderRule("https://example.test/api", "GET", 201, "", "", 0,
+                matchMode: AutoResponderMatchMode.Exact, enabled: false);
+            var contains = new AutoResponderRule("/api", "*", 202, "", "", 0,
+                matchMode: AutoResponderMatchMode.Contains);
+            source.Add(exact);
+            source.Add(contains);
+
+            var active = new AutoResponderRules();
+            var existing = new AutoResponderRule("https://example.test/*", "*", 503, "", "", 0);
+            active.Add(existing);
+            AutoResponderRuleSet staged = active.StageImport(source.Export());
+
+            Assert.Same(existing, active.Match("GET", new Uri("https://example.test/api")));
+            Assert.Equal(2, staged.Rules.Count);
+            Assert.Equal(exact.Id, staged.Rules[0].Id);
+            Assert.Equal(contains.Id, staged.Rules[1].Id);
+
+            active.ApplyImport(staged);
+
+            Assert.Equal(new[] { exact.Id, contains.Id }, active.Items.Select(rule => rule.Id));
+            Assert.Equal(AutoResponderMatchMode.Exact, active.Items[0].MatchMode);
+            Assert.False(active.Items[0].Enabled);
+            Assert.Equal(202, active.Match("GET", new Uri("https://example.test/api")).Status);
+        }
+
+        [Fact]
+        public void RuleSets_V1RemainLegacyGlobAndInvalidV2DoesNotReplaceActiveRules()
+        {
+            const string v1 = """
+                {"version":1,"rules":[{"pattern":"https://example.test/*","method":"GET","status":200,"headers":"","body":"","delayMilliseconds":0,"bodyIsBase64":false}]}
+                """;
+            var imported = new AutoResponderRules();
+            imported.Import(v1);
+            AutoResponderRule v1Rule = Assert.Single(imported.Items);
+            Assert.Equal(AutoResponderMatchMode.LegacyGlob, v1Rule.MatchMode);
+            Assert.True(v1Rule.Enabled);
+            Assert.NotEqual(Guid.Empty, v1Rule.Id);
+
+            var active = new AutoResponderRules();
+            var existing = new AutoResponderRule("https://example.test/*", "*", 503, "", "", 0);
+            active.Add(existing);
+            var regexRule = new AutoResponderRules();
+            regexRule.Add(new AutoResponderRule("/api", "*", 200, "", "", 0, matchMode: AutoResponderMatchMode.Contains));
+            string invalid = regexRule.Export()
+                .Replace("\"pattern\": \"/api\"", "\"pattern\": \"(?<=unsafe)\"", StringComparison.Ordinal)
+                .Replace("\"matchMode\": \"Contains\"", "\"matchMode\": \"Regex\"", StringComparison.Ordinal);
+
+            Assert.Throws<ArgumentException>(() => active.StageImport(invalid));
+            Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
+
+            string unsupportedAction = regexRule.Export().Replace(
+                "\"status\": 200,", "\"status\": 200,\n      \"action\": \"drop\",", StringComparison.Ordinal);
+            Assert.Throws<ArgumentException>(() => active.StageImport(unsupportedAction));
+            Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
+        }
+
+        [Fact]
+        public void RuleSets_V2RejectsDuplicateIdsBeforeApplying()
+        {
+            var source = new AutoResponderRules();
+            source.Add(new AutoResponderRule("https://example.test/one", "GET", 200, "", "", 0));
+            source.Add(new AutoResponderRule("https://example.test/two", "GET", 201, "", "", 0));
+            string json = source.Export();
+            string firstId = source.Items[0].Id.ToString("D");
+            string secondId = source.Items[1].Id.ToString("D");
+            json = json.Replace(secondId, firstId, StringComparison.Ordinal);
+
+            var active = new AutoResponderRules();
+            var existing = new AutoResponderRule("https://example.test/*", "*", 503, "", "", 0);
+            active.Add(existing);
+
+            Assert.Throws<ArgumentException>(() => active.StageImport(json));
+            Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
+        }
+
+        [Fact]
+        public void MissPolicy_IsStagedWithRulesAndClearedByLegacyImport()
+        {
+            var rules = new AutoResponderRules();
+            var url = new Uri("http://127.0.0.1/not-matched");
+            var staged = rules.StageImport("""{"version":2,"unmatched":"local404","rules":[]}""");
+            Assert.False(rules.Evaluate("GET", url).Respond);
+            rules.ApplyImport(staged);
+            Assert.True(rules.Evaluate("GET", url).LocalMiss);
+            Assert.False(rules.Evaluate("GET", new Uri("ws://127.0.0.1/ws")).Respond);
+            var restored = new AutoResponderRules();
+            restored.Import(rules.Export());
+            Assert.True(restored.Evaluate("GET", url).LocalMiss);
+            rules.Enabled = false;
+            Assert.False(rules.Evaluate("GET", url).Respond);
+            rules.Enabled = true;
+            rules.Import("""{"version":1,"rules":[]}""");
+            Assert.False(rules.Evaluate("GET", url).Respond);
+            Assert.Throws<ArgumentException>(() => rules.StageImport("""{"version":2,"unmatched":"typo","rules":[]}"""));
+        }
+
+        [Theory]
+        [InlineData("http://127.0.0.1/next")]
+        [InlineData("//127.0.0.1/next")]
+        [InlineData("/\\other")]
+        [InlineData("/next\r\n")]
+        [InlineData("/next#fragment")]
+        public void RedirectShorthand_RejectsAnythingOtherThanAnOriginRelativePath(string path)
+        {
+            var rules = new AutoResponderRules();
+            Assert.Throws<ArgumentException>(() => rules.StageImport(RedirectFile("http://127.0.0.1/mock", path)));
+        }
+
+        private static string RedirectFile(string pattern, string path) =>
+            System.Text.Json.JsonSerializer.Serialize(new
+            {
+                version = 2, unmatched = "local404",
+                rules = new[] { new { pattern, method = "GET", id = "40dcc60d-e006-4a56-ab38-c6d78ac32212",
+                    matchMode = "Exact", enabled = true, redirectPath = path } },
+            });
+
+        [Fact]
+        public void RuleSets_ImportPublishesCompleteSnapshotEvenWhenResetObserverThrows()
+        {
+            var active = new AutoResponderRules();
+            var existing = new AutoResponderRule("https://example.test/*", "*", 503, "", "", 0);
+            active.Add(existing);
+            var incoming = new AutoResponderRules();
+            var first = new AutoResponderRule("https://example.test/*", "GET", 201, "", "", 0);
+            var second = new AutoResponderRule("https://example.test/*", "POST", 202, "", "", 0);
+            incoming.Add(first);
+            incoming.Add(second);
+            AutoResponderRuleSet staged = active.StageImport(incoming.Export());
+            ((INotifyCollectionChanged)active.Items).CollectionChanged += (_, args) =>
+            {
+                if (args.Action == NotifyCollectionChangedAction.Reset)
+                    throw new InvalidOperationException("Synthetic reset observer failure.");
+            };
+
+            Assert.Throws<InvalidOperationException>(() => active.ApplyImport(staged));
+
+            Assert.Equal(2, active.Items.Count);
+            Assert.Equal(201, active.Match("GET", new Uri("https://example.test/")).Status);
+            Assert.Equal(202, active.Match("POST", new Uri("https://example.test/")).Status);
+        }
+
+        [Fact]
+        public async Task Rules_MatchesPublishedSnapshotWhileRulesChange()
+        {
+            var rules = new AutoResponderRules();
+            var first = new AutoResponderRule("https://example.com/*", "*", 429, "", "", 0);
+            var second = new AutoResponderRule("https://example.com/*", "*", 503, "", "", 0, id: first.Id);
+            rules.Add(first);
+            var url = new Uri("https://example.com/");
+            using var step = new Barrier(2);
+
+            Task writer = Task.Factory.StartNew(() =>
+            {
+                AutoResponderRule current = first;
+                for (int i = 0; i < 256; i++)
+                {
+                    Assert.True(step.SignalAndWait(TimeSpan.FromSeconds(10)));
+                    AutoResponderRule next = ReferenceEquals(current, first) ? second : first;
+                    rules.Replace(current, next);
+                    current = next;
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+            Task reader = Task.Factory.StartNew(() =>
+            {
+                for (int i = 0; i < 256; i++)
+                {
+                    Assert.True(step.SignalAndWait(TimeSpan.FromSeconds(10)));
+                    AutoResponderRule matched = rules.Match("GET", url);
+                    Assert.True(ReferenceEquals(matched, first) || ReferenceEquals(matched, second));
+                }
+            }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+            await Task.WhenAll(writer, reader);
         }
 
         [Fact]
@@ -146,7 +478,7 @@ namespace XMAT.Tests.Proxy
             restored.Import(json);
             Assert.Equal(rules.Items[0].HeadersText, Assert.Single(restored.Items).HeadersText);
             rules.Replace(rules.Items[0], new AutoResponderRule("https://example.com/", "GET", 200,
-                "X-Fill: " + new string('a', padding + 1), "", 0));
+                "X-Fill: " + new string('a', padding + 1), "", 0, id: rules.Items[0].Id));
             Assert.Throws<ArgumentException>(() => rules.Export());
         }
 
@@ -264,6 +596,34 @@ namespace XMAT.Tests.Proxy
 
         [Theory]
         [InlineData("http11")]
+        [InlineData("https2")]
+        public async Task RedirectAndLocalMiss_DoNotContactOriginAndHaveDistinctProvenance(string route)
+        {
+            (Version version, bool tls) = Route(route);
+            await using var origin = await LoopbackOrigin.StartAsync(useTls: tls);
+            using var certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = await LiveProxyCapture.StartAsync(certificate);
+            var rules = capture.Controller.AutoResponder;
+            rules.Import(RedirectFile(origin.Url("/mock"), "/next"));
+            using HttpClient client = capture.CreateClient();
+            using var request = NewRequest(HttpMethod.Get, origin.Url("/mock"), version);
+            using HttpResponseMessage response = await client.SendAsync(request);
+            // The test client follows the redirect; its follow-up GET is served by the miss policy.
+            Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            Assert.Equal("/next", response.RequestMessage.RequestUri.AbsolutePath);
+            Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+            Assert.Empty(origin.Requests);
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+            var redirect = new ProxyConnectionModel(capture.RowFor("/mock"));
+            var miss = new ProxyConnectionModel(capture.RowFor("/next"));
+            Assert.Equal("302", redirect.Status);
+            Assert.Equal(ResponseIntervention.ForAutoResponder(Assert.Single(rules.Items).Id), redirect.ResponseIntervention);
+            Assert.Equal("404", miss.Status);
+            Assert.Equal(ResponseIntervention.AutoResponderMiss, miss.ResponseIntervention);
+        }
+
+        [Theory]
+        [InlineData("http11")]
         [InlineData("https11")]
         [InlineData("https2")]
         public async Task UnmatchedAndDisabledRules_ForwardRequestsNormally(string route)
@@ -341,7 +701,8 @@ namespace XMAT.Tests.Proxy
             using var certificate = ProxyTestHarness.CreateCertificate();
             await using LiveProxyCapture capture = await LiveProxyCapture.StartAsync(certificate);
             string url = (tls ? "https" : "http") + "://mock.example/path";
-            capture.Controller.AutoResponder.Add(new AutoResponderRule(url, "GET", 503, "Content-Type: text/plain", "offline", 0));
+            var rule = new AutoResponderRule(url, "GET", 503, "Content-Type: text/plain", "offline", 0);
+            capture.Controller.AutoResponder.Add(rule);
             using HttpClient client = capture.CreateClient();
             using var request = NewRequest(HttpMethod.Get, url, version);
             using HttpResponseMessage response = await client.SendAsync(request);
@@ -352,6 +713,7 @@ namespace XMAT.Tests.Proxy
             Assert.Equal("503", row.Status);
             Assert.Equal("offline", Encoding.UTF8.GetString(row.ResponseBody));
             Assert.True(row.HasRecordedResponseTimestamp);
+            Assert.Equal(ResponseIntervention.ForAutoResponder(rule.Id), row.ResponseIntervention);
         }
 
         [Fact]

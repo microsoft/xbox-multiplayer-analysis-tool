@@ -18,6 +18,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.Extensions.Hosting;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Processes;
 using XMAT.WebServiceCapture.Models;
 
@@ -32,6 +33,8 @@ namespace XMAT.WebServiceCapture.Proxy
         private readonly WebServiceProxy _proxy;
         private readonly InitialProxyRequestReader _requestReader;
         private readonly CancellationToken _applicationStopping;
+        private readonly BreakpointCoordinator _breakpoints;
+        private readonly CancellationToken _breakpointRunStopping;
 
         internal Action<LogLevel, string> LogObserver { get; set; }
 
@@ -103,6 +106,8 @@ namespace XMAT.WebServiceCapture.Proxy
             _interceptedTunnels = interceptedTunnels;
             _logger = logger;
             _proxy = proxy;
+            _breakpoints = proxy.RequestBreakpoints;
+            if (_breakpoints != null) _breakpointRunStopping = proxy.RunCancellationToken;
             _requestReader =
                 requestReader ??
                 new InitialProxyRequestReader(
@@ -113,9 +118,9 @@ namespace XMAT.WebServiceCapture.Proxy
 
         public override async Task OnConnectedAsync(ConnectionContext connection)
         {
-            using var connectionCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                connection.ConnectionClosed,
-                _applicationStopping);
+            using var connectionCancellation = _breakpoints == null
+                ? CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, _applicationStopping)
+                : CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, _applicationStopping, _breakpointRunStopping);
             var cancellationToken = connectionCancellation.Token;
             var connectionID = _proxy.GetNextConnectionID();
             var remoteEndPoint = connection.RemoteEndPoint?.ToString() ?? "unknown";
@@ -387,10 +392,10 @@ namespace XMAT.WebServiceCapture.Proxy
 
             if (!WebSocketProxy.IsWebSocketUpgrade(request))
             {
-                var rule = _proxy.AutoResponder.Match(request.Method, uri);
-                if (rule != null)
+                var decision = _proxy.AutoResponder.Evaluate(request.Method, uri);
+                if (decision.Respond)
                 {
-                    await SendMockResponseAsync(connectionID, clientStream, request, rule, processContext, ct)
+                    await SendMockResponseAsync(connectionID, clientStream, request, decision, processContext, ct)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -430,6 +435,19 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
+            if (_breakpoints?.Matches(clientRequest.Method, uri) == true)
+            {
+                var decision = await _breakpoints.PauseAsync(clientRequest, uri, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (decision is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped) return;
+                if (decision != BreakpointWaitStatus.Resumed)
+                {
+                    var rejection = BreakpointRejection.From(decision);
+                    await WriteProxyErrorAsync(connectionID, clientStream, clientRequest, rejection.Status,
+                        rejection.Reason, processContext, true, ct, rejection.Intervention).ConfigureAwait(false);
+                    return;
+                }
+            }
             var requestMessage = new HttpRequestMessage
             {
                 Method = new HttpMethod(clientRequest.Method),
@@ -1017,11 +1035,11 @@ namespace XMAT.WebServiceCapture.Proxy
             ProxyHeaderUtilities.AllowedTrailerNames(response.Headers, trailers).ToArray();
 
         private async Task SendMockResponseAsync(
-            int connectionId, Stream clientStream, ClientRequest request, AutoResponderRule rule,
+            int connectionId, Stream clientStream, ClientRequest request, AutoResponderDecision decision,
             ClientProcessContext processContext, CancellationToken cancellationToken)
         {
-            await Task.Delay(rule.DelayMilliseconds, cancellationToken).ConfigureAwait(false);
-            ServerResponse response = rule.CreateResponse(request);
+            await Task.Delay(decision.Rule?.DelayMilliseconds ?? 0, cancellationToken).ConfigureAwait(false);
+            ServerResponse response = decision.CreateResponse(request);
             response.Headers["Connection"] = "close";
             if (string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
                 response.BodyBytes = Array.Empty<byte>();
@@ -1049,7 +1067,8 @@ namespace XMAT.WebServiceCapture.Proxy
             string reason,
             ClientProcessContext processContext,
             bool captureCompletion,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            ResponseIntervention? intervention = null)
         {
             var response = new ServerResponse
             {
@@ -1059,6 +1078,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 Status = ((int)status).ToString(CultureInfo.InvariantCulture),
                 StatusDescription = reason,
                 BodyBytes = Array.Empty<byte>(),
+                Intervention = intervention ?? ResponseIntervention.ProxyGenerated,
             };
             response.Headers["Connection"] = "close";
             response.ContentHeaders["Content-Length"] = "0";

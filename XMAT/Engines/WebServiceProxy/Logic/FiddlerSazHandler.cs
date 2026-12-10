@@ -72,6 +72,8 @@ namespace XMAT.WebServiceCapture
         // sanitized archive never carries the trailers, whose values can hold secrets.
         private const string ResponseTrailersFlag = "x-xmat-response-trailers";
         private const string ResponseBodyTruncatedAtFlag = "x-xmat-response-body-truncated-at";
+        private const string ResponseBodyOmittedFlag = "x-xmat-response-body-omitted";
+        private const string ResponseInterventionFlag = "x-xmat-response-intervention";
 
         // A session's header history (ProxyConnectionModel.HeaderProvenance) as "-1" (unknown), "0" (no known loss) or "1"
         // (uninspectable), which both archives carry so that a later import keeps it. An archive without the flag, such
@@ -356,9 +358,11 @@ namespace XMAT.WebServiceCapture
             long connectionId = id;
             string responseTrailers = string.Empty;
             long responseBodyTruncatedAt = 0;
+            ResponseIntervention responseIntervention = ResponseIntervention.Unknown;
             // Header lines this import left out could hold a secret that the other message echoes.
             headersLost |= skippedMalformedHeaderLines > 0;
             var provenanceFlags = new List<string>();
+            var interventionFlags = new List<string>();
             string exactHost = null;
             string exactPort = null;
             if (metadataText != null)
@@ -426,6 +430,14 @@ namespace XMAT.WebServiceCapture
                     {
                         provenanceFlags.Add((string)flag.Attribute("V"));
                     }
+                    else if (string.Equals(flagName, ResponseInterventionFlag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        interventionFlags.Add((string)flag.Attribute("V"));
+                    }
+                    else if (string.Equals(flagName, ResponseBodyOmittedFlag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        xmatFlags.TryAdd(ResponseBodyOmittedFlag, "1");
+                    }
                     else if (flagName != null)
                     {
                         xmatFlags.TryAdd(flagName, (string)flag.Attribute("V"));
@@ -479,6 +491,12 @@ namespace XMAT.WebServiceCapture
                 {
                     responseTrailers = trailers;
                 }
+                responseIntervention = ReadResponseIntervention(interventionFlags);
+                if (xmatFlags.ContainsKey(ResponseBodyOmittedFlag) && !string.IsNullOrEmpty(responseHeaders))
+                {
+                    responseHeaders = responseHeaders.TrimEnd('\r', '\n') + "\r\n" +
+                        RequestReplayDraft.ResponseBodyNotKeptHeader + ": unknown\r\n";
+                }
 
                 clientProcess = ReadClientProcess(processInfo, processStartTime, processStatus);
             }
@@ -503,7 +521,7 @@ namespace XMAT.WebServiceCapture
                 model.SetImportedAuthority(exactHost, exactPort);
             }
             model.SetClientProcess(clientProcess);
-            model.SetResponseCaptureDetails(responseTrailers, responseBodyTruncatedAt);
+            model.SetResponseCaptureDetails(responseTrailers, responseBodyTruncatedAt, responseIntervention);
             // What the archive carries never clears what this import observed, and an archive that carries nothing leaves
             // the history unknown even when every line read here was valid.
             model.SetHeaderProvenance(WebProxyCaptureSchema.Combine(
@@ -667,6 +685,13 @@ namespace XMAT.WebServiceCapture
                 "0" => HeaderProvenance.NoKnownLoss,
                 _ => HeaderProvenance.Uninspectable,
             };
+        }
+
+        private static ResponseIntervention ReadResponseIntervention(IReadOnlyList<string> values)
+        {
+            if (values.Count == 0 || values.Any(value => value != values[0]))
+                return ResponseIntervention.Unknown;
+            return ResponseIntervention.ParseStoredValue(values[0]);
         }
 
         // Fiddler's x-ProcessInfo holds "name:pid". A last ':' starts the id only when a positive number follows it, so a
@@ -1455,6 +1480,11 @@ namespace XMAT.WebServiceCapture
                     ResponseBodyTruncatedAtFlag,
                     Number(values, WebProxyCaptureSchema.ResponseBodyTruncatedAt));
                 string responseTrailers = Text(values, WebProxyCaptureSchema.ResponseTrailers);
+                string responseIntervention = ResponseIntervention.ParseStoredValue(
+                    Text(values, WebProxyCaptureSchema.ResponseInterventionField)).ToStoredValue();
+                metadata.SetExact(
+                    ResponseInterventionFlag,
+                    string.IsNullOrEmpty(responseIntervention) ? null : responseIntervention);
                 HeaderProvenance headerProvenance = WebProxyCaptureSchema.HeaderProvenanceOf(values);
                 // Either archive carries the session's header history, so an import keeps it.
                 metadata.SessionFlags[HeadersUninspectableFlag] =
@@ -1503,7 +1533,7 @@ namespace XMAT.WebServiceCapture
                     }
                     if (response?.BodyOmitted == true)
                     {
-                        metadata.SessionFlags["x-xmat-response-body-omitted"] = "uninspectable";
+                        metadata.SessionFlags[ResponseBodyOmittedFlag] = "uninspectable";
                     }
                 }
                 else

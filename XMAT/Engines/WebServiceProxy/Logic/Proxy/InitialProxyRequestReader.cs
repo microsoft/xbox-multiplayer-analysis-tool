@@ -882,7 +882,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     starts[2],
                     lengths[2]);
             if (!IsToken(methodSpan) ||
-                pathSpan.IsEmpty ||
+                pathSpan.IsEmpty || pathSpan.Contains('#') ||
                 (!versionSpan.SequenceEqual(
                         "HTTP/1.0") &&
                  !versionSpan.SequenceEqual(

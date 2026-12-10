@@ -1110,6 +1110,8 @@ namespace XMAT.Tests.Proxy
         [InlineData("request-tabs")]
         [InlineData("request-fourth-token")]
         [InlineData("request-version")]
+        [InlineData("request-fragment")]
+        [InlineData("request-encoded-number-sign")]
         [InlineData("content-length-whitespace")]
         [InlineData("content-length-leading-comma")]
         [InlineData("content-length-trailing-comma")]
@@ -2557,6 +2559,14 @@ namespace XMAT.Tests.Proxy
                         "Host: example.test\r\n\r\n";
                     failure =
                         ProxyRequestReadFailure.Malformed;
+                    break;
+                case "request-fragment":
+                    request = "GET /guide#section HTTP/1.1\r\nHost: localhost\r\n\r\n";
+                    failure = ProxyRequestReadFailure.Malformed;
+                    break;
+                case "request-encoded-number-sign":
+                    path = "/guide%23section";
+                    request = $"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n";
                     break;
                 case "content-length-whitespace":
                     request =

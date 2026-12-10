@@ -59,7 +59,7 @@ namespace XMAT.Tests.Operations.Analysis
 
         internal static IReadOnlyList<long> MixedGameRowIds { get; } = new long[] { 1, 2, 4, 8 };
 
-        // legacy leaves out the HeadersUninspectable column, as captures saved before XMAT recorded header history do.
+        // legacy leaves out optional metadata columns that older XMAT captures did not store.
         internal static string WriteXmatcap(
             string directory,
             string fileName,
@@ -78,7 +78,9 @@ namespace XMAT.Tests.Operations.Analysis
             // The current capture schema; each row below gives its values by column name, and a column it doesn't name
             // gets its default.
             IField[] fields = WebProxyCaptureSchema.CreateFields()
-                .Where(field => !legacy || field.Name != WebProxyCaptureSchema.HeadersUninspectable)
+                .Where(field => !legacy ||
+                    field.Name != WebProxyCaptureSchema.HeadersUninspectable &&
+                    field.Name != WebProxyCaptureSchema.ResponseInterventionField)
                 .ToArray();
             IDataTable captures = database.CreateTable(WebServiceCaptureMethod.TableName, fields);
 

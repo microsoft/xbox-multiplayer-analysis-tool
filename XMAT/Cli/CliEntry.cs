@@ -15,7 +15,8 @@ namespace XMAT.Cli
         {
             return CliApplication.RunAsync(
                 args ?? Array.Empty<string>(),
-                new CliConsole(Console.OpenStandardOutput(), Console.Error));
+                new CliConsole(Console.OpenStandardOutput(), Console.Error,
+                    Console.IsInputRedirected || Console.IsErrorRedirected ? null : CliBreakpointOperator.ReadConsoleCommandAsync));
         }
     }
 }

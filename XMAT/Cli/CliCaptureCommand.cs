@@ -25,9 +25,9 @@ namespace XMAT.Cli
 
         private static readonly HashSet<string> Options = new(StringComparer.Ordinal)
         {
-            "--port", "--duration-seconds", "--out", "--listen", "--root-pfx",
+            "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
-            "--body-timeout-seconds", "--shape-profile",
+            "--body-timeout-seconds", "--shape-profile", "--break-request",
         };
 
         private static readonly string[] Presets = { "off", "min", "avg", "exc", "broken", "disconnect" };
@@ -82,6 +82,10 @@ namespace XMAT.Cli
                 return Invalid("--listen takes an IP address, such as 127.0.0.1 or 0.0.0.0.");
             }
             arguments.Options.TryGetValue("--root-pfx", out string root);
+            arguments.Options.TryGetValue("--autoresponder", out string autoResponderFile);
+            arguments.Options.TryGetValue("--break-request", out string breakpointUrl);
+            if (breakpointUrl != null && !IPAddress.IsLoopback(address))
+                return Invalid("--break-request requires a loopback --listen address.");
             arguments.Options.TryGetValue("--shape-profile", out string file);
             if (file != null &&
                 (arguments.Options.ContainsKey("--shape") || arguments.Options.ContainsKey("--body-timeout-seconds") ||
@@ -103,8 +107,8 @@ namespace XMAT.Cli
             return CliParseResult.Success(new CliRequest(
                 command,
                 Output: output,
-                Capture: new(port, duration, output, plan, root, address),
-                ShapingProfilePath: file));
+                Capture: new(port, duration, output, plan, root, address, autoResponderFile),
+                ShapingProfilePath: file, BreakpointUrl: breakpointUrl));
         }
 
         private static CliParseResult ReadShapingPlan(CliArguments arguments, out NetworkShapingPlan plan)
@@ -254,10 +258,44 @@ namespace XMAT.Cli
                 report.Fail(failure.ExitCode, failure.Code, failure.Message);
                 return report;
             }
-            OperationResult<CaptureProxyResult> result = await new CaptureProxyOperation().ExecuteAsync(
-                capture,
-                new OperationContext(progress: new ReadyProgress(console.Error)),
-                cancellationToken).ConfigureAwait(false);
+            OperationResult<CaptureProxyResult> result;
+            if (request.BreakpointUrl == null)
+            {
+                var context = new OperationContext(progress: new ReadyProgress(console.Error));
+                result = await new CaptureProxyOperation().ExecuteAsync(capture, context, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                if (console.ReadOperatorCommand == null)
+                {
+                    report.Fail(CliExitCodes.Usage, "capture.breakpoint.terminal-required",
+                        "--break-request requires a local interactive terminal for both input and standard error.");
+                    return report;
+                }
+                BreakpointCoordinator queue;
+                try { queue = new BreakpointCoordinator(request.BreakpointUrl); }
+                catch (ArgumentException)
+                {
+                    report.Fail(CliExitCodes.Usage, "cli.usage.invalid-value",
+                        "--break-request requires an exact HTTP(S) loopback IP URL without credentials, query or fragment.");
+                    return report;
+                }
+                await using (queue)
+                using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    var context = new OperationContext(progress: new ReadyProgress(console.Error, lifetime));
+                    Task terminal = CliBreakpointOperator.RunAsync(queue, console, lifetime);
+                    try
+                    {
+                        result = await new CaptureProxyOperation(queue).ExecuteAsync(capture, context, lifetime.Token).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await lifetime.CancelAsync().ConfigureAwait(false);
+                        await terminal.ConfigureAwait(false);
+                    }
+                }
+            }
             report.Capture = result.Value;
             report.ApplyOutcome(result, "capture.failed", "Capture did not complete.");
             report.CleanupState = result.Outcome == OperationOutcome.CleanupFailed
@@ -269,7 +307,7 @@ namespace XMAT.Cli
             return report;
         }
 
-        private sealed class ReadyProgress(TextWriter error) : IProgress<OperationProgress>
+        private sealed class ReadyProgress(TextWriter error, CancellationTokenSource requiredTerminal = null) : IProgress<OperationProgress>
         {
             public void Report(OperationProgress progress)
             {
@@ -280,10 +318,10 @@ namespace XMAT.Cli
                         error.WriteLine("xmat: explicit proxy listening; capture ends at the requested duration.");
                         error.Flush();
                     }
-                    catch (Exception ex) when (ex is IOException or ObjectDisposedException)
+                    catch (Exception ex) when (ex is IOException or ObjectDisposedException ||
+                        requiredTerminal != null && ex is InvalidOperationException)
                     {
-                        // A closed progress stream must not interrupt capture or its cleanup.
-                        return;
+                        requiredTerminal?.Cancel();
                     }
                 }
             }

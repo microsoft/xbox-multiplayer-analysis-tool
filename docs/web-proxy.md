@@ -233,6 +233,13 @@ The [foreground CLI command and timed JSON schedules](cli.md#foreground-proxy-ca
 without changing system settings or requiring a driver.
 Developers extending this feature can use the [maintainer guide](network-shaping-design.md).
 
+## Pause a loopback request in the terminal
+
+For a local test service, [`xmat capture --break-request URL`](cli.md) pauses a matching request **before** it
+reaches the service, but only if policy and AutoResponder would otherwise forward it. A human in the capture
+terminal can resume it unchanged or abort it. Timeouts and queue limits return local errors; stopping the capture
+never resumes a pause. This is a foreground CLI feature, not a desktop request editor or a response breakpoint.
+
 ## Mock responses with AutoResponder
 
 In a live web capture, open **AutoResponder** to respond to matching HTTP requests
@@ -246,18 +253,58 @@ The starter scenarios fill the editor with a 429 throttling response, 401
 authentication failure with a `Basic realm="XMAT"` challenge, 503 service failure, or a 200 response delayed by five
 seconds. Adjust the fields before adding the rule. A delay can trigger a client's
 timeout but does not itself simulate a disconnect. **Update selected** replaces a
-rule without changing its position. **Use selected response** copies a complete
-captured response into the editor; responses with transfer-encoding or truncated
-bodies cannot be copied. **Load body file** loads bytes as Base64, so binary bodies
+rule without changing its position. **Use selected response** starts a new draft for
+the captured method and exact URL. Review the URL, headers (especially `Set-Cookie`)
+and body before choosing **Add rule**. Incomplete, omitted, truncated, transfer-encoded
+or trailer-bearing responses cannot be copied. **Load body file** loads bytes as Base64, so binary bodies
 are preserved. Content-Length and connection-specific headers are managed by XMAT.
+
+To preview a local archive offline, run `xmat autoresponder import-saz INPUT.saz`.
+It reports only a count. Add `--out FILE --include-sensitive` to save a new private
+JSON file containing the exact URLs and response content, not request headers or bodies.
+The files are not sanitized: review before sharing, and explicitly set `enabled: true`
+only on the rules you want to use. No rule is activated by import. Sessions retain
+archive frame order; if any session cannot be converted, no output is written.
+Limits: 128 sessions, 8 MiB each for the archive and total expanded data, 2 MiB per entry,
+1 MiB per response body, and 4 MiB for the resulting JSON.
 
 Rules apply per capture, run after request scripts and the block list, and do not
 apply to bypassed TLS connections or WebSocket upgrades. Mock responses are recorded
-in the capture; response scripts do not run on them. Rules are not saved with captures
+in the capture; response scripts do not run on them. Captures distinguish a response
+created by an AutoResponder rule (including its rule ID) from a generic proxy-generated
+response. Older captures without this metadata remain unknown rather than being
+classified as ordinary origin responses. Rules are not saved with captures
 or active after restarting XMAT: use **Save rules** and **Load rules** to reuse them.
 Saved files can contain sensitive headers and bodies; review them before sharing.
 Bodies are limited to 1 MiB, rule files to 4 MiB, and each set to 128 rules. Loading
-replaces the current set and can immediately affect matching traffic.
+replaces the current set after confirmation and can immediately affect matching traffic.
+
+For headless foreground capture, pass the saved rules with
+`xmat capture --port PORT --duration-seconds SECONDS --out FILE.xmatcap --autoresponder RULES_FILE`.
+The file is validated and staged before the listener starts. The CLI uses the shared matcher and records mock
+responses, but does not load GUI scripts or GUI policy state; TLS rules apply only when the explicit CA supplied
+with `--root-pfx` is trusted by the client and XMAT can intercept the connection.
+
+Rule files written by this version use format version 2. They retain each rule's
+stable ID, match mode and enabled state. Version 1 files remain readable as ordered
+legacy-glob rules. The matcher also supports `Exact` (canonical absolute URL),
+`Contains` and `Not` (ordinal literal search in the absolute URL), and `Regex`
+(a bounded, non-backtracking regular expression over the absolute URL). Method
+matching is case-insensitive in every mode; URL path and query text remain
+case-sensitive. Regex patterns are limited to 512 characters and unsupported
+constructs are rejected. The current editor continues to create legacy-glob rules;
+when it edits a loaded rule, its existing mode, enabled state and ID are preserved.
+
+In version 2, omit `unmatched` (or use `"unmatched": "passthrough"`) for normal forwarding.
+Choose `"unmatched": "local404"` to return an empty 404 for every eligible request with no matching enabled rule,
+even when the list is empty. The capture records `auto-responder-miss` rather than a rule ID.
+Disabling AutoResponder also disables this policy. It is not a network block list: opaque TLS and WebSockets are unaffected.
+
+To redirect a client, a version 2 rule can specify `"redirectPath": "/next"` instead of `status`, `headers` and `body`.
+XMAT returns a 302 with that same-origin `Location`; it never fetches the destination. A client that follows it
+makes a separate request. Use a single leading slash, no fragment and no substitutions. Saving the rule expands
+the shorthand into its equivalent status and header. This path restriction applies to the shorthand, not to
+custom response headers on ordinary rules.
 
 ## Inspect requests and responses
 

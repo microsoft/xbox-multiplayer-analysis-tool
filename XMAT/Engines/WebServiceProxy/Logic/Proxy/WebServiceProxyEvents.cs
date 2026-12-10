@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using XMAT.DataAbstractionLayer;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
@@ -64,6 +65,18 @@ namespace XMAT.WebServiceCapture.Proxy
 
         // XMAT generated and already committed this response; capture it without response scripting.
         internal bool ProxyGenerated { get; set; }
+
+        internal ResponseIntervention CaptureIntervention
+        {
+            get
+            {
+                if (Response != null && Response.Intervention.Kind != ResponseInterventionKind.Unknown)
+                    return Response.Intervention;
+                return ProxyGenerated
+                    ? ResponseIntervention.ProxyGenerated
+                    : ResponseIntervention.None;
+            }
+        }
     }
 
     public class ConnectionClosedEventArgs : EventArgs

@@ -132,7 +132,9 @@ namespace XMAT.Tests.Operations.Export
             using var directory = new ExportTestDirectory();
             string source = directory.PathOf("streamed.saz");
             ProxyConnectionModel streamed = ProcessCaptures.ExportRecord(1);
-            streamed.SetResponseCaptureDetails("x-checksum: abc123\r\n", 16);
+            Guid ruleId = Guid.NewGuid();
+            ResponseIntervention intervention = ResponseIntervention.ForAutoResponder(ruleId);
+            streamed.SetResponseCaptureDetails("x-checksum: abc123\r\n", 16, intervention);
             SazArchive.Write(source, new[] { streamed });
             string output = directory.PathOf("streamed.xmatcap");
 
@@ -155,6 +157,34 @@ namespace XMAT.Tests.Operations.Export
             var model = new ProxyConnectionModel(
                 Assert.Single(capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords));
             Assert.Equal(("x-checksum: abc123\r\n", 16L), (model.ResponseTrailers, model.ResponseBodyTruncatedAt));
+            Assert.Equal(intervention, model.ResponseIntervention);
+        }
+
+        [Fact]
+        public async Task BreakpointOutcomesSurviveNativeAndSanitizedArchiveExport()
+        {
+            using var directory = new ExportTestDirectory();
+            string source = directory.PathOf("source.saz");
+            string native = directory.PathOf("saved.xmatcap");
+            string sanitized = directory.PathOf("sanitized.saz");
+            string[] reasons = ["breakpoint-aborted", "breakpoint-expired", "breakpoint-limit"];
+            var records = reasons.Select((reason, index) =>
+            {
+                var row = ProcessCaptures.ExportRecord(index + 1);
+                row.SetResponseCaptureDetails(string.Empty, 0, ResponseIntervention.ParseStoredValue(reason));
+                return row;
+            }).ToArray();
+            SazArchive.Write(source, records);
+
+            await ExportFileAsync(source, CaptureExportFormat.Xmatcap, native);
+            using (var database = new SqLtReadonlyDatabase(native))
+            {
+                var rows = database.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords;
+                Assert.Equal(reasons, rows.Select(row => row.Str(WebProxyCaptureSchema.ResponseInterventionField)));
+            }
+            await ExportFileAsync(native, CaptureExportFormat.SanitizedSaz, sanitized);
+            var restored = FiddlerSazHandler.ImportSazFile(sanitized, CancellationToken.None);
+            Assert.Equal(reasons, restored.Select(row => row.ResponseIntervention.ToStoredValue()));
         }
 
         // A plain Fiddler archive whose malformed header line could hold a secret: xmat export marks the session, keeps the

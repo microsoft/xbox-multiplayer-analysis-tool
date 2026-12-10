@@ -109,6 +109,7 @@ namespace XMAT.Tests.Operations.Captures
             var row = Assert.Single(saved.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
             Assert.Equal(response.CaptureTruncatedAt, WebProxyCaptureSchema.ReadResponseBodyTruncatedAt(row));
             Assert.Equal(response.Trailers.ToString(), WebProxyCaptureSchema.ReadResponseTrailers(row));
+            Assert.Equal(ResponseIntervention.None, WebProxyCaptureSchema.ReadResponseIntervention(row));
             Assert.Equal(HeaderProvenance.NoKnownLoss, WebProxyCaptureSchema.ReadHeaderProvenance(row));
             Assert.Equal(response.BodyBytes, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
         }

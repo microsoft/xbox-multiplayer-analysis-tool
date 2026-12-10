@@ -28,7 +28,7 @@ namespace XMAT.Tests
                 BindingFlags.NonPublic).Invoke(method, null);
 
             IFieldDefinition[] fields = method.WebProxyConnectionsTable.Dataset.FieldDefs.ToArray();
-            Assert.Equal(23, fields.Length);
+            Assert.Equal(24, fields.Length);
             Assert.Collection(
                 fields.Skip(16),
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessName, FieldValueType.String),
@@ -37,7 +37,28 @@ namespace XMAT.Tests
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessStatus, FieldValueType.String),
                 field => AssertField(field, WebProxyCaptureSchema.ResponseTrailers, FieldValueType.String),
                 field => AssertField(field, WebProxyCaptureSchema.ResponseBodyTruncatedAt, FieldValueType.Integer),
+                field => AssertField(field, WebProxyCaptureSchema.ResponseInterventionField, FieldValueType.String),
                 field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer));
+        }
+
+        [Theory]
+        [InlineData("none", "None")]
+        [InlineData("proxy-generated", "ProxyGenerated")]
+        public void ResponseIntervention_ParsesKnownStates(string serialized, string expected)
+        {
+            Assert.Equal(expected, ResponseIntervention.ParseStoredValue(serialized).Kind.ToString());
+        }
+
+        [Fact]
+        public void ResponseIntervention_PreservesAutoResponderRuleIdentityAndUnknownLegacyValues()
+        {
+            Guid ruleId = Guid.NewGuid();
+
+            Assert.Equal(
+                ResponseIntervention.ForAutoResponder(ruleId),
+                ResponseIntervention.ParseStoredValue($"auto-responder:{ruleId:D}"));
+            Assert.Equal(ResponseInterventionKind.Unknown, ResponseIntervention.ParseStoredValue(null).Kind);
+            Assert.Equal(ResponseInterventionKind.Unknown, ResponseIntervention.ParseStoredValue("invalid").Kind);
         }
 
         private static void AssertField(IFieldDefinition field, string name, FieldValueType type)

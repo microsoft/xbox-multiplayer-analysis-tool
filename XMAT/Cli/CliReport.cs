@@ -13,6 +13,7 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
+using XMAT.Operations.AutoResponder;
 
 namespace XMAT.Cli
 {
@@ -104,6 +105,19 @@ namespace XMAT.Cli
         internal string OutputSha256 { get; set; }
 
         internal MarkCaptureTextCounts Counts { get; set; }
+    }
+
+    // Data-free allow-listed summary of offline AutoResponder validation/testing.
+    internal sealed class CliAutoResponderReport
+    {
+        internal static CliAutoResponderReport From(CliRequest request) =>
+            new() { Operation = request.AutoResponderImport != null
+                ? (request.AutoResponderImport.Output == null ? "preview-saz" : "import-saz")
+                : (request.AutoResponderRules.TestUrl != null ? "test" : "validate") };
+
+        internal string Operation { get; private init; }
+
+        internal AutoResponderRulesResult Result { get; set; }
     }
 
     internal sealed class CliDoctorReport
@@ -278,6 +292,8 @@ namespace XMAT.Cli
 
         internal CliMarkCaptureTextReport MarkCaptureText { get; set; }
 
+        internal CliAutoResponderReport AutoResponder { get; set; }
+
         internal IReadOnlyList<CliCommandHelp> Commands { get; set; }
 
         internal string Version { get; set; }
@@ -383,6 +399,10 @@ namespace XMAT.Cli
                         MaxInputMib =
                             parsed.Request.MaxInputMib,
                     };
+            }
+            else if (parsed is { Succeeded: true, Request.Command: CliCommands.AutoResponder })
+            {
+                report.AutoResponder = CliAutoResponderReport.From(parsed.Request);
             }
 
             report.Fail(CliExitCodes.Internal, "cli.internal", "xmat stopped because of an internal error.");
