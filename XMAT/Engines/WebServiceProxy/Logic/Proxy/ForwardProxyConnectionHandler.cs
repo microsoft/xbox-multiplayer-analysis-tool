@@ -1527,14 +1527,12 @@ namespace XMAT.WebServiceCapture.Proxy
             return ReadAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
         }
 
-        public override async Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
-        {
-            await _writer.WriteAsync(buffer.AsMemory(offset, count), cancellationToken).ConfigureAwait(false);
-        }
+        public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+            WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
 
         public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
         {
-            await _writer.WriteAsync(buffer, cancellationToken).ConfigureAwait(false);
+            CheckOutput(await _writer.WriteAsync(buffer, cancellationToken).ConfigureAwait(false), cancellationToken);
         }
 
         public override void Write(byte[] buffer, int offset, int count)
@@ -1544,7 +1542,17 @@ namespace XMAT.WebServiceCapture.Proxy
 
         public override async Task FlushAsync(CancellationToken cancellationToken)
         {
-            await _writer.FlushAsync(cancellationToken).ConfigureAwait(false);
+            CheckOutput(await _writer.FlushAsync(cancellationToken).ConfigureAwait(false), cancellationToken);
+        }
+
+        private static void CheckOutput(FlushResult result, CancellationToken cancellationToken)
+        {
+            // PipeWriter can signal a closed reader or an interrupted flush without throwing.
+            if (result.IsCanceled || result.IsCompleted)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                throw new IOException("The proxy output pipe did not accept the flush.");
+            }
         }
 
         public override void Flush()
