@@ -203,7 +203,8 @@ parallel uploads share the bandwidth and can take longer. No deadline is automat
 Native captures record profiles and timestamped changes. SAZ export adds an XMAT-specific
 `xmat/network-shaping.json` manifest and session flags; sanitized exports retain the same identifier-free history.
 Export includes history only for devices whose rows are actually written. Analysis displays a warning because
-timing and rate findings can be affected, and CLI summaries include `networkShaping`. Importing a capture **never
+timing and rate findings can be affected, and CLI summaries include `networkShaping`. The desktop report links to
+the recorded history even if you turned shaping off before saving the capture. Importing a capture **never
 turns shaping on**. A SAZ combining several listeners retains anonymous histories, not identifying device labels;
 other SAZ tools may ignore or discard this extension. History is capped at 4096 changes per live controller; at
 the cap, new shaping or Broken changes are refused, but Disconnect and then Off are still accepted and recorded.
