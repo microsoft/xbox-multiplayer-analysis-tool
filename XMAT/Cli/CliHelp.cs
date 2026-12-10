@@ -128,6 +128,8 @@ namespace XMAT.Cli
                 yield return "--break-request URL pauses requests to one exact loopback IP URL after mock rules. Requires a local";
                 yield return "terminal and loopback listener. Type resume ID or abort ID; EOF cancels capture without publishing.";
                 yield return "Only request numbers and body sizes are shown. Pauses expire after 30 seconds without forwarding.";
+                yield return "Alternatively, --break-mock-response URL pauses only replies produced by --autoresponder, before";
+                yield return "writing to the client. Resume sends the unchanged mock; a passthrough request is not paused.";
                 yield return "Only intercepted traffic is matched; HTTPS inspection still requires the explicit trusted --root-pfx.";
                 yield return "Duration is 1-86400 seconds. The 120-second upload deadline can be explicitly set to 1-1800.";
                 yield return "Ctrl+C cancels and publishes nothing, like analyze/export; normal duration expiry saves the capture.";

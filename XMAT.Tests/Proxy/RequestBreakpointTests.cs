@@ -5,6 +5,8 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
+using System.Collections.Concurrent;
+using XMAT.DataAbstractionLayer;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.Proxy.ResponseStreamingTests;
@@ -76,6 +78,79 @@ namespace XMAT.Tests.Proxy
                 await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.SendAsync(vetoed, limit.Token));
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(2, origin.Requests.Count);
+            }
+            finally { await proxy.StopProxyAsync(); File.Delete(log); }
+        }
+
+        [Theory]
+        [InlineData("http11")]
+        [InlineData("https11")]
+        [InlineData("https2")]
+        public async Task MockWaitsBeforeHeadersAndRecordsOnlyTheReplyWritten(string route)
+        {
+            (Version version, bool tls) = Route(route);
+            await using var origin = await LoopbackOrigin.StartAsync(useTls: tls);
+            string url = origin.Url("/mock");
+            using var certificate = ProxyTestHarness.CreateCertificate();
+            await using var queue = new BreakpointCoordinator(url, capacity: 1, stage: BreakpointStage.MockResponse);
+            var proxy = new WebServiceProxy(applicationDiagnostics: false) { InterceptedCertificateOverride = _ => certificate };
+            const string body = "local reply";
+            var rule = new AutoResponderRule(url, "*", 201, "X-Sample: mock", body, 0);
+            var committed = new ConcurrentQueue<(int Request, ResponseIntervention Outcome)>();
+            proxy.ReceivedWebResponse += (_, e) =>
+            {
+                if (e.ProxyGenerated && e.ResponseForwarded)
+                    committed.Enqueue((e.Request.RequestNumber, e.CaptureIntervention));
+            };
+            int port = ProxyTestHarness.GetAvailableProxyPort();
+            using var client = Client(port, certificate);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            string log = Path.GetTempFileName();
+            try
+            {
+                await proxy.StartProxyAsync(Options(port, queue, log), limit.Token);
+                proxy.AutoResponder.Add(rule);
+                using var first = NewRequest(HttpMethod.Post, url, version);
+                var waiting = client.SendAsync(first, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+                var pause = await queue.ReadNextAsync(limit.Token);
+                Assert.Equal(body.Length, pause.BodyBytes);
+                using (var other = NewRequest(HttpMethod.Get, origin.Url("/other"), version))
+                using (var passthrough = await client.SendAsync(other, limit.Token))
+                    Assert.Equal(HttpStatusCode.OK, passthrough.StatusCode);
+                using (var same = NewRequest(HttpMethod.Post, url, version))
+                using (var saturated = await client.SendAsync(same, limit.Token))
+                    Assert.Equal(HttpStatusCode.ServiceUnavailable, saturated.StatusCode);
+                Assert.False(waiting.IsCompleted);
+                Assert.DoesNotContain(committed, entry => entry.Request == pause.RequestNumber);
+                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                using var resumed = await waiting;
+                Assert.Equal(HttpStatusCode.Created, resumed.StatusCode);
+                Assert.Equal(body, await resumed.Content.ReadAsStringAsync(limit.Token));
+                Assert.Equal("mock", Assert.Single(resumed.Headers.GetValues("X-Sample")));
+
+                using var second = NewRequest(HttpMethod.Post, url, version);
+                var rejected = client.SendAsync(second, limit.Token);
+                var next = await queue.ReadNextAsync(limit.Token);
+                Assert.True(queue.TryDecide(next.Id, resume: false));
+                using var aborted = await rejected;
+                Assert.Equal(HttpStatusCode.Forbidden, aborted.StatusCode);
+                Assert.False(aborted.Headers.Contains("X-Sample"));
+                Assert.Empty(await aborted.Content.ReadAsByteArrayAsync(limit.Token));
+
+                using var last = NewRequest(HttpMethod.Post, url, version);
+                var stopping = client.SendAsync(last, HttpCompletionOption.ResponseHeadersRead, limit.Token);
+                var stale = await queue.ReadNextAsync(limit.Token);
+                await proxy.StopProxyAsync().WaitAsync(limit.Token);
+                await Assert.ThrowsAnyAsync<HttpRequestException>(() => stopping);
+                Assert.False(queue.TryDecide(stale.Id, resume: true));
+                Assert.Equal(0, queue.ActiveCount);
+                Assert.Equal(3, committed.Count);
+                Assert.Equal(ResponseIntervention.ForAutoResponder(rule.Id),
+                    Assert.Single(committed, entry => entry.Request == pause.RequestNumber).Outcome);
+                Assert.Equal(ResponseInterventionKind.BreakpointAborted,
+                    Assert.Single(committed, entry => entry.Request == next.RequestNumber).Outcome.Kind);
+                Assert.Contains(committed, entry => entry.Outcome.Kind == ResponseInterventionKind.BreakpointLimit);
+                Assert.Single(origin.Requests);
             }
             finally { await proxy.StopProxyAsync(); File.Delete(log); }
         }

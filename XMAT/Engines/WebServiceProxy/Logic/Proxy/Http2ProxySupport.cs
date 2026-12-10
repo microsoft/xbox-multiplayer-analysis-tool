@@ -517,10 +517,28 @@ namespace XMAT.WebServiceCapture.Proxy
                 {
                     await Task.Delay(decision.Rule?.DelayMilliseconds ?? 0, cancellationToken).ConfigureAwait(false);
                     ServerResponse mock = decision.CreateResponse(clientRequest);
-                    await WriteResponseAsync(context, tunnel.ConnectionId, mock, true, cancellationToken).ConfigureAwait(false);
-                    await context.Response.CompleteAsync().ConfigureAwait(false);
                     if (HttpMethods.IsHead(context.Request.Method))
                         mock.BodyBytes = Array.Empty<byte>();
+                    if (_breakpoints != null && !HttpProtocol.IsHttp3(context.Request.Protocol) &&
+                        _breakpoints.Matches(clientRequest.Method, uri, BreakpointStage.MockResponse))
+                    {
+                        var disposition = await _breakpoints.PauseAsync(clientRequest, uri, cancellationToken, mock).ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        if (disposition is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped)
+                        {
+                            context.Abort();
+                            return;
+                        }
+                        if (disposition != BreakpointWaitStatus.Resumed)
+                        {
+                            var rejection = BreakpointRejection.From(disposition);
+                            await CommitProxyResponseAsync(context, tunnel, clientRequest, rejection.Status, rejection.Reason,
+                                rejection.Intervention).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                    await WriteResponseAsync(context, tunnel.ConnectionId, mock, true, cancellationToken).ConfigureAwait(false);
+                    await context.Response.CompleteAsync().ConfigureAwait(false);
                     if (_proxy.TryRegisterStreamedResponseFinalizer(
                             tunnel.ConnectionId, clientRequest, mock, tunnel.ProcessContext,
                             out WebServiceProxy.StreamedResponseFinalizer finalizer, proxyGenerated: true))

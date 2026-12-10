@@ -168,12 +168,18 @@ nothing. Normal duration expiry saves the capture but immediately invalidates pe
 release pending requests. Redirected input or standard error is refused before listening.
 This command does not edit traffic or expose an agent control endpoint.
 
+To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` in place
+of `--break-request URL`. Rules run first. XMAT pauses a matching local reply (including a configured
+local 404) before writing its headers or body. `resume ID` sends the mock unchanged; `abort ID` sends
+an empty 403 instead. Neither contacts the origin. A rule miss configured for passthrough **can contact
+the origin** and is not paused. The terminal, exact URL, lifetime and queue limits are the same.
+
 Capture failures use stable codes and never echo paths or values:
 
 | Code | Exit | Meaning |
 |---|---|---|
 | `cli.output.exists`, `capture.output.exists` | 5 | `--out` already exists |
-| `capture.breakpoint.terminal-required` | 2 | `--break-request` lacks an interactive local input or standard error |
+| `capture.breakpoint.terminal-required` | 2 | A breakpoint lacks interactive local input or standard error |
 | `capture.output.locked` | 5 | Another program locked `--out` while publishing |
 | `cli.output.parent-missing`, `capture.output.parent-missing` | 2 / 3 | The folder that should contain `--out` does not exist |
 | `capture.listen.unavailable` | 5 | `--listen`/`--port` is in use, reserved or not assigned to this PC |
@@ -1109,6 +1115,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
 | Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE` | Supported (S10) |
+| Pause an exact loopback mock response in a local terminal (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
 | Pause an exact loopback request in a local terminal (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |

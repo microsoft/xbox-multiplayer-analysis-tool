@@ -27,7 +27,7 @@ namespace XMAT.Cli
         {
             "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
-            "--body-timeout-seconds", "--shape-profile", "--break-request",
+            "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response",
         };
 
         private static readonly string[] Presets = { "off", "min", "avg", "exc", "broken", "disconnect" };
@@ -84,8 +84,13 @@ namespace XMAT.Cli
             arguments.Options.TryGetValue("--root-pfx", out string root);
             arguments.Options.TryGetValue("--autoresponder", out string autoResponderFile);
             arguments.Options.TryGetValue("--break-request", out string breakpointUrl);
-            if (breakpointUrl != null && !IPAddress.IsLoopback(address))
-                return Invalid("--break-request requires a loopback --listen address.");
+            arguments.Options.TryGetValue("--break-mock-response", out string mockBreakpointUrl);
+            if (mockBreakpointUrl != null && breakpointUrl != null)
+                return Invalid("Choose either --break-request or --break-mock-response.");
+            if (mockBreakpointUrl != null && autoResponderFile == null)
+                return Invalid("--break-mock-response requires --autoresponder RULES_FILE.");
+            if ((breakpointUrl ?? mockBreakpointUrl) != null && !IPAddress.IsLoopback(address))
+                return Invalid("Both --break-request and --break-mock-response require a loopback --listen address.");
             arguments.Options.TryGetValue("--shape-profile", out string file);
             if (file != null &&
                 (arguments.Options.ContainsKey("--shape") || arguments.Options.ContainsKey("--body-timeout-seconds") ||
@@ -108,7 +113,8 @@ namespace XMAT.Cli
                 command,
                 Output: output,
                 Capture: new(port, duration, output, plan, root, address, autoResponderFile),
-                ShapingProfilePath: file, BreakpointUrl: breakpointUrl));
+                ShapingProfilePath: file, BreakpointUrl: breakpointUrl ?? mockBreakpointUrl,
+                BreakpointStage: mockBreakpointUrl == null ? BreakpointStage.Request : BreakpointStage.MockResponse));
         }
 
         private static CliParseResult ReadShapingPlan(CliArguments arguments, out NetworkShapingPlan plan)
@@ -266,18 +272,19 @@ namespace XMAT.Cli
             }
             else
             {
+                string option = request.BreakpointStage == BreakpointStage.Request ? "--break-request" : "--break-mock-response";
                 if (console.ReadOperatorCommand == null)
                 {
                     report.Fail(CliExitCodes.Usage, "capture.breakpoint.terminal-required",
-                        "--break-request requires a local interactive terminal for both input and standard error.");
+                        $"{option} requires a local interactive terminal for both input and standard error.");
                     return report;
                 }
                 BreakpointCoordinator queue;
-                try { queue = new BreakpointCoordinator(request.BreakpointUrl); }
+                try { queue = new BreakpointCoordinator(request.BreakpointUrl, stage: request.BreakpointStage); }
                 catch (ArgumentException)
                 {
                     report.Fail(CliExitCodes.Usage, "cli.usage.invalid-value",
-                        "--break-request requires an exact HTTP(S) loopback IP URL without credentials, query or fragment.");
+                        $"{option} requires an exact HTTP(S) loopback IP URL without credentials, query or fragment.");
                     return report;
                 }
                 await using (queue)

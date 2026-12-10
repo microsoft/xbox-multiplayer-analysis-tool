@@ -87,6 +87,24 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public async Task MockPauseChargesBothMessagesAndReportsOnlyResponseBytes()
+        {
+            await using var queue = new BreakpointCoordinator(Url, byteLimit: 7000, stage: BreakpointStage.MockResponse);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var request = new ClientRequest { BodyBytes = new byte[1500] };
+            var response = new ServerResponse { BodyBytes = new byte[1800] };
+            Assert.Equal(BreakpointWaitStatus.QueueFull, await queue.PauseAsync(request, Target, limit.Token, response));
+            Assert.Empty(queue.SnapshotPending());
+            response.BodyBytes = [1, 2, 3];
+            var waiting = queue.PauseAsync(request, Target, limit.Token, response);
+            Assert.Equal(new BreakpointPauseSummary(request.RequestNumber, 3, BreakpointStage.MockResponse),
+                Assert.Single(queue.SnapshotPending()));
+            var pause = await queue.ReadNextAsync(limit.Token);
+            Assert.True(queue.TryDecide(pause.Id, resume: false));
+            Assert.Equal(BreakpointWaitStatus.Aborted, await waiting);
+        }
+
+        [Fact]
         public async Task PauseCanBeResumedExactlyOnce()
         {
             await using var coordinator = new BreakpointCoordinator(

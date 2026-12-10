@@ -395,7 +395,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 var decision = _proxy.AutoResponder.Evaluate(request.Method, uri);
                 if (decision.Respond)
                 {
-                    await SendMockResponseAsync(connectionID, clientStream, request, decision, processContext, ct)
+                    await SendMockResponseAsync(connectionID, clientStream, request, uri, decision, processContext, ct)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -1035,7 +1035,7 @@ namespace XMAT.WebServiceCapture.Proxy
             ProxyHeaderUtilities.AllowedTrailerNames(response.Headers, trailers).ToArray();
 
         private async Task SendMockResponseAsync(
-            int connectionId, Stream clientStream, ClientRequest request, AutoResponderDecision decision,
+            int connectionId, Stream clientStream, ClientRequest request, Uri uri, AutoResponderDecision decision,
             ClientProcessContext processContext, CancellationToken cancellationToken)
         {
             await Task.Delay(decision.Rule?.DelayMilliseconds ?? 0, cancellationToken).ConfigureAwait(false);
@@ -1043,6 +1043,19 @@ namespace XMAT.WebServiceCapture.Proxy
             response.Headers["Connection"] = "close";
             if (string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
                 response.BodyBytes = Array.Empty<byte>();
+            if (_breakpoints?.Matches(request.Method, uri, BreakpointStage.MockResponse) == true)
+            {
+                var disposition = await _breakpoints.PauseAsync(request, uri, cancellationToken, response).ConfigureAwait(false);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (disposition is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped) return;
+                if (disposition != BreakpointWaitStatus.Resumed)
+                {
+                    var rejection = BreakpointRejection.From(disposition);
+                    await WriteProxyErrorAsync(connectionId, clientStream, request, rejection.Status, rejection.Reason,
+                        processContext, true, cancellationToken, rejection.Intervention).ConfigureAwait(false);
+                    return;
+                }
+            }
             try
             {
                 await clientStream.WriteAsync(response.ToByteArray(), cancellationToken).ConfigureAwait(false);

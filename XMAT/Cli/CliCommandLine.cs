@@ -61,7 +61,8 @@ namespace XMAT.Cli
         string ShapingProfilePath = null,
         AutoResponderRulesRequest AutoResponderRules = null,
         AutoResponderSazImportRequest AutoResponderImport = null,
-        string BreakpointUrl = null);
+        string BreakpointUrl = null,
+        BreakpointStage BreakpointStage = BreakpointStage.Request);
 
     // What xmat replay, compose and save-request send or save, as their command lines give it. Headers and RemoveHeaders
     // keep the order they were given in; BodyFile and RequestFile are read when the run starts. Selection is the --request

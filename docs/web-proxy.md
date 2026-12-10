@@ -238,7 +238,9 @@ Developers extending this feature can use the [maintainer guide](network-shaping
 For a local test service, [`xmat capture --break-request URL`](cli.md) pauses a matching request **before** it
 reaches the service, but only if policy and AutoResponder would otherwise forward it. A human in the capture
 terminal can resume it unchanged or abort it. Timeouts and queue limits return local errors; stopping the capture
-never resumes a pause. This is a foreground CLI feature, not a desktop request editor or a response breakpoint.
+never resumes a pause. To pause an AutoResponder reply instead, use `--break-mock-response URL` with
+`--autoresponder RULES_FILE`. It waits before sending the mock, and never pauses a passthrough request.
+Both are foreground terminal actions, not a desktop editor or an agent release operation.
 
 ## Mock responses with AutoResponder
 

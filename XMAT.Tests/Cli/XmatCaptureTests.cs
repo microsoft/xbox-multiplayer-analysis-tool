@@ -33,6 +33,9 @@ namespace XMAT.Tests.Cli
         [InlineData("--body-timeout-seconds 1801", "cli.usage.invalid-value", "--body-timeout-seconds")]
         [InlineData("--listen secret-canary", "cli.usage.invalid-value", "--listen")]
         [InlineData("--listen 0.0.0.0 --break-request http://127.0.0.1/secret-canary", "cli.usage.invalid-value", "--break-request")]
+        [InlineData("--break-mock-response secret-canary", "cli.usage.invalid-value", "--autoresponder")]
+        [InlineData("--break-request secret-canary --break-mock-response secret-canary", "cli.usage.invalid-value", "--break-mock-response")]
+        [InlineData("--autoresponder rules.json --listen 0.0.0.0 --break-mock-response secret-canary", "cli.usage.invalid-value", "--listen")]
         [InlineData("--latency-ms 50 --jitter-ms 60", "cli.usage.invalid-value", "--jitter-ms")]
         [InlineData("--down-kbps 1000001", "cli.usage.invalid-value", "--down-kbps")]
         public void InvalidCaptureOptionsAreDataFreeAndCannotStartAListener(string options, string code, string option)
@@ -547,13 +550,17 @@ namespace XMAT.Tests.Cli
 
         private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 
-        [Fact]
-        public async Task RedirectedBreakpointCommandRefusesBeforeListening()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task RedirectedBreakpointCommandRefusesBeforeListening(bool mock)
         {
             using var directory = new CliTestDirectory();
             int port = AvailablePort();
-            XmatRun run = await XmatProcess.RunAsync(directory.Root, "capture", "--port", port.ToString(),
-                "--duration-seconds", "1", "--out", "capture.xmatcap", "--break-request", "http://127.0.0.1/secret-canary");
+            string[] args = ["capture", "--port", port.ToString(), "--duration-seconds", "1", "--out", "capture.xmatcap",
+                mock ? "--break-mock-response" : "--break-request", "http://127.0.0.1/secret-canary"];
+            if (mock) args = [.. args, "--autoresponder", "rules.json"];
+            XmatRun run = await XmatProcess.RunAsync(directory.Root, args);
             CliAssert.ExitCode(2, run);
             Assert.Equal(new[] { "capture.breakpoint.terminal-required" }, run.ErrorCodes());
             Assert.DoesNotContain("secret-canary", run.Stdout + run.Stderr);
@@ -619,10 +626,13 @@ namespace XMAT.Tests.Cli
         }
 
         [Theory]
-        [InlineData("decide")]
-        [InlineData("eof")]
-        [InlineData("expiry")]
-        public async Task TerminalBreakpointDecisionsAndCaptureEndReachForegroundCapture(string action)
+        [InlineData("decide", false)]
+        [InlineData("eof", false)]
+        [InlineData("expiry", false)]
+        [InlineData("decide", true)]
+        [InlineData("eof", true)]
+        [InlineData("expiry", true)]
+        public async Task TerminalBreakpointDecisionsAndCaptureEndReachForegroundCapture(string action, bool mock)
         {
             using var directory = new CliTestDirectory();
             await using var origin = await LoopbackOrigin.StartAsync();
@@ -634,8 +644,19 @@ namespace XMAT.Tests.Cli
             using var stdout = new MemoryStream();
             var commands = Channel.CreateUnbounded<string>();
             var console = new CliConsole(stdout, TextWriter.Synchronized(notices), token => commands.Reader.ReadAsync(token));
-            var parsed = CliCommandLine.Parse(new[] { "capture", "--port", port.ToString(), "--duration-seconds",
-                action == "eof" ? "60" : "4", "--out", output, "--break-request", url });
+            string[] args = ["capture", "--port", port.ToString(), "--duration-seconds",
+                action == "eof" ? "60" : "4", "--out", output, mock ? "--break-mock-response" : "--break-request", url];
+            const string mockBody = "synthetic held reply";
+            var rule = new AutoResponderRule(url, "POST", 201, "", mockBody, 0);
+            if (mock)
+            {
+                var rules = new AutoResponderRules();
+                rules.Add(rule);
+                string path = Path.Join(directory.Root, "rules.json");
+                File.WriteAllText(path, rules.Export());
+                args = [.. args, "--autoresponder", path];
+            }
+            var parsed = CliCommandLine.Parse(args);
             Assert.True(parsed.Succeeded);
             Task<CliReport> run = CliCaptureCommand.RunAsync(parsed.Request, "test", console, limit.Token);
             try
@@ -651,8 +672,15 @@ namespace XMAT.Tests.Cli
                     await Assert.ThrowsAnyAsync<HttpRequestException>(() => first);
                     Assert.Equal(action == "eof" ? CliExitCodes.Cancelled : 0, (await run.WaitAsync(limit.Token)).ExitCode);
                     Assert.Empty(origin.Requests);
-                    if (action == "eof") Assert.Empty(directory.Entries());
-                    else Assert.True(File.Exists(output));
+                    if (action == "eof")
+                        Assert.Equal(mock ? new[] { "rules.json" } : Array.Empty<string>(), directory.Entries());
+                    else
+                    {
+                        using var capture = new SqLtReadonlyDatabase(output);
+                        var row = Assert.Single(capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+                        Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp)));
+                        Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
+                    }
                 }
                 else
                 {
@@ -662,15 +690,28 @@ namespace XMAT.Tests.Cli
                     Guid next = await notices.Paused.Reader.ReadAsync(limit.Token);
                     commands.Writer.TryWrite($"resume {id:N}");
                     commands.Writer.TryWrite($"resume {next:N}");
-                    using (var response = await second) Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-                    Assert.Single(origin.Requests);
+                    using (var response = await second)
+                    {
+                        Assert.Equal(mock ? HttpStatusCode.Created : HttpStatusCode.OK, response.StatusCode);
+                        if (mock) Assert.Equal(mockBody, await response.Content.ReadAsStringAsync(limit.Token));
+                    }
+                    if (mock) Assert.Empty(origin.Requests);
+                    else Assert.Single(origin.Requests);
                     Assert.Equal(0, (await run.WaitAsync(limit.Token)).ExitCode);
                     using var capture = new SqLtReadonlyDatabase(output);
-                    var rows = capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords;
+                    var rows = capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords.ToArray();
                     Assert.Contains(rows, row => row.Str(WebProxyCaptureSchema.ResponseInterventionField) == "breakpoint-aborted");
+                    if (mock)
+                    {
+                        var delivered = Assert.Single(rows, row =>
+                            WebProxyCaptureSchema.ReadResponseIntervention(row) == ResponseIntervention.ForAutoResponder(rule.Id));
+                        Assert.Equal(Convert.ToBase64String(Encoding.UTF8.GetBytes(mockBody)),
+                            delivered.Str(WebServiceCaptureMethod.FieldKey_ResponseBody));
+                    }
                     Assert.Contains("no such pending pause", notices.ToString());
                 }
                 Assert.DoesNotContain("secret-canary", notices.ToString());
+                Assert.DoesNotContain(mockBody, notices.ToString());
                 AssertListenerReleased(port);
             }
             finally

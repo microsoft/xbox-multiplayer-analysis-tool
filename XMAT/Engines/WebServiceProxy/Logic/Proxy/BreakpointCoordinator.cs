@@ -13,6 +13,7 @@ using XMAT.WebServiceCapture.Models;
 namespace XMAT.WebServiceCapture.Proxy
 {
     internal enum BreakpointWaitStatus { Resumed, Aborted, TimedOut, Cancelled, QueueFull, Stopped }
+    internal enum BreakpointStage { Request, MockResponse }
 
     internal static class BreakpointRejection
     {
@@ -28,7 +29,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
     // The operator uses the ID to address a decision. Read-only observers do not receive it.
     internal sealed record BreakpointPause(Guid Id, int RequestNumber, int BodyBytes);
-    internal readonly record struct BreakpointPauseSummary(int RequestNumber, int BodyBytes);
+    internal readonly record struct BreakpointPauseSummary(int RequestNumber, int BodyBytes, BreakpointStage Stage = BreakpointStage.Request);
 
     internal sealed class BreakpointCoordinator : IAsyncDisposable
     {
@@ -59,7 +60,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal BreakpointCoordinator(
             string exactUrl, int capacity = MaximumQueueCapacity, TimeSpan? maximumPause = null,
-            long byteLimit = MaximumRetainedBytes, TimeProvider clock = null)
+            long byteLimit = MaximumRetainedBytes, TimeProvider clock = null, BreakpointStage stage = BreakpointStage.Request)
         {
             _matcher = new AutoResponderMatcher(exactUrl, "*", AutoResponderMatchMode.Exact);
             var uri = new Uri(_matcher.Pattern);
@@ -76,16 +77,19 @@ namespace XMAT.WebServiceCapture.Proxy
             _capacity = capacity;
             _byteLimit = byteLimit;
             _clock = clock ?? TimeProvider.System;
+            Stage = stage;
         }
 
-        internal bool Matches(string method, Uri uri) =>
-            !string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
+        internal BreakpointStage Stage { get; }
+
+        internal bool Matches(string method, Uri uri, BreakpointStage stage = BreakpointStage.Request) =>
+            Stage == stage && !string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
             _matcher.Matches(method, uri, effectiveHttpTarget: true);
 
         internal void ClaimForRun(IPAddress listenAddress, CancellationToken captureEnding)
         {
             if (listenAddress == null || !IPAddress.IsLoopback(listenAddress))
-                throw new ArgumentException("Request breakpoints require a loopback listener.", nameof(listenAddress));
+                throw new ArgumentException("Breakpoints require a loopback listener.", nameof(listenAddress));
             lock (_gate)
             {
                 if (!_accepting || _claimed)
@@ -108,23 +112,27 @@ namespace XMAT.WebServiceCapture.Proxy
                 foreach (Entry entry in _active.Values)
                 {
                     if (IsPending(entry))
-                        snapshot.Add(new(entry.Pause.RequestNumber, entry.Pause.BodyBytes));
+                        snapshot.Add(new(entry.Pause.RequestNumber, entry.Pause.BodyBytes, Stage));
                 }
                 return snapshot.AsReadOnly();
             }
         }
 
         // Charge the buffered message kept alive by the transport, even though no body or header is copied.
-        internal Task<BreakpointWaitStatus> PauseAsync(ClientRequest request, Uri uri, CancellationToken cancellation)
+        internal Task<BreakpointWaitStatus> PauseAsync(ClientRequest request, Uri uri, CancellationToken cancellation,
+            ServerResponse response = null)
         {
-            int body = request.BodyBytes?.Length ?? 0;
-            long charge = 2048L + body + 2L * (Length(request.Method) + Length(request.Path) +
-                Length(request.Host) + Length(request.Version) + Length(request.Scheme) +
-                Length(uri.OriginalString) + Length(uri.AbsoluteUri) + request._firstLineAndHeaders.Capacity);
-            charge += HeaderCharge(request.Headers) + HeaderCharge(request.ContentHeaders);
-            return WaitAsync(request.RequestNumber, body, charge, cancellation);
+            long charge = MessageCharge(request) + 2L * (Length(request.Method) + Length(request.Path) +
+                Length(request.Host) + Length(request.Scheme) + Length(uri.OriginalString) + Length(uri.AbsoluteUri));
+            if (response != null)
+                charge += MessageCharge(response) + HeaderCharge(response.Trailers) +
+                    2L * (Length(response.Status) + Length(response.StatusDescription));
+            return WaitAsync(request.RequestNumber, (response?.BodyBytes ?? request.BodyBytes)?.Length ?? 0, charge, cancellation);
 
             static long Length(string text) => text?.Length ?? 0;
+            static long MessageCharge(BaseRequestResponse message) =>
+                2048L + (message.BodyBytes?.Length ?? 0) + 2L * (Length(message.Version) + message._firstLineAndHeaders.Capacity) +
+                HeaderCharge(message.Headers) + HeaderCharge(message.ContentHeaders);
             static long HeaderCharge(IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
             {
                 long bytes = 0;
