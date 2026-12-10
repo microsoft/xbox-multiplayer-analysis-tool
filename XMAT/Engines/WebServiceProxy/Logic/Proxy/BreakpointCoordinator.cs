@@ -26,8 +26,9 @@ namespace XMAT.WebServiceCapture.Proxy
             };
     }
 
-    // This projection contains neither captured data nor authority to release the request.
+    // The operator uses the ID to address a decision. Read-only observers do not receive it.
     internal sealed record BreakpointPause(Guid Id, int RequestNumber, int BodyBytes);
+    internal readonly record struct BreakpointPauseSummary(int RequestNumber, int BodyBytes);
 
     internal sealed class BreakpointCoordinator : IAsyncDisposable
     {
@@ -95,6 +96,23 @@ namespace XMAT.WebServiceCapture.Proxy
         }
 
         internal int ActiveCount { get { lock (_gate) return _active.Count; } }
+
+        internal IReadOnlyList<BreakpointPauseSummary> SnapshotPending()
+        {
+            lock (_gate)
+            {
+                if (!_accepting || _captureEnding.IsCancellationRequested || _active.Count == 0)
+                    return Array.Empty<BreakpointPauseSummary>();
+
+                var snapshot = new List<BreakpointPauseSummary>(_active.Count);
+                foreach (Entry entry in _active.Values)
+                {
+                    if (IsPending(entry))
+                        snapshot.Add(new(entry.Pause.RequestNumber, entry.Pause.BodyBytes));
+                }
+                return snapshot.AsReadOnly();
+            }
+        }
 
         // Charge the buffered message kept alive by the transport, even though no body or header is copied.
         internal Task<BreakpointWaitStatus> PauseAsync(ClientRequest request, Uri uri, CancellationToken cancellation)

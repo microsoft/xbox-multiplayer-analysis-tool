@@ -30,10 +30,60 @@ namespace XMAT.Tests.Proxy
             var waiting = coordinator.PauseAsync(new ClientRequest(), Target, limit.Token);
             var pause = await coordinator.ReadNextAsync(limit.Token);
             ending.Cancel();
+            Assert.Empty(coordinator.SnapshotPending());
             Assert.False(coordinator.TryDecide(pause.Id, resume: true));
             Assert.Equal(BreakpointWaitStatus.Stopped, await coordinator.PauseAsync(new ClientRequest(), Target, limit.Token));
             await coordinator.StopAcceptingAndDrainAsync(limit.Token);
             Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
+        }
+
+        [Fact]
+        public async Task ReadingQueueMetadataDoesNotConsumeAnOperatorNoticeOrChangeAnEarlierSnapshot()
+        {
+            await using var coordinator = new BreakpointCoordinator(Url);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            const int number = 17;
+            var waiting = coordinator.PauseAsync(new ClientRequest { RequestNumber = number, BodyBytes = [1, 2, 3] },
+                Target, limit.Token);
+
+            var before = coordinator.SnapshotPending();
+            var summary = new BreakpointPauseSummary(number, 3);
+            Assert.Equal(summary, Assert.Single(before));
+            var notice = await coordinator.ReadNextAsync(limit.Token);
+            Assert.Equal(number, notice.RequestNumber);
+            Assert.Equal(summary, Assert.Single(coordinator.SnapshotPending()));
+            Assert.False(waiting.IsCompleted);
+
+            Assert.True(coordinator.TryDecide(notice.Id, resume: false));
+            Assert.Empty(coordinator.SnapshotPending());
+            Assert.Equal(summary, Assert.Single(before));
+            Assert.Equal(BreakpointWaitStatus.Aborted, await waiting);
+        }
+
+        [Fact]
+        public async Task SnapshotHidesExpiredEntriesBeforeTheirWaitCompletesAndCannotSeeAnotherCapture()
+        {
+            var clock = new ManualTimestamp();
+            await using var coordinator = new BreakpointCoordinator(Url, clock: clock);
+            await using var other = new BreakpointCoordinator(Url);
+            using var client = new CancellationTokenSource();
+            var waiting = coordinator.PauseAsync(new ClientRequest(), Target, client.Token);
+            Assert.Single(coordinator.SnapshotPending());
+            Assert.Empty(other.SnapshotPending());
+
+            clock.Advance(BreakpointCoordinator.MaximumPauseDuration);
+            Assert.Empty(coordinator.SnapshotPending());
+            Assert.False(waiting.IsCompleted);
+            client.Cancel();
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
+        }
+
+        private sealed class ManualTimestamp : TimeProvider
+        {
+            private long _timestamp;
+            public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+            public override long GetTimestamp() => _timestamp;
+            internal void Advance(TimeSpan by) => _timestamp += by.Ticks;
         }
 
         [Fact]
@@ -108,6 +158,7 @@ namespace XMAT.Tests.Proxy
             Task<BreakpointWaitStatus> first = coordinator.PauseAsync(request, Target, client.Token);
             Assert.Equal(BreakpointWaitStatus.QueueFull, await coordinator.PauseAsync(request, Target, timeout.Token));
             client.Cancel();
+            Assert.Empty(coordinator.SnapshotPending());
             Assert.Equal(BreakpointWaitStatus.Cancelled, await first);
 
             var next = coordinator.PauseAsync(request, Target, timeout.Token);
