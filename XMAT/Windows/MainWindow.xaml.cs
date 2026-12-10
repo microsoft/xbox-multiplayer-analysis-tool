@@ -109,10 +109,17 @@ namespace XMAT
                 Header = Localization.GetLocalizedString("OPTIONS_MENU")
             };
             options.Items.Add(preference);
-            menu.CommandBindings.Add(new CommandBinding(TelemetryPreferenceCommand, executed));
+            BindTelemetryPreference(menu, executed);
             menu.Items.Insert(2, options);
 #endif
         }
+
+#if XMAT_PRODUCT_TELEMETRY
+        private static void BindTelemetryPreference(Menu menu, ExecutedRoutedEventHandler executed)
+        {
+            menu.CommandBindings.Add(new CommandBinding(TelemetryPreferenceCommand, executed));
+        }
+#endif
 
         private void ChangeProxyPort_CanExecute(object sender, CanExecuteRoutedEventArgs e)
         {

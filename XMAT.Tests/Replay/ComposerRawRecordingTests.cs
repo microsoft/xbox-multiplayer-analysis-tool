@@ -41,7 +41,7 @@ namespace XMAT.Tests.Replay
             message => throw new Xunit.Sdk.XunitException("Nothing needs confirmation here: " + message);
 
         // The ways that code can register a command's handler or change a CommandBindings collection, which nothing in the
-        // product uses.
+        // product uses except the separately verified telemetry binding.
         private static readonly string[] RegistrationMembers =
         {
             "System.Windows.Input.CommandBinding::.ctor",
@@ -929,18 +929,19 @@ namespace XMAT.Tests.Replay
 
         // Compose's registration in code: nothing in the product assembly, AppCommands' initializer included, makes a
         // CommandBinding, registers a handler with CommandManager, uses its Executed or PreviewExecuted event, or changes a
-        // CommandBindings collection; and only the Connect methods that the XAML compiler generates add a CommandBinding's
-        // handlers or set its command. MainWindow's generated Connect and ScriptEditorView's generated EventSetter code are
-        // the scan's controls.
+        // CommandBindings collection, except for the exact telemetry binding verified below; and only the Connect methods
+        // that the XAML compiler generates add a CommandBinding's handlers or set its command.
         [Fact]
         public void ComposeRegistration_InCode_IsOnlyTheXamlCompilersConnect()
         {
+            VerifyTelemetryBinding();
             string product = typeof(MainWindow).Assembly.Location;
 
             IReadOnlyList<ComposeRegistrationScan.MemberUse> uses =
                 ComposeRegistrationScan.UsesOf(product, RegistrationMembers.Concat(ConnectMembers).ToArray());
 
-            Assert.DoesNotContain(uses, use => RegistrationMembers.Contains(use.Member) || !use.InGeneratedConnect);
+            Assert.DoesNotContain(uses, use =>
+                (RegistrationMembers.Contains(use.Member) || !use.InGeneratedConnect) && !IsTelemetryBinding(use.User));
             Assert.Contains(
                 new ComposeRegistrationScan.MemberUse(
                     "XMAT.MainWindow::" + ComposeRegistrationScan.ComponentConnect,
@@ -956,7 +957,8 @@ namespace XMAT.Tests.Replay
         }
 
         // Compose's registration by any other route. In the product assembly, only the Connect
-        // methods that the XAML compiler generates use the command system (CommandSystemTypes, CommandSystemOperands), so
+        // methods that the XAML compiler generates and the separately verified telemetry binding use the command system
+        // (CommandSystemTypes, CommandSystemOperands), so
         // nothing else gets an element's CommandBindings collection to change through IList or any other interface of it, or
         // makes, finds or casts a binding; no string names the command system (CommandSystemNames), as reflection or dynamic
         // code would; and only the reviewed types use reflection's execution families (ReflectionExecutionTypes,
@@ -972,6 +974,7 @@ namespace XMAT.Tests.Replay
         [Fact]
         public void ComposeRegistration_ByAnyOtherRoute_IsNowhereInTheProduct() => _application.Run(_ =>
         {
+            VerifyTelemetryBinding();
             string product = typeof(MainWindow).Assembly.Location;
 
             IReadOnlyList<ComposeRegistrationScan.OperandUse> commands =
@@ -984,7 +987,11 @@ namespace XMAT.Tests.Replay
             IReadOnlyList<ComposeRegistrationScan.CommandBindingsMention> mentions =
                 ComposeRegistrationScan.CommandBindingsMentions();
 
-            Assert.DoesNotContain(commands, use => !use.InGeneratedConnect);
+            Assert.DoesNotContain(commands, use =>
+                !use.InGeneratedConnect && !IsTelemetryBinding(use.User) && !IsTelemetryHandlerCreation(use));
+#if XMAT_PRODUCT_TELEMETRY
+            Assert.Single(commands, IsTelemetryHandlerCreation);
+#endif
             Assert.Contains(
                 new ComposeRegistrationScan.OperandUse(
                     "XMAT.MainWindow::" + ComposeRegistrationScan.ComponentConnect,
@@ -1049,6 +1056,53 @@ namespace XMAT.Tests.Replay
             Assert.DoesNotContain(mentions, mention => mention.Where != "element" || !IsCollectionElement(mention.Text));
             Assert.Contains(mentions, mention => mention.Path == MainWindowXaml && mention.Text == "Window.CommandBindings");
         });
+
+        [Fact]
+        public void TelemetryBinding_CanOnlyBindTheTelemetryCommand() => VerifyTelemetryBinding();
+
+        private static void VerifyTelemetryBinding()
+        {
+#if XMAT_PRODUCT_TELEMETRY
+            Assert.NotSame(AppCommands.ComposeRequest, MainWindow.TelemetryPreferenceCommand);
+            Assert.Equal(
+                new[]
+                {
+                    "ldarg.0",
+                    "callvirt System.Windows.UIElement::get_CommandBindings():System.Windows.Input.CommandBindingCollection",
+                    "ldsfld XMAT.MainWindow::TelemetryPreferenceCommand:System.Windows.Input.RoutedUICommand",
+                    "ldarg.1",
+                    "newobj System.Windows.Input.CommandBinding::.ctor(System.Windows.Input.ICommand,System.Windows.Input.ExecutedRoutedEventHandler):System.Void",
+                    "callvirt System.Windows.Input.CommandBindingCollection::Add(System.Windows.Input.CommandBinding):System.Int32",
+                    "pop",
+                    "ret",
+                },
+                ComposeRegistrationScan.MethodInstructions(
+                    typeof(MainWindow),
+                    "BindTelemetryPreference(System.Windows.Controls.Menu,System.Windows.Input.ExecutedRoutedEventHandler):System.Void"));
+#else
+            Assert.Null(typeof(MainWindow).GetMethod("BindTelemetryPreference",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static));
+#endif
+        }
+
+        private static bool IsTelemetryBinding(string user)
+        {
+#if XMAT_PRODUCT_TELEMETRY
+            return user == "XMAT.MainWindow::BindTelemetryPreference";
+#else
+            return false;
+#endif
+        }
+
+        private static bool IsTelemetryHandlerCreation(ComposeRegistrationScan.OperandUse use)
+        {
+#if XMAT_PRODUCT_TELEMETRY
+            return use.User == "XMAT.MainWindow::.ctor" &&
+                use.Operand == "System.Windows.Input.ExecutedRoutedEventHandler::.ctor";
+#else
+            return false;
+#endif
+        }
 
         // Compose's handler: ComposeRequest_Executed's whole instruction stream, nop left out, is one call of
         // OpenForApplication with the window itself, whose result it drops, and the compiler generated nothing for it; so
