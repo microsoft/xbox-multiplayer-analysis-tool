@@ -377,11 +377,15 @@ namespace XMAT.Operations.Capabilities
             // authentication only when allowed for the run's one origin; the replays are not captured. The composer is its
             // GUI adapter for one request, or one per number of a URL with '#' (SequenceRangeWindow).
             Capability.Supported(
+                "request.managed-replay-routes", "List active desktop capture proxy routes for explicit CLI replay", "S9",
+                cli: "replay-routes [--instance ID]"),
+            Capability.Supported(
                 "request.replay", "Replay captured requests, as captured or edited", "S9",
                 cli: "replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] " +
                     "[--verify] [--verify-diff] [--url URL | --origin URL] [--method METHOD] [--header \"NAME: VALUE\"]... " +
                     "[--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
+                    "[--managed-proxy CAPTURE_ID --allow-managed-proxy] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
                     "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] " +
                     "[--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]",
@@ -419,7 +423,8 @@ namespace XMAT.Operations.Capabilities
                     "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
-                    "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy]",
+                    "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] " +
+                    "[--managed-proxy CAPTURE_ID --allow-managed-proxy]",
                 operation: ReplayOperation,
                 gui: new[]
                 {

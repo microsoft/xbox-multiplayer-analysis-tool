@@ -30,9 +30,11 @@ xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat 
             [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]...
             [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS]
             [--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL]
+            [--managed-proxy CAPTURE_ID --allow-managed-proxy]
             [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN]
             [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text]
             [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
+xmat replay-routes [--instance ID]
 xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw]
              [--fix-content-length] [--sequence START-END] [--method METHOD]
              [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body]
@@ -41,6 +43,7 @@ xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out 
              [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT]
              [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods]
              [--allow-origin-change] [--allow-connect-to] [--allow-proxy]
+             [--managed-proxy CAPTURE_ID --allow-managed-proxy]
 xmat save-request INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--device ID] [--method METHOD]
                   [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE]
                   [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
@@ -402,8 +405,9 @@ Capture failures use stable codes and never echo paths or values:
   themselves, so treat it like the capture it came from.
 - `xmat replay` sends requests from a capture again, like Fiddler's Reissue, and `xmat compose` sends one new request,
   like Fiddler's Composer. Both send from this PC, the way the GUI's request composer does: directly, unless `--proxy`
-  names an upstream proxy, and never through the system's or the environment's proxy settings (so, unless you name
-  XMAT's own proxy, XMAT's capture, scripts and host lists do not apply and the replays are not captured), without
+names an upstream proxy or `--managed-proxy` selects a running XMAT capture route, and never through the system's or
+the environment's proxy settings (so, unless you select XMAT's own proxy, XMAT's capture, scripts and host lists do
+not apply and the replays are not captured), without
   cookies of their own, without a client certificate unless `--client-cert` names one, without answering an
   authentication challenge unless `--windows-auth` is given, without decompressing
   responses, and with Windows' certificate validation. `replay` reads
@@ -422,6 +426,14 @@ Capture failures use stable codes and never echo paths or values:
   any request, counting every selected request, including any that a range or `all` would skip; each send can
   follow up to `--follow-redirects` redirects, so with `--follow-redirects 10` a run makes at most 110,000 HTTP
   requests.
+- `xmat replay-routes` lists only active local capture-proxy routes owned by a running desktop XMAT instance. Use the
+  listed `captureId` with `--managed-proxy CAPTURE_ID --allow-managed-proxy` on `replay` or `compose` to explicitly
+  select that route. This opt-in route sends through the desktop's XMAT proxy, so its scripts, host lists and capture
+  policy apply; the replay is captured there. It uses the running proxy only while its capture remains active. A stop,
+  rebind, desktop shutdown or CLI disconnect invalidates the lease; the CLI fails closed and never falls back to direct.
+  `--managed-proxy` cannot be combined with `--proxy` or `--connect-to`. As with direct replay, captured cookies and
+  credentials are not enabled implicitly; separately consented client-certificate and Windows-auth options remain
+  explicit. Route IPC uses a separate same-user local pipe and does not add send or release actions to Agent Access.
 - xmat checks each HTTPS server's certificate as Windows does, with two limits that every send of `replay` and
   `compose` shares, Raw mode's included. Revocation is not checked (`NoCheck`), so a revoked certificate can pass when
   the rest of its validation succeeds. And no certificate is downloaded: validation never fetches an issuer certificate
@@ -1158,9 +1170,10 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Check a device's proxy status (`proxy.status`) | (not available yet) | Planned (S6, XMAT-021) |
 | Run protected read-only SQL and discover capture schemas (`query.execute`) | (not available yet) | Planned (S9, XMAT-021) |
 | Export complete or selected SQL results (`query.export`) | (not available yet) | Planned (S9, XMAT-021) |
-| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy]` | Supported (S9) |
+| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--managed-proxy CAPTURE_ID --allow-managed-proxy]` | Supported (S9) |
 | Export requests as cURL scripts for PowerShell 7, without sending them (`request.curl`) | `xmat curl INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--include-sensitive] [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
-| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
+| List active desktop capture proxy routes for explicit CLI replay (`request.managed-replay-routes`) | `xmat replay-routes [--instance ID]` | Supported (S9) |
+| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--managed-proxy CAPTURE_ID --allow-managed-proxy] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | Save requests as request files, without sending them (`request.save`) | `xmat save-request INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1\|2] [--include-sensitive] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | List, inspect, recover or clean up headless runs (`run.records`) | (not available yet) | Planned (S4, XMAT-021) |
 | Validate a capture script without running it (`script.validate`) | (not available yet) | Planned (S8a, XMAT-021) |

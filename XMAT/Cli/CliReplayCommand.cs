@@ -16,6 +16,7 @@ using XMAT.Operations.Analysis;
 using XMAT.Operations.Capture;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture;
+using XMAT.AgentConnection;
 
 namespace XMAT.Cli
 {
@@ -124,38 +125,78 @@ namespace XMAT.Cli
                 report.Replay.HttpVersion = RequestedHttpVersion(request.Replay, file.Content);
             }
 
-            // After the non-mutating target check, freeze and admit every parsed destination before output is reserved.
-            // Execution below uses this plan without reopening the capture or request file.
-            var operation = new ReplayOperation();
-            ReplayOperation.PreparedRun preparedRun = await operation.PrepareRunAsync(
-                CreateRequest(request, prepared, file?.Content, sink: null),
-                cancellationToken).ConfigureAwait(false);
-            if (preparedRun.Failure != null)
+            ManagedReplayRouteSession managedRoute = null;
+            if (request.Replay.ManagedProxyCaptureId is Guid managedCaptureId)
             {
-                Apply(report, preparedRun.Failure);
-                return report;
+                try
+                {
+                    var instances = new AgentInstanceDirectory(
+                        Path.Combine(AppContext.BaseDirectory, "XboxMultiplayerAnalysisTool.exe"));
+                    managedRoute = await ManagedReplayRouteClient.AcquireAsync(
+                        instances, managedCaptureId, cancellationToken).ConfigureAwait(false);
+                    report.Replay.ManagedProxyRoute = new(
+                        managedRoute.InstanceId,
+                        managedRoute.Lease.CaptureId,
+                        managedRoute.Lease.RunId,
+                        $"http://{managedRoute.Lease.Proxy.Host}:{managedRoute.Lease.Proxy.Port}");
+                }
+                catch (ManagedReplayRouteException exception)
+                {
+                    report.Fail(
+                        CliExitCodes.Prerequisite,
+                        exception.Code,
+                        "xmat could not safely acquire that active desktop replay route; run xmat replay-routes to refresh the list.");
+                    return report;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    report.Cancel();
+                    return report;
+                }
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                {
+                    report.Fail(
+                        CliExitCodes.Prerequisite,
+                        "replay.route-discovery-failed",
+                        "xmat could not safely acquire that active desktop replay route.");
+                    return report;
+                }
             }
 
-            ReportPreparedInput(report, preparedRun);
-            CliOutputFolder output = Reserve(target, report, runId, cancellationToken);
-            if (output == null)
+            using (managedRoute)
             {
-                return report;
-            }
-
-            using (output)
-            {
-                await CliStagedRun.CompleteAsync(
-                    report,
-                    output,
-                    token => SendAsync(
-                        request, operation, preparedRun, file, output, report, configureStorage, token),
-                    null,
+                // Freeze every destination before reserving output; execution never reopens its source.
+                var operation = new ReplayOperation();
+                ReplayOperation.PreparedRun preparedRun = await operation.PrepareRunAsync(
+                    CreateRequest(request, prepared, file?.Content, sink: null, managedRoute?.Lease),
                     cancellationToken).ConfigureAwait(false);
-            }
+                if (preparedRun.Failure != null)
+                {
+                    Apply(report, preparedRun.Failure);
+                    return report;
+                }
 
-            ReportPublished(request, report);
-            return report;
+                ReportPreparedInput(report, preparedRun);
+                CliOutputFolder output = Reserve(target, report, runId, cancellationToken);
+                if (output == null)
+                {
+                    return report;
+                }
+
+                using (output)
+                {
+                    await CliStagedRun.CompleteAsync(
+                        report,
+                        output,
+                        token => SendAsync(
+                            request, operation, preparedRun, file, output, report, configureStorage, token),
+                        null,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
+                ReportPublished(request, report);
+                return report;
+            }
         }
 
         // Reserves the private staging folder for a target that CheckTarget accepted; null when it cannot.
@@ -511,7 +552,8 @@ namespace XMAT.Cli
         }
 
         private static ReplayRequest CreateRequest(
-            CliRequest request, CliRequestBody prepared, RequestFileContent file, IReplayExchangeSink sink)
+            CliRequest request, CliRequestBody prepared, RequestFileContent file, IReplayExchangeSink sink,
+            ManagedReplayRouteLease managedRoute)
         {
             CliReplay replay = request.Replay;
             var options = new ReplayOptions(
@@ -525,7 +567,8 @@ namespace XMAT.Cli
                 AllowOriginChange: replay.AllowOriginChange,
                 AllowConnectTo: replay.AllowConnectTo,
                 Transport: new ReplayTransportOptions(
-                    HttpVersionOf(replay, file), replay.ConnectTo, replay.Proxy, replay.ClientCertificate, replay.WindowsAuth),
+                    HttpVersionOf(replay, file), replay.ConnectTo, replay.Proxy, replay.ClientCertificate,
+                    replay.WindowsAuth, managedRoute),
                 VerifyDiff: replay.VerifyDiff,
                 AllowProxy: replay.AllowProxy,
                 AllowClientCertificate: replay.AllowClientCertificate,

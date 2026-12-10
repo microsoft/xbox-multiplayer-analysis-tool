@@ -163,6 +163,8 @@ namespace XMAT.Cli
         // file was read, the file's unless --http-version says otherwise.
         internal ReplayHttpVersion HttpVersion { get; set; }
 
+        internal ManagedReplayRouteInfo ManagedProxyRoute { get; set; }
+
         // How a replay run used its capture's stored text (ReplayResult.StoredText), once it sent; null for compose.
         internal StoredTextSummary StoredText { get; set; }
 
@@ -284,6 +286,8 @@ namespace XMAT.Cli
         internal CaptureProxyResult Capture { get; set; }
 
         internal CliReplayReport Replay { get; set; }
+
+        internal IReadOnlyList<ManagedReplayRouteInfo> ManagedReplayRoutes { get; set; }
 
         internal CliSaveRequestReport SaveRequest { get; set; }
 

@@ -1694,6 +1694,24 @@ namespace XMAT.WebServiceCapture
             }
         }
 
+        internal bool TryGetManagedReplayRoute(out ManagedReplayRouteDescriptor descriptor)
+        {
+            lock (_managedReplayRouteGate)
+            {
+                if (_managedReplayRoute is { IsCurrent: true } route)
+                {
+                    descriptor = new(
+                        route.CaptureId,
+                        route.RunId,
+                        $"http://{route.Proxy.Host}:{route.Proxy.Port}");
+                    return true;
+                }
+            }
+
+            descriptor = null;
+            return false;
+        }
+
         private void PublishManagedReplayRoute()
         {
             if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||

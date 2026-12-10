@@ -80,6 +80,12 @@ namespace XMAT.Cli
                     signals = CliSignals.Register(cancellation);
                     report = await CliReplayCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
                 }
+                else if (parsed.Request.Command == CliCommands.ReplayRoutes)
+                {
+                    var cancellation = new CancellationTokenSource();
+                    signals = CliSignals.Register(cancellation);
+                    report = await CliReplayRoutesCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
+                }
                 else if (parsed.Request.Command == CliCommands.SaveRequest)
                 {
                     // Not disposed: a late signal handler may still cancel it while the process exits.

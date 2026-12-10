@@ -74,7 +74,6 @@ namespace XMAT.Operations.Replay
         // Invalidate before stop/rebind; dispose cancellation only after all holders release.
         internal void Invalidate()
         {
-            bool dispose;
             lock (_gate)
             {
                 if (!_accepting)
@@ -86,20 +85,27 @@ namespace XMAT.Operations.Replay
                 _cancelling = true;
             }
 
-            _invalidated.Cancel();
-            lock (_gate)
+            bool dispose = false;
+            try
             {
-                _cancelling = false;
-                dispose = _leases == 0 && !_disposed;
+                _invalidated.Cancel();
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _cancelling = false;
+                    dispose = _leases == 0 && !_disposed;
+                    if (dispose)
+                    {
+                        _disposed = true;
+                    }
+                }
+
                 if (dispose)
                 {
-                    _disposed = true;
+                    _invalidated.Dispose();
                 }
-            }
-
-            if (dispose)
-            {
-                _invalidated.Dispose();
             }
         }
 

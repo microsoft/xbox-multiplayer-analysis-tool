@@ -179,7 +179,7 @@ namespace XMAT.AgentConnection
             { return null; }
         }
 
-        private bool IsIntendedProcess(AgentInstanceRecord record)
+        internal bool IsIntendedProcess(AgentInstanceRecord record)
         {
             try
             {

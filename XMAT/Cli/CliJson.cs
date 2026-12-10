@@ -136,6 +136,21 @@ namespace XMAT.Cli
                     report.Agent.Value.WriteTo(writer);
                 }
 
+                if (report.ManagedReplayRoutes != null)
+                {
+                    writer.WriteStartArray("managedReplayRoutes");
+                    foreach (ManagedReplayRouteInfo route in report.ManagedReplayRoutes)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("instanceId", route.InstanceId);
+                        writer.WriteString("captureId", route.CaptureId);
+                        writer.WriteString("runId", route.RunId);
+                        writer.WriteString("proxyUrl", route.ProxyUrl);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }
+
                 writer.WriteStartArray("artifacts");
                 foreach (CliArtifact artifact in report.Artifacts)
                 {
@@ -493,6 +508,8 @@ namespace XMAT.Cli
             writer.WriteBoolean("allowConnectTo", options.AllowConnectTo);
             writer.WriteBoolean("proxy", options.Proxy != null);
             writer.WriteBoolean("allowProxy", options.AllowProxy);
+            writer.WriteBoolean("managedProxy", options.ManagedProxyCaptureId.HasValue);
+            writer.WriteBoolean("allowManagedProxy", options.AllowManagedProxy);
             writer.WriteBoolean("clientCertificate", options.ClientCertificate != null);
             writer.WriteBoolean("allowClientCertificate", options.AllowClientCertificate != null);
             writer.WriteBoolean("windowsAuth", options.WindowsAuth);
@@ -504,6 +521,16 @@ namespace XMAT.Cli
             writer.WriteBoolean("allowRaw", options.AllowRaw);
             writer.WriteBoolean("fixContentLength", options.FixContentLength);
             writer.WriteEndObject();
+
+            if (replay.ManagedProxyRoute != null)
+            {
+                writer.WriteStartObject("managedProxyRoute");
+                writer.WriteString("instanceId", replay.ManagedProxyRoute.InstanceId);
+                writer.WriteString("captureId", replay.ManagedProxyRoute.CaptureId);
+                writer.WriteString("runId", replay.ManagedProxyRoute.RunId);
+                writer.WriteString("proxyUrl", replay.ManagedProxyRoute.ProxyUrl);
+                writer.WriteEndObject();
+            }
 
             writer.WriteStartArray("replays");
             foreach (ReplayItemResult item in replay.Items)
