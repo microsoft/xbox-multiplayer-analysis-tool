@@ -149,6 +149,7 @@ namespace XMAT.Cli
                 yield return "These offline commands do not enable rules, start a listener, or send network requests.";
                 yield return "import-saz previews a local archive without writing. --out FILE --include-sensitive saves disabled rules in a new private file.";
                 yield return "The test reports only whether the first rule matched and its response status; it never echoes the URL or rule contents.";
+                yield return "test RULES_FILE --saz INPUT.saz reports one match result per archived HTTP request, in frame order.";
             }
         }
     }

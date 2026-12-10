@@ -912,6 +912,18 @@ namespace XMAT.Cli
                 writer.WriteNumber("ruleCount", report.Result.RuleCount);
                 WriteNullableNumber(writer, "matchedRuleIndex", report.Result.MatchedRuleIndex);
                 WriteNullableNumber(writer, "responseStatus", report.Result.ResponseStatus);
+                if (report.Result.Sessions is { } sessions)
+                {
+                    writer.WriteStartArray("sessions");
+                    foreach (var session in sessions)
+                    {
+                        writer.WriteStartObject();
+                        WriteNullableNumber(writer, "matchedRuleIndex", session.MatchedRuleIndex);
+                        WriteNullableNumber(writer, "responseStatus", session.ResponseStatus);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }
             }
 
             writer.WriteEndObject();

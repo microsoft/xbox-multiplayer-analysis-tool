@@ -113,7 +113,8 @@ namespace XMAT.Cli
         internal static CliAutoResponderReport From(CliRequest request) =>
             new() { Operation = request.AutoResponderImport != null
                 ? (request.AutoResponderImport.Output == null ? "preview-saz" : "import-saz")
-                : (request.AutoResponderRules.TestUrl != null ? "test" : "validate") };
+                : request.AutoResponderRules.SazPath != null ? "test-saz"
+                : request.AutoResponderRules.TestUrl != null ? "test" : "validate" };
 
         internal string Operation { get; private init; }
 

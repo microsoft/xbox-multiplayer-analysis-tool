@@ -321,6 +321,7 @@ namespace XMAT.Operations.Capabilities
                    AdditionalCliRoutes = new[]
                    {
                        "autoresponder test RULES_FILE --url URL [--method METHOD]",
+                       "autoresponder test RULES_FILE --saz INPUT.saz",
                    },
                 },
             // The lists last only for the session, but they change what the proxy captures, so they are not

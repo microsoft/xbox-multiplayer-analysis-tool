@@ -143,6 +143,11 @@ file fails without opening the listener or publishing a capture. Matching reques
 are recorded in the capture. Unmatched requests continue to the origin unless the version 2 file explicitly sets
 `"unmatched": "local404"`; then XMAT returns an empty 404 without contacting the origin. Offline `autoresponder test`
 reports a null `matchedRuleIndex` in either case: `responseStatus` is 404 for a local miss and null for passthrough.
+Use `xmat autoresponder test RULES_FILE --saz INPUT.saz` instead of `--url` to test the archived methods and URLs
+in frame order. The `autoResponder.sessions` array reports only the first matching rule's one-based index and
+predicted status for each request. It evaluates rules, not capture policies or origin responses. Nothing is sent,
+saved or activated. Both inputs must be local files; the archive limits are 128 sessions, 8 MiB on disk and in
+total expanded data, and 2 MiB per entry. Invalid or unsupported input fails the whole test with no partial results.
 Only intercepted traffic is eligible:
 without `--root-pfx`, HTTPS/WSS CONNECT traffic remains opaque and cannot match rules. The foreground command does
 not load GUI scripts or GUI policy state. Use synthetic data and trusted local endpoints when testing.
@@ -1093,7 +1098,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Analyze network traces (`analysis.network-trace`) | (not available yet) | Planned (S8b, XMAT-021) |
 | Analyze Xbox Live service calls (`analysis.xbox-live`) | `xmat analyze INPUT --out DIR [--device ID] [--fail-on findings] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...` | Supported (S1) |
 | Preview or save disabled response rules from a SAZ archive (`autoresponder.rules.import-saz`) | `xmat autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]` | Supported (S10) |
-| Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]` | Supported (S10) |
+| Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test RULES_FILE --saz INPUT.saz` | Supported (S10) |
 | Export sessions as Fiddler archives (.saz) (`capture-file.export-saz`) | `xmat export INPUT --out FILE.saz` | Supported (S2) |
 | Export sessions as an XMAT capture (.xmatcap) (`capture-file.export-xmatcap`) | `xmat export INPUT --out FILE [--format xmatcap\|saz\|sanitized-saz] [--device ID] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]... [--host-mode glob\|exact] [--status VALUE]... [--method VALUE]... [--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S10) |
 | Read network traces (.etl) (`capture-file.import-etl`) | (not available yet) | Planned (S8b, XMAT-021) |

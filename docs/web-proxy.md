@@ -259,7 +259,9 @@ and body before choosing **Add rule**. Incomplete, omitted, truncated, transfer-
 or trailer-bearing responses cannot be copied. **Load body file** loads bytes as Base64, so binary bodies
 are preserved. Content-Length and connection-specific headers are managed by XMAT.
 
-To preview a local archive offline, run `xmat autoresponder import-saz INPUT.saz`.
+To find out which existing rules would match archived requests, run `xmat autoresponder test RULES_FILE --saz INPUT.saz`.
+It prints match indices and predicted statuses, never the URLs, headers or bodies. It neither replays the requests nor creates rules.
+To create rule drafts from the archived **responses** instead, run `xmat autoresponder import-saz INPUT.saz`.
 It reports only a count. Add `--out FILE --include-sensitive` to save a new private
 JSON file containing the exact URLs and response content, not request headers or bodies.
 The files are not sanitized: review before sharing, and explicitly set `enabled: true`

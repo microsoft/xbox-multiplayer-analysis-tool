@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.WebServiceCapture;
@@ -10,9 +12,11 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.Operations.AutoResponder
 {
-    internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null);
+    internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null, string SazPath = null);
 
-    internal sealed record AutoResponderRulesResult(int RuleCount, int? MatchedRuleIndex, int? ResponseStatus);
+    internal sealed record AutoResponderMatchResult(int? MatchedRuleIndex, int? ResponseStatus);
+    internal sealed record AutoResponderRulesResult(int RuleCount, int? MatchedRuleIndex, int? ResponseStatus,
+        IReadOnlyList<AutoResponderMatchResult> Sessions = null);
 
     // Offline only: never enables rules or sends requests.
     internal sealed class AutoResponderRulesOperation :
@@ -25,6 +29,7 @@ namespace XMAT.Operations.AutoResponder
         {
             if (request == null || string.IsNullOrWhiteSpace(request.FilePath) ||
                 (request.TestUrl == null) != (request.Method == null) ||
+                (request.SazPath != null && (string.IsNullOrWhiteSpace(request.SazPath) || request.TestUrl != null)) ||
                 (request.TestUrl != null && !IsValidTestTarget(request.TestUrl, request.Method)))
             {
                 return Failure(
@@ -65,23 +70,37 @@ namespace XMAT.Operations.AutoResponder
                 rules.ApplyImport(staged);
                 cancellationToken.ThrowIfCancellationRequested();
 
-                AutoResponderDecision decision = request.TestUrl == null ? default : rules.Evaluate(request.Method, request.TestUrl);
-                AutoResponderRule match = decision.Rule;
-                int? matchIndex = null;
-                if (match != null)
+                AutoResponderMatchResult Match(string method, Uri url)
                 {
+                    var decision = rules.Evaluate(method, url);
                     for (int index = 0; index < staged.Rules.Count; index++)
-                    {
-                        if (staged.Rules[index].Id == match.Id)
-                        {
-                            matchIndex = index + 1;
-                            break;
-                        }
-                    }
+                        if (ReferenceEquals(staged.Rules[index], decision.Rule))
+                            return new(index + 1, decision.Status);
+                    return new(null, decision.Status);
                 }
 
+                if (request.SazPath != null)
+                {
+                    var frames = await Task.Run(() => AutoResponderLocalInput.ReadArchive(request.SazPath, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                    var sessions = new List<AutoResponderMatchResult>(frames.Records.Count);
+                    foreach (var frame in frames.Records)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string target = RequestReplayDraft.CaptureUrl(frame);
+                        if (string.IsNullOrWhiteSpace(frame.Method) || frame.Method.Length > 128 ||
+                            !RequestReplayDraft.IsValidRequestFileUrl(target) ||
+                            !Uri.TryCreate(target, UriKind.Absolute, out var uri) || !IsValidTestTarget(uri, frame.Method))
+                            return InvalidArchive();
+                        sessions.Add(Match(frame.Method, uri));
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return OperationResult<AutoResponderRulesResult>.Success(new(staged.Rules.Count, null, null, sessions.AsReadOnly()));
+                }
+
+                var match = request.TestUrl == null ? null : Match(request.Method, request.TestUrl);
                 return OperationResult<AutoResponderRulesResult>.Success(
-                    new AutoResponderRulesResult(staged.Rules.Count, matchIndex, decision.Status));
+                    new AutoResponderRulesResult(staged.Rules.Count, match?.MatchedRuleIndex, match?.ResponseStatus));
             }
             catch (OperationCanceledException)
             {
@@ -89,6 +108,11 @@ namespace XMAT.Operations.AutoResponder
                     OperationOutcome.Cancelled,
                     "autoresponder.cancelled",
                     "AutoResponder validation was cancelled.");
+            }
+            catch (Exception ex) when (request.SazPath != null && ex is (IOException or BoundedSazException or InvalidDataException or
+                ArgumentException or FormatException or NotSupportedException or UnauthorizedAccessException or System.Security.SecurityException))
+            {
+                return InvalidArchive();
             }
             catch (ArgumentException)
             {
@@ -98,6 +122,10 @@ namespace XMAT.Operations.AutoResponder
                     "The AutoResponder rule file is invalid.");
             }
         }
+
+        private static OperationResult<AutoResponderRulesResult> InvalidArchive() =>
+            Failure(OperationOutcome.InvalidInput, "autoresponder.test.archive-invalid",
+                "The local archive could not be tested in full. Check its format, request targets and size limits.");
 
         private static bool IsValidTestTarget(Uri url, string method) =>
             url.IsAbsoluteUri &&

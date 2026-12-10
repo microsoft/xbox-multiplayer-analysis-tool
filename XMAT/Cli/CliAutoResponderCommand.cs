@@ -18,6 +18,7 @@ namespace XMAT.Cli
         private const string ValidateAction = "validate";
         private const string TestAction = "test";
         private const string ImportAction = "import-saz";
+        private const string SazOption = "--saz";
         private const string TestUrlMessage =
             "--url takes an absolute HTTP or HTTPS URL without user information or a fragment.";
         private const string TestMethodMessage = "--method takes an HTTP method such as GET.";
@@ -35,6 +36,7 @@ namespace XMAT.Cli
         {
             CliCommandLine.UrlOption,
             CliCommandLine.MethodOption,
+            SazOption,
         };
 
         internal static CliParseResult Parse(IReadOnlyList<string> args)
@@ -100,6 +102,16 @@ namespace XMAT.Cli
                     AutoResponderRules: new AutoResponderRulesRequest(arguments.Positionals[0])));
             }
 
+            if (arguments.Options.TryGetValue(SazOption, out string archive))
+            {
+                if (string.IsNullOrWhiteSpace(archive) || arguments.Options.ContainsKey(CliCommandLine.UrlOption) ||
+                    arguments.Options.ContainsKey(CliCommandLine.MethodOption))
+                    return CliParseResult.UsageError(command, "cli.usage.invalid-value",
+                        "Use --saz FILE on its own, or --url URL with an optional --method.");
+                return CliParseResult.Success(new CliRequest(command, Input: arguments.Positionals[0],
+                    AutoResponderRules: new(arguments.Positionals[0], SazPath: archive)));
+            }
+
             if (!arguments.Options.TryGetValue(CliCommandLine.UrlOption, out string urlText) ||
                 urlText.Contains('#') ||
                 !RequestReplayDraft.IsValidRequestFileUrl(urlText) ||
@@ -158,7 +170,11 @@ namespace XMAT.Cli
             if (result.Succeeded)
             {
                 report.AutoResponder.Result = result.Value;
-                if (report.AutoResponder.Operation == TestAction)
+                if (result.Value.Sessions != null)
+                {
+                    report.HumanLines.Add($"Tested {result.Value.Sessions.Count} archived request(s); nothing sent or activated.");
+                }
+                else if (report.AutoResponder.Operation == TestAction)
                 {
                     if (result.Value.MatchedRuleIndex is int index)
                     {

@@ -38,7 +38,7 @@ namespace XMAT.Operations.AutoResponder
             string json;
             try
             {
-                json = ReadBoundedText(path, cancellationToken);
+                json = AutoResponderLocalInput.Read(path, stream => ReadBoundedText(stream, cancellationToken), cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -80,9 +80,8 @@ namespace XMAT.Operations.AutoResponder
             }
         }
 
-        private static string ReadBoundedText(string path, CancellationToken cancellationToken)
+        private static string ReadBoundedText(FileStream stream, CancellationToken cancellationToken)
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             if (stream.Length > MaximumFileBytes)
             {
                 throw new InvalidRuleInputException("The rule file exceeds its size limit.");

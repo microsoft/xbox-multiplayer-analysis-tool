@@ -107,6 +107,78 @@ namespace XMAT.Tests.Cli
         }
 
         [Fact]
+        public async Task TestSaz_ReportsFirstMatchPerFrameWithoutSendingOrChangingEitherFile()
+        {
+            using var directory = new CliTestDirectory();
+            await using var origin = await LoopbackOrigin.StartAsync();
+            const string marker = "offline-only-canary";
+            string url = origin.Url("/" + marker);
+            string saz = ReplayCaptures.WriteSaz(directory.Root, "input.saz",
+                new CapturedExchange("POST", url, "X-Test: " + marker + "\r\n", Encoding.UTF8.GetBytes(marker)),
+                new CapturedExchange("GET", url));
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(url, "POST", 502, "", marker, 0, enabled: false));
+            rules.Add(new AutoResponderRule(url, "POST", 429, "", marker, 0));
+            rules.Add(new AutoResponderRule(url, "POST", 503, "", marker, 0));
+            string file = Path.Join(directory.Root, "rules.json");
+            File.WriteAllText(file, rules.Export());
+            string rulesHash = CliAssert.Sha256(file), sazHash = CliAssert.Sha256(saz);
+
+            var run = await XmatProcess.RunAsync(directory.Root, "autoresponder", "test", "rules.json", "--saz", "input.saz");
+
+            CliAssert.ExitCode(0, run);
+            var result = run.Json().GetProperty("autoResponder");
+            Assert.Equal("test-saz", result.GetProperty("operation").GetString());
+            Assert.Collection(result.GetProperty("sessions").EnumerateArray(),
+                hit =>
+                {
+                    Assert.Equal(2, hit.GetProperty("matchedRuleIndex").GetInt32());
+                    Assert.Equal(429, hit.GetProperty("responseStatus").GetInt32());
+                },
+                miss =>
+                {
+                    Assert.Equal(JsonValueKind.Null, miss.GetProperty("matchedRuleIndex").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, miss.GetProperty("responseStatus").ValueKind);
+                });
+            Assert.DoesNotContain(marker, run.Stdout + run.Stderr);
+            Assert.DoesNotContain(directory.Root, run.Stdout + run.Stderr);
+            Assert.Empty(origin.Requests);
+            Assert.Equal(rulesHash, CliAssert.Sha256(file));
+            Assert.Equal(sazHash, CliAssert.Sha256(saz));
+            Assert.Equal(new[] { "input.saz", "rules.json" }, directory.Entries());
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task TestSaz_RejectsInvalidOrOverLimitArchivesWithoutPartialResults(bool overLimit)
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "rules.json");
+            File.WriteAllText(path, new AutoResponderRules().Export());
+            var get = new CapturedExchange("GET", "http://127.0.0.1:9/private-canary");
+            string saz = ReplayCaptures.WriteSaz(directory.Root, "input.saz", overLimit
+                ? Enumerable.Repeat(get, 129).ToArray() : new[] { get, get with { Method = "CONNECT" } });
+
+            var run = await Run("autoresponder", "test", path, "--saz", saz);
+            Assert.Equal(CliExitCodes.InvalidInput, run.ExitCode);
+            Assert.Contains("autoresponder.test.archive-invalid", run.Output);
+            Assert.DoesNotContain("private-canary", run.Output + run.Error);
+            using var doc = JsonDocument.Parse(run.Output);
+            Assert.False(doc.RootElement.GetProperty("autoResponder").TryGetProperty("sessions", out _));
+        }
+
+        [Theory]
+        [InlineData("--method", "POST")]
+        [InlineData("--url", "http://127.0.0.1:9/private-canary")]
+        public void TestSaz_DoesNotAcceptSingleRequestOverrides(string option, string value)
+        {
+            var parsed = CliCommandLine.Parse(new[] { "autoresponder", "test", "rules.json", "--saz", "input.saz", option, value });
+            Assert.False(parsed.Succeeded);
+            Assert.DoesNotContain("private-canary", parsed.Error.Message);
+        }
+
+        [Fact]
         public async Task Test_UnmatchedAndInvalidRuleFileAreReportedWithoutLeakingContent()
         {
             using var directory = new CliTestDirectory();
@@ -188,6 +260,7 @@ namespace XMAT.Tests.Cli
                 {
                     "autoresponder validate RULES_FILE",
                     "autoresponder test RULES_FILE --url URL [--method METHOD]",
+                    "autoresponder test RULES_FILE --saz INPUT.saz",
                 },
                 capability.CliRoutes);
         }

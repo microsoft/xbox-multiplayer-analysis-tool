@@ -18,8 +18,6 @@ namespace XMAT.Operations.AutoResponder
     // Neither preview nor publication has access to a live ruleset. Publication requires a separate content opt-in.
     internal sealed class AutoResponderSazImportOperation : IOperation<AutoResponderSazImportRequest, int>
     {
-        private static readonly BoundedSazLimits Limits = new(8 << 20, 2 << 20, 8 << 20, 128, 448, 1 << 20);
-
         public Task<OperationResult<int>> ExecuteAsync(
             AutoResponderSazImportRequest request, OperationContext context, CancellationToken cancellationToken) =>
             Task.Run(() => Import(request, cancellationToken), CancellationToken.None);
@@ -30,22 +28,10 @@ namespace XMAT.Operations.AutoResponder
             {
                 token.ThrowIfCancellationRequested();
                 if (request == null || string.IsNullOrWhiteSpace(request.Input) ||
-                    (request.Output != null) != request.IncludeSensitive ||
-                    StorageAdmission.ParseTarget(request.Input, out StorageTarget input) != null ||
-                    StorageAdmission.HoldParent(input, out StorageAnchor parent, cancellationToken: token) != null)
+                    (request.Output != null) != request.IncludeSensitive)
                     return Invalid();
 
-                BoundedSazReadResult frames;
-                using (parent)
-                using (var handle = AnchoredHandles.OpenInputFile(parent.Parent, input.Name))
-                {
-                    if (!parent.IsChainAdmitted() || AnchoredHandles.ReparseTag(handle) != null) return Invalid();
-                    using var stream = new FileStream(handle, FileAccess.Read);
-                    frames = BoundedSazReader.Read(stream, Limits, token);
-                }
-
-                if (frames.Records.Count == 0 || frames.SkippedIncompleteFrames != 0 || frames.SkippedMalformedHeaderLines != 0)
-                    return Invalid();
+                BoundedSazReadResult frames = AutoResponderLocalInput.ReadArchive(request.Input, token);
 
                 var drafts = new AutoResponderRules();
                 foreach (ProxyConnectionModel record in frames.Records)
@@ -75,7 +61,7 @@ namespace XMAT.Operations.AutoResponder
                 return OperationResult<int>.Success(frames.Records.Count);
             }
             catch (OperationCanceledException) { return Cancelled(); }
-            catch (Exception ex) when (ex is BoundedSazException or ArgumentException or IOException or
+            catch (Exception ex) when (ex is BoundedSazException or InvalidDataException or ArgumentException or IOException or
                 UnauthorizedAccessException or NotSupportedException or System.Security.SecurityException) { return Invalid(); }
         }
 
