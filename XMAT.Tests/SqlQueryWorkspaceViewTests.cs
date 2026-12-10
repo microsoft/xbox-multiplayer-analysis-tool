@@ -267,6 +267,27 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void Copy_OffersPlainTextOnly()
+        {
+            _application.Run(window =>
+            {
+                var sources = new Sources();
+                var workspace = new SqlQueryWorkspaceModel(sources, window.Dispatcher);
+                try
+                {
+                    Complete(workspace.RefreshSourcesAsync());
+                    var view = new SqlQueryEditorView { DataContext = workspace.NewDocument() };
+                    WpfTestHost.Show(window, view);
+                    view.Editor.Text = "-- copy\nSELECT 'game', 2\nFROM \"A table\"";
+                    WpfTestHost.Pump();
+
+                    PlainTextCopyAssert.OffersPlainTextOnly(view.Editor.TextArea);
+                }
+                finally { Complete(workspace.DisposeAsync().AsTask()); }
+            });
+        }
+
+        [Fact]
         public void LocalCompletionPopupAndThemeRefreshDoNotChangeTheDraftOrUndoState()
         {
             _application.Run(window =>

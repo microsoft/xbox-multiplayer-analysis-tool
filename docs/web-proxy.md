@@ -295,10 +295,11 @@ margin's **+/-** controls to fold individual multiline objects and arrays, or
 folds. The separate **JSON** tree remains available.
 
 The preview is read-only. **Ctrl+A**, then **Ctrl+C** copies the preview text,
-including folded content; right-click also offers **Copy** and **Select all**.
-**Tab** and **Shift+Tab** move out of the preview. Folding changes neither the
-captured bytes nor exports. If the preview is cut, only complete containers in the
-shown text can be folded; the notice above it still explains the limit.
+including folded content, as plain text without its colors; right-click also offers
+**Copy** and **Select all**. **Tab** and **Shift+Tab** move out of the preview.
+Folding changes neither the captured bytes nor exports. If the preview is cut, only
+complete containers in the shown text can be folded; the notice above it still
+explains the limit.
 
 A line above the body says what the preview does not show and why, for example that
 only its start is shown, that it is shown as bytes, or that the JSON is cut. An empty

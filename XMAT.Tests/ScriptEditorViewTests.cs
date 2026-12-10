@@ -394,6 +394,23 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void Copy_OffersPlainTextOnly()
+        {
+            _application.Run(window =>
+            {
+                var scripts = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType));
+                ScriptModel model = scripts[WebServiceCaptureScriptableEventType.WebRequest];
+                model.Script = "// copy\nstring name = \"game\";\nint count = 2;";
+                var view = new ScriptEditorView { ScriptCollection = scripts };
+                WpfTestHost.Show(window, view);
+                view.EventSelector.SelectedItem = model;
+                WpfTestHost.Pump();
+
+                PlainTextCopyAssert.OffersPlainTextOnly(view.ScriptEditor.TextArea);
+            });
+        }
+
         private static double Contrast(Color foreground, Color background)
         {
             static double Luminance(Color color)

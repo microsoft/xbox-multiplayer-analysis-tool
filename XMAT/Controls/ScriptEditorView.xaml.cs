@@ -111,6 +111,7 @@ namespace XMAT
             AutomationProperties.SetHelpText(ScriptEditor.TextArea, Localization.GetLocalizedString("A11Y_SCRIPT_EDITOR_HELP"));
             ScriptEditor.Options.ConvertTabsToSpaces = true;
             ScriptEditor.Options.IndentationSize = TabSize;
+            PlainTextCopy.Install(ScriptEditor.TextArea);
             SetResourceReference(KeywordBrushProperty, "CodeKeywordBrush");
             SetResourceReference(StringBrushProperty, "CodeStringBrush");
             SetResourceReference(CommentBrushProperty, "CodeCommentBrush");

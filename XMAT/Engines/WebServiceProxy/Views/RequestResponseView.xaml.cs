@@ -209,6 +209,7 @@ namespace XMAT.WebServiceCapture
             BodyEditor.Options.EnableHyperlinks = false;
             BodyEditor.Options.EnableEmailHyperlinks = false;
             BodyEditor.Document.UndoStack.SizeLimit = 0;
+            PlainTextCopy.Install(BodyEditor.TextArea);
             _folding = FoldingManager.Install(BodyEditor.TextArea);
             // Keep AvalonEdit's manager wiring; only the placeholder renderer needs per-editor theme colors.
             BodyEditor.TextArea.TextView.ElementGenerators.Insert(0, new JsonBodyFolding.MarkerGenerator(_folding));

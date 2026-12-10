@@ -274,6 +274,23 @@ namespace XMAT.Tests
             }
         });
 
+        [Fact]
+        public Task Copy_OffersPlainTextOnly() => application.RunAsync(async () =>
+        {
+            var view = View("{\"items\":[{\"name\":\"game\",\"count\":2}]}");
+            Window host = await ShowAsync(view);
+            try
+            {
+                TextEditor editor = Editor(view);
+                await WaitUntilAsync(() => editor.SyntaxHighlighting != null);
+                PlainTextCopyAssert.OffersPlainTextOnly(editor.TextArea);
+            }
+            finally
+            {
+                host.Close();
+            }
+        });
+
         private static RequestResponseView View(string body)
         {
             var view = new RequestResponseView
