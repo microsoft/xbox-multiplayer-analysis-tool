@@ -38,6 +38,7 @@ namespace XMAT.Operations.Capabilities
         private const string AutoResponderXaml = "Engines/WebServiceProxy/Views/AutoResponderView.xaml";
         private const string BypassListXaml = "Engines/WebServiceProxy/Views/BypassListView.xaml";
         private const string CaptureViewXaml = "Engines/WebServiceProxy/Views/CaptureConnectionView.xaml";
+        private const string RequestResponseXaml = "Engines/WebServiceProxy/Views/RequestResponseView.xaml";
         private const string HostListManagerXaml = "Engines/WebServiceProxy/Windows/HostListManagerWindow.xaml";
         private const string AgentAccessXaml = "Windows/AgentAccessWindow.xaml";
         private const string SqlDocumentXaml = "Controls/SqlQueryDocumentView.xaml";
@@ -512,6 +513,16 @@ namespace XMAT.Operations.Capabilities
                 cli: "doctor --for analyze|agent"),
 
             // Presentation only
+            Capability.GuiOnly(
+                "view.body-json", "JSON body previews",
+                "Presentation: highlights, folds and copies read-only request and response previews",
+                gui: new[]
+                {
+                    Click(RequestResponseXaml, "ExpandJson_Click"),
+                    Click(RequestResponseXaml, "CollapseJson_Click"),
+                    WpfCommand("ApplicationCommands.Copy", RequestResponseXaml),
+                    WpfCommand("ApplicationCommands.SelectAll", RequestResponseXaml),
+                }),
             Capability.GuiOnly(
                 "view.look", "New look switch",
                 "Presentation: switches between the redesigned and the original appearance",

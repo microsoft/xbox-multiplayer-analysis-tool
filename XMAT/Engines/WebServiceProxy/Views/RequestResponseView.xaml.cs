@@ -6,12 +6,21 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.IO;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
+using System.Xml;
+using ICSharpCode.AvalonEdit.Folding;
+using ICSharpCode.AvalonEdit.Highlighting;
+using ICSharpCode.AvalonEdit.Highlighting.Xshd;
 using XMAT.Operations;
 using XMAT.Operations.Inspection;
 
@@ -52,7 +61,24 @@ namespace XMAT.WebServiceCapture
     /// </remarks>
     public partial class RequestResponseView : UserControl, IBodyPreviewTarget
     {
+        private const string JsonSyntaxResource = "ICSharpCode.AvalonEdit.Highlighting.Resources.Json.xshd";
         private readonly BodyPreviewPipeline _preview;
+        private readonly FoldingManager _folding;
+        private IHighlightingDefinition _jsonHighlighting;
+        private bool _isJson;
+
+        private static readonly DependencyProperty KeywordBrushProperty = DependencyProperty.Register(
+            "KeywordBrush", typeof(SolidColorBrush), typeof(RequestResponseView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty StringBrushProperty = DependencyProperty.Register(
+            "StringBrush", typeof(SolidColorBrush), typeof(RequestResponseView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty NumberBrushProperty = DependencyProperty.Register(
+            "NumberBrush", typeof(SolidColorBrush), typeof(RequestResponseView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty FoldingBrushProperty = DependencyProperty.Register(
+            "FoldingBrush", typeof(SolidColorBrush), typeof(RequestResponseView),
+            new PropertyMetadata(null, FoldingBrushChanged));
 
         public static readonly DependencyProperty HeaderContentProperty =
             DependencyProperty.Register(nameof(HeaderContent), typeof(object), typeof(RequestResponseView));
@@ -174,8 +200,22 @@ namespace XMAT.WebServiceCapture
             HeadersTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_HEADERS");
             BodyTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_BODY");
             JsonTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB_JSON");
-            System.Windows.Automation.AutomationProperties.SetName(JsonTree, Localization.GetLocalizedString("A11Y_JSON_TREE"));
+            AutomationProperties.SetName(JsonTree, Localization.GetLocalizedString("A11Y_JSON_TREE"));
             TrailersLabel.Text = Localization.GetLocalizedString("WEBCAP_REQRES_TRAILERS");
+            ExpandJsonButton.Content = Localization.GetLocalizedString("BODY_PREVIEW_EXPAND_ALL");
+            CollapseJsonButton.Content = Localization.GetLocalizedString("BODY_PREVIEW_COLLAPSE_ALL");
+            AutomationProperties.SetName(BodyEditor.TextArea, Localization.GetLocalizedString("A11Y_BODY_PREVIEW"));
+            AutomationProperties.SetHelpText(BodyEditor.TextArea, Localization.GetLocalizedString("A11Y_BODY_PREVIEW_HELP"));
+            BodyEditor.Options.EnableHyperlinks = false;
+            BodyEditor.Options.EnableEmailHyperlinks = false;
+            BodyEditor.Document.UndoStack.SizeLimit = 0;
+            _folding = FoldingManager.Install(BodyEditor.TextArea);
+            // Keep AvalonEdit's manager wiring; only the placeholder renderer needs per-editor theme colors.
+            BodyEditor.TextArea.TextView.ElementGenerators.Insert(0, new JsonBodyFolding.MarkerGenerator(_folding));
+            SetResourceReference(KeywordBrushProperty, "CodeKeywordBrush");
+            SetResourceReference(StringBrushProperty, "CodeStringBrush");
+            SetResourceReference(NumberBrushProperty, "CodeNumberBrush");
+            SetResourceReference(FoldingBrushProperty, "TextPrimaryBrush");
 
             Loaded += (_, _) => StartPreviews();
             Unloaded += (_, _) => StopPreview();
@@ -236,18 +276,102 @@ namespace XMAT.WebServiceCapture
         void IBodyPreviewTarget.ShowPreview(BodyPreview preview)
         {
             string message = BodyPreviewDisplay.Message(preview, "BODY_PREVIEW_EMPTY");
-            Show(message, BodyPreviewDisplay.JsonMessage(preview, message), preview.Text, preview.JsonDocuments);
+            Show(message, BodyPreviewDisplay.JsonMessage(preview, message), preview.Text, preview.JsonDocuments, preview.TextKind);
         }
 
         void IBodyPreviewTarget.Post(Action action) =>
             _ = Dispatcher.InvokeAsync(action, DispatcherPriority.Background);
 
-        private void Show(string message, string jsonMessage, string text, IReadOnlyList<BodyPreviewNode> documents)
+        private void Show(string message, string jsonMessage, string text, IReadOnlyList<BodyPreviewNode> documents,
+            BodyPreviewTextKind kind = BodyPreviewTextKind.None)
         {
             ShowMessage(BodyMessage, message);
             ShowMessage(JsonMessage, jsonMessage);
-            BodyTextBox.Text = text ?? string.Empty;
+            _folding.Clear();
+            BodyEditor.Text = text ?? string.Empty;
+            _isJson = kind == BodyPreviewTextKind.Json;
+            RefreshHighlighting();
+            if (_isJson)
+            {
+                _folding.UpdateFoldings(JsonBodyFolding.Create(BodyEditor.Text), -1);
+            }
+            JsonFoldingTools.Visibility = _folding.AllFoldings.Any() ? Visibility.Visible : Visibility.Collapsed;
             JsonTree.ItemsSource = BodyPreviewDisplay.Tree(documents);
+        }
+
+        private static void SyntaxBrushChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
+        {
+            var view = (RequestResponseView)sender;
+            view._jsonHighlighting = null;
+            view.RefreshHighlighting();
+        }
+
+        private static void FoldingBrushChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
+        {
+            var view = (RequestResponseView)sender;
+            if (view.BodyEditor == null)
+                return;
+
+            // AvalonEdit freezes its pens; snapshot High Contrast's dynamic colors without freezing shared resources.
+            var brush = (Brush)((Brush)e.NewValue ?? SystemColors.WindowTextBrush).GetCurrentValueAsFrozen();
+            FoldingMargin.SetFoldingMarkerBrush(view.BodyEditor, brush);
+            FoldingMargin.SetSelectedFoldingMarkerBrush(view.BodyEditor, brush);
+        }
+
+        private void RefreshHighlighting()
+        {
+            if (BodyEditor == null)
+                return;
+
+            Color Of(DependencyProperty property) =>
+                (GetValue(property) as SolidColorBrush ?? BodyEditor.Foreground as SolidColorBrush)?.Color ?? SystemColors.WindowTextColor;
+            BodyEditor.SyntaxHighlighting = _isJson
+                ? _jsonHighlighting ??= CreateJsonHighlighting(Of(KeywordBrushProperty), Of(StringBrushProperty), Of(NumberBrushProperty))
+                : null;
+        }
+
+        private static IHighlightingDefinition CreateJsonHighlighting(Color keyword, Color text, Color number)
+        {
+            using Stream stream = typeof(HighlightingManager).Assembly.GetManifestResourceStream(JsonSyntaxResource)
+                ?? throw new InvalidOperationException($"Missing AvalonEdit resource {JsonSyntaxResource}.");
+            using XmlReader reader = XmlReader.Create(stream);
+            XshdSyntaxDefinition syntax = HighlightingLoader.LoadXshd(reader);
+            foreach (XshdColor color in syntax.Elements.OfType<XshdColor>())
+            {
+                color.Foreground = color.Name switch
+                {
+                    "String" => new SimpleHighlightingBrush(text),
+                    "Number" => new SimpleHighlightingBrush(number),
+                    "Punctuation" => null,
+                    _ => new SimpleHighlightingBrush(keyword),
+                };
+                color.Background = null;
+            }
+            return HighlightingLoader.Load(syntax, HighlightingManager.Instance);
+        }
+
+        private void ExpandJson_Click(object sender, RoutedEventArgs e) => SetJsonFolded(false);
+
+        private void CollapseJson_Click(object sender, RoutedEventArgs e) => SetJsonFolded(true);
+
+        private void SetJsonFolded(bool folded)
+        {
+            foreach (FoldingSection section in _folding.AllFoldings)
+            {
+                section.IsFolded = folded;
+            }
+        }
+
+        private void BodyEditor_PreviewKeyDown(object sender, KeyEventArgs e)
+        {
+            if (e.Key == Key.Tab && (Keyboard.Modifiers & ~ModifierKeys.Shift) == 0)
+            {
+                e.Handled = true;
+                bool backwards = (Keyboard.Modifiers & ModifierKeys.Shift) != 0;
+                (backwards ? BodyEditor : (UIElement)BodyEditor.TextArea).MoveFocus(new TraversalRequest(backwards
+                    ? FocusNavigationDirection.Previous
+                    : FocusNavigationDirection.Next));
+            }
         }
 
         private static void ShowMessage(TextBlock bar, string message)

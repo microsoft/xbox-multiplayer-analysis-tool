@@ -5,6 +5,8 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT.WebServiceCapture"
              xmlns:app="clr-namespace:XMAT"
+             xmlns:editor="http://icsharpcode.net/sharpdevelop/avalonedit"
+             xmlns:folding="clr-namespace:ICSharpCode.AvalonEdit.Folding;assembly=ICSharpCode.AvalonEdit"
              mc:Ignorable="d"
              DataContext="{Binding RelativeSource={RelativeSource Self}}"
              d:DesignHeight="450" d:DesignWidth="800">
@@ -47,9 +49,34 @@
                     <DockPanel>
                         <TextBlock x:Name="BodyMessage" DockPanel.Dock="Top" Margin="4,2" TextWrapping="Wrap" FontStyle="Italic"
                                    Visibility="Collapsed"/>
-                        <TextBox x:Name="BodyTextBox" Style="{DynamicResource InspectorTextBoxStyle}" IsReadOnly="True"
-                                 TextWrapping="NoWrap" FontFamily="Consolas"
-                                 HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
+                        <WrapPanel x:Name="JsonFoldingTools" DockPanel.Dock="Top" Visibility="Collapsed"
+                                   Margin="{app:Look NewToken='0,0,0,SpaceXS', Original='0,0,0,4'}">
+                            <Button x:Name="ExpandJsonButton" Click="ExpandJson_Click"
+                                    Padding="{app:Look NewToken='SpaceS,SpaceXS', Original='8,4'}"/>
+                            <Button x:Name="CollapseJsonButton" Click="CollapseJson_Click"
+                                    Margin="{app:Look NewToken='SpaceXS,0,0,0', Original='4,0,0,0'}"
+                                    Padding="{app:Look NewToken='SpaceS,SpaceXS', Original='8,4'}"/>
+                        </WrapPanel>
+                        <editor:TextEditor x:Name="BodyEditor" IsReadOnly="True" WordWrap="False" ShowLineNumbers="True"
+                                           FontFamily="Consolas" FontSize="{DynamicResource BaseFontSize}"
+                                           Background="{DynamicResource SurfaceWellBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                           LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
+                                           BorderThickness="0" Padding="0"
+                                           HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"
+                                           folding:FoldingMargin.FoldingMarkerBackgroundBrush="{DynamicResource SurfaceWellBrush}"
+                                           folding:FoldingMargin.SelectedFoldingMarkerBackgroundBrush="{DynamicResource SurfaceHoverBrush}"
+                                           PreviewKeyDown="BodyEditor_PreviewKeyDown">
+                            <editor:TextEditor.ContextMenu>
+                                <ContextMenu Style="{DynamicResource ContextMenuSurfaceStyle}">
+                                    <MenuItem Header="{x:Static app:TextMenu.CopyText}" Command="ApplicationCommands.Copy"
+                                              app:MenuRow.Glyph="&#xE8C8;"
+                                              CommandTarget="{Binding PlacementTarget.TextArea, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                    <MenuItem Header="{x:Static app:TextMenu.SelectAllText}" Command="ApplicationCommands.SelectAll"
+                                              app:MenuRow.Glyph="&#xE8B3;"
+                                              CommandTarget="{Binding PlacementTarget.TextArea, RelativeSource={RelativeSource AncestorType=ContextMenu}}"/>
+                                </ContextMenu>
+                            </editor:TextEditor.ContextMenu>
+                        </editor:TextEditor>
                     </DockPanel>
                 </ContentControl>
             </TabItem>
