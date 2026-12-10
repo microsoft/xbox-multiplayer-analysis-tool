@@ -552,6 +552,10 @@ namespace XMAT.Operations.Capabilities
                     Preference("XMAT.Models.AppPreferencesModel", "ComfortView"),
                 }),
             Capability.GuiOnly(
+                "view.vim-keys", "Vim keys",
+                "Presentation: changes only how keys edit text in the code editors",
+                gui: new[] { Preference("XMAT.Models.AppPreferencesModel", "VimKeys") }),
+            Capability.GuiOnly(
                 "view.whats-new", "What's new", "Presentation: describes the new look's changes",
                 gui: new[]
                 {

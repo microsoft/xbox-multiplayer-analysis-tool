@@ -5,6 +5,7 @@
 using System;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Automation;
 using XMAT.ApplicationServices;
 using XMAT.Models;
 using XMAT.SharedInterfaces;
@@ -16,7 +17,9 @@ namespace XMAT
     /// </summary>
     public partial class PreferencesWindow : Window
     {
+        private readonly CaptureAppModel _model;
         private readonly IApplicationPreferences _preferences;
+        private readonly Func<Task> _saveSettings;
         private AppPreferencesModel _draft;
         private long _expectedRevision;
         private bool _saving;
@@ -24,9 +27,11 @@ namespace XMAT
 
         public PreferencesWindow() : this(CaptureAppModel.AppModel) { }
 
-        internal PreferencesWindow(CaptureAppModel model, IApplicationPreferences preferences = null)
+        internal PreferencesWindow(CaptureAppModel model, IApplicationPreferences preferences = null, Func<Task> saveSettings = null)
         {
+            _model = model;
             _preferences = preferences ?? model.ApplicationPreferences;
+            _saveSettings = saveSettings ?? (() => CaptureAppSettings.SerializeAsync(model));
             InitializeComponent();
 
             ProxyTab.Header = Localization.GetLocalizedString("PREFS_PROXY_TAB");
@@ -38,6 +43,9 @@ namespace XMAT
             LanguageLabel.Text = Localization.GetLocalizedString("CTRL_PREF_LANGUAGE");
             ThemeLabel.Text = Localization.GetLocalizedString("CTRL_PREF_THEME");
             LanguageRestart.Text = Localization.GetLocalizedString("CTRL_PREF_LANGUAGE_RESTART");
+            VimKeysLabel.Text = Localization.GetLocalizedString("CTRL_PREF_VIM_KEYS");
+            VimKeysCheck.ToolTip = Localization.GetLocalizedString("CTRL_PREF_VIM_KEYS_HELP");
+            AutomationProperties.SetHelpText(VimKeysCheck, Localization.GetLocalizedString("CTRL_PREF_VIM_KEYS_HELP"));
             Save.IsEnabled = false;
             Loaded += (_, _) => SizeToContent = SizeToContent.Manual;
             Loaded += async (_, _) => await LoadDraftAsync();
@@ -58,6 +66,8 @@ namespace XMAT
                 LanguageChoice.SelectedItem = snapshot.Values.Language;
                 ThemeChoice.ItemsSource = snapshot.Options.Themes;
                 ThemeChoice.SelectedItem = snapshot.Values.Theme;
+                // Vim keys are not one of the preferences the service lists, so the draft has no value for them.
+                VimKeysCheck.IsChecked = _model.PreferencesModel.VimKeys;
                 Save.IsEnabled = !_saving;
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
@@ -76,8 +86,32 @@ namespace XMAT
             TraceOptions.CommitDraft();
             _draft.Language = LanguageChoice.SelectedItem as string;
             _draft.Theme = ThemeChoice.SelectedItem as string;
+
+            // Vim keys are not one of the preferences the service applies, so they change only once it has taken the others,
+            // and then go to the file in a write of their own. Until then the live settings keep the old choice, so that
+            // anything else saved meanwhile, such as an agent's preference change, does not write a choice that may yet
+            // be refused.
+            bool vimKeys = VimKeysCheck.IsChecked == true;
             var result = await _preferences.ApplyAsync(
                 _expectedRevision, ApplicationPreferences.ReadValues(_draft));
+
+            var live = _model.PreferencesModel;
+            if (live.VimKeys != vimKeys)
+            {
+                live.VimKeys = vimKeys;
+                try
+                {
+                    await _saveSettings();
+                    // That write is the whole of the live settings, the preferences the service applied included.
+                    result = result with { Persisted = true, Failure = null };
+                }
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                {
+                    result = result with { Persisted = false, Failure = AdministrationFailure.PersistenceFailed };
+                }
+            }
+
+            VimSettings.Current.IsEnabled = vimKeys;
             await LoadDraftAsync();
             return result;
         }

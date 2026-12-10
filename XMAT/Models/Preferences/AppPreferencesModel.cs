@@ -60,6 +60,10 @@ namespace XMAT.Models
 
         // The edition of What's new that last opened by itself at startup. A newer edition opens once more.
         public int WhatsNewSeen { get; set; }
+
+        // True gives the script and SQL editors Vim-style keys.
+        public bool VimKeys { get; set; }
+
         public string Language { get => _language; set => SetValue(ref _language, value); }
 
         public string Theme { get => _theme; set => SetValue(ref _theme, value); }
@@ -128,6 +132,8 @@ namespace XMAT.Models
                 ShowTrafficOverview = serializedObject.ShowTrafficOverview;
                 // Settings saved before What's new opened by itself have none, so it opens once.
                 WhatsNewSeen = serializedObject.WhatsNewSeen;
+                // Settings saved before Vim keys existed have none, so they stay off.
+                VimKeys = serializedObject.VimKeys;
             }
         }
     }
