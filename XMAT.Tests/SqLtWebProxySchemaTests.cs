@@ -61,6 +61,21 @@ namespace XMAT.Tests
             Assert.Equal(ResponseInterventionKind.Unknown, ResponseIntervention.ParseStoredValue("invalid").Kind);
         }
 
+        [Theory]
+        [InlineData("auto-responder-drop:")]
+        [InlineData("auto-responder-reset:")]
+        public void ResponseIntervention_RoundTripsTerminalAutoResponderActions(string prefix)
+        {
+            Guid ruleId = Guid.NewGuid();
+            ResponseIntervention expected = prefix.EndsWith("drop:", StringComparison.Ordinal)
+                ? ResponseIntervention.ForAutoResponderDrop(ruleId)
+                : ResponseIntervention.ForAutoResponderReset(ruleId);
+            string value = prefix + ruleId.ToString("D");
+
+            Assert.Equal(value, expected.ToStoredValue());
+            Assert.Equal(expected, ResponseIntervention.ParseStoredValue(value));
+        }
+
         private static void AssertField(IFieldDefinition field, string name, FieldValueType type)
         {
             Assert.Equal(name, field.Name);

@@ -37,6 +37,8 @@ namespace XMAT.DataAbstractionLayer
         BreakpointAborted = 4,
         BreakpointExpired = 5,
         BreakpointLimit = 6,
+        AutoResponderDrop = 7,
+        AutoResponderReset = 8,
     }
 
     internal readonly record struct ResponseIntervention(
@@ -53,6 +55,17 @@ namespace XMAT.DataAbstractionLayer
                 ? throw new ArgumentException("A responder rule ID is required.", nameof(ruleId))
                 : new(ResponseInterventionKind.AutoResponder, ruleId);
 
+        internal static ResponseIntervention ForAutoResponderDrop(Guid ruleId) =>
+            ForAutoResponderAction(ruleId, ResponseInterventionKind.AutoResponderDrop);
+
+        internal static ResponseIntervention ForAutoResponderReset(Guid ruleId) =>
+            ForAutoResponderAction(ruleId, ResponseInterventionKind.AutoResponderReset);
+
+        private static ResponseIntervention ForAutoResponderAction(Guid ruleId, ResponseInterventionKind kind) =>
+            ruleId == Guid.Empty
+                ? throw new ArgumentException("A responder rule ID is required.", nameof(ruleId))
+                : new(kind, ruleId);
+
         internal string ToStoredValue() => Kind switch
         {
             ResponseInterventionKind.None => "none",
@@ -63,6 +76,10 @@ namespace XMAT.DataAbstractionLayer
             ResponseInterventionKind.BreakpointLimit => "breakpoint-limit",
             ResponseInterventionKind.AutoResponder when RuleId is Guid ruleId && ruleId != Guid.Empty =>
                 $"auto-responder:{ruleId:D}",
+            ResponseInterventionKind.AutoResponderDrop when RuleId is Guid dropRuleId && dropRuleId != Guid.Empty =>
+                $"auto-responder-drop:{dropRuleId:D}",
+            ResponseInterventionKind.AutoResponderReset when RuleId is Guid resetRuleId && resetRuleId != Guid.Empty =>
+                $"auto-responder-reset:{resetRuleId:D}",
             _ => string.Empty,
         };
 
@@ -83,6 +100,18 @@ namespace XMAT.DataAbstractionLayer
                 Guid.TryParseExact(value.AsSpan(AutoResponderPrefix.Length), "D", out Guid ruleId) &&
                 ruleId != Guid.Empty)
                 return ForAutoResponder(ruleId);
+            const string AutoResponderDropPrefix = "auto-responder-drop:";
+            if (value != null &&
+                value.StartsWith(AutoResponderDropPrefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(value.AsSpan(AutoResponderDropPrefix.Length), "D", out Guid dropRuleId) &&
+                dropRuleId != Guid.Empty)
+                return ForAutoResponderDrop(dropRuleId);
+            const string AutoResponderResetPrefix = "auto-responder-reset:";
+            if (value != null &&
+                value.StartsWith(AutoResponderResetPrefix, StringComparison.Ordinal) &&
+                Guid.TryParseExact(value.AsSpan(AutoResponderResetPrefix.Length), "D", out Guid resetRuleId) &&
+                resetRuleId != Guid.Empty)
+                return ForAutoResponderReset(resetRuleId);
             return Unknown;
         }
     }

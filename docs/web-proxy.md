@@ -240,16 +240,21 @@ reaches the service, but only if policy and AutoResponder would otherwise forwar
 terminal can resume it unchanged or abort it. Timeouts and queue limits return local errors; stopping the capture
 never resumes a pause. To pause an AutoResponder reply instead, use `--break-mock-response URL` with
 `--autoresponder RULES_FILE`. It waits before sending the mock, and never pauses a passthrough request.
-Both are foreground terminal actions, not a desktop editor or an agent release operation.
+Use `--break-origin-response URL` for an origin reply that XMAT has fully buffered: it pauses after response
+policy and before the client write. The service has **already received the request**; abort replaces only its
+reply. Streams keep flowing and mocks are not paused. All three are foreground terminal actions, not a desktop
+editor or an agent release operation.
 
 ## Mock responses with AutoResponder
 
-In a live web capture, open **AutoResponder** to respond to matching HTTP requests
-without contacting the origin. Enter an absolute HTTP or HTTPS URL pattern (`*`
-matches any sequence), a method or `*`, a status, optional headers and body, and a
-delay in milliseconds; then choose **Add rule**. Rules are checked in list order and
-the first match wins. URL paths are case-sensitive; host and scheme are not. Disable
-the checkbox to temporarily forward requests normally without removing the rules.
+In a live web capture, open **AutoResponder** to apply a per-rule action to matching
+HTTP requests without contacting the origin. Choose **Respond** to send the configured
+status, optional headers and body; **Drop** closes without a response; **Reset** resets
+the HTTP/1 connection or the matching HTTP/2 stream. Enter an absolute HTTP or HTTPS
+URL pattern (`*` matches any sequence), a method or `*`, and a delay in milliseconds;
+then choose **Add rule**. Rules are checked in list order and the first match wins.
+URL paths are case-sensitive; host and scheme are not. Disable the checkbox to
+temporarily forward requests normally without removing the rules.
 
 The starter scenarios fill the editor with a 429 throttling response, 401
 authentication failure with a `Basic realm="XMAT"` challenge, 503 service failure, or a 200 response delayed by five
@@ -262,7 +267,7 @@ or trailer-bearing responses cannot be copied. **Load body file** loads bytes as
 are preserved. Content-Length and connection-specific headers are managed by XMAT.
 
 To find out which existing rules would match archived requests, run `xmat autoresponder test RULES_FILE --saz INPUT.saz`.
-It prints match indices and predicted statuses, never the URLs, headers or bodies. It neither replays the requests nor creates rules.
+It prints match indices, actions and predicted statuses, never the URLs, headers or bodies. It neither replays the requests nor creates rules.
 To create rule drafts from the archived **responses** instead, run `xmat autoresponder import-saz INPUT.saz`.
 It reports only a count. Add `--out FILE --include-sensitive` to save a new private
 JSON file containing the exact URLs and response content, not request headers or bodies.
@@ -276,7 +281,10 @@ Rules apply per capture, run after request scripts and the block list, and do no
 apply to bypassed TLS connections or WebSocket upgrades. Mock responses are recorded
 in the capture; response scripts do not run on them. Captures distinguish a response
 created by an AutoResponder rule (including its rule ID) from a generic proxy-generated
-response. Older captures without this metadata remain unknown rather than being
+response. Drop and Reset are recorded as intervention provenance without fabricating a
+response status, body or response timestamp. Terminal actions are exercised for
+intercepted HTTP/1.1 and HTTP/2; no HTTP/3 Drop/Reset behavior is guaranteed.
+Older captures without this metadata remain unknown rather than being
 classified as ordinary origin responses. Rules are not saved with captures
 or active after restarting XMAT: use **Save rules** and **Load rules** to reuse them.
 Saved files can contain sensitive headers and bodies; review them before sharing.

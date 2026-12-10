@@ -6,6 +6,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
@@ -184,7 +185,7 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
-        public void RuleSets_V2StageIsInertUntilExplicitApplyAndPreservesIdentityAndOrder()
+        public void RuleSets_V3StageIsInertUntilExplicitApplyAndPreservesIdentityAndOrder()
         {
             var source = new AutoResponderRules();
             var exact = new AutoResponderRule("https://example.test/api", "GET", 201, "", "", 0,
@@ -213,7 +214,7 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
-        public void RuleSets_V1RemainLegacyGlobAndInvalidV2DoesNotReplaceActiveRules()
+        public void RuleSets_V1RemainLegacyGlobAndInvalidVersionsDoNotReplaceActiveRules()
         {
             const string v1 = """
                 {"version":1,"rules":[{"pattern":"https://example.test/*","method":"GET","status":200,"headers":"","body":"","delayMilliseconds":0,"bodyIsBase64":false}]}
@@ -237,14 +238,16 @@ namespace XMAT.Tests.Proxy
             Assert.Throws<ArgumentException>(() => active.StageImport(invalid));
             Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
 
-            string unsupportedAction = regexRule.Export().Replace(
-                "\"status\": 200,", "\"status\": 200,\n      \"action\": \"drop\",", StringComparison.Ordinal);
-            Assert.Throws<ArgumentException>(() => active.StageImport(unsupportedAction));
+            string actionInV2 = regexRule.Export()
+                .Replace("\"version\": 3", "\"version\": 2", StringComparison.Ordinal)
+                .Replace(",\n      \"action\": \"Respond\"", string.Empty, StringComparison.Ordinal)
+                .Replace("\"status\": 200,", "\"status\": 200,\n      \"action\": \"drop\",", StringComparison.Ordinal);
+            Assert.Throws<ArgumentException>(() => active.StageImport(actionInV2));
             Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
         }
 
         [Fact]
-        public void RuleSets_V2RejectsDuplicateIdsBeforeApplying()
+        public void RuleSets_V3RejectsDuplicateIdsBeforeApplying()
         {
             var source = new AutoResponderRules();
             source.Add(new AutoResponderRule("https://example.test/one", "GET", 200, "", "", 0));
@@ -260,6 +263,43 @@ namespace XMAT.Tests.Proxy
 
             Assert.Throws<ArgumentException>(() => active.StageImport(json));
             Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
+        }
+
+        [Theory]
+        [InlineData(AutoResponderAction.Drop)]
+        [InlineData(AutoResponderAction.Reset)]
+        public void RuleSets_V3RoundTripsTerminalActionsWithoutResponseData(AutoResponderAction action)
+        {
+            var source = new AutoResponderRules();
+            var rule = new AutoResponderRule("https://example.test/terminal", "GET", 0, "", "", 25,
+                action: action);
+            source.Add(rule);
+
+            AutoResponderRules restored = new();
+            restored.Import(source.Export());
+            AutoResponderRule imported = Assert.Single(restored.Items);
+            AutoResponderDecision decision = restored.Evaluate("GET", new Uri("https://example.test/terminal"));
+
+            Assert.Equal(action, imported.Action);
+            Assert.Equal(rule.Id, imported.Id);
+            Assert.Equal(0, imported.Status);
+            Assert.Equal(25, imported.DelayMilliseconds);
+            Assert.True(decision.Matched);
+            Assert.False(decision.Respond);
+            Assert.Null(decision.Status);
+            Assert.Throws<InvalidOperationException>(() =>
+                decision.CreateResponse(new ClientRequest { Version = "HTTP/1.1" }));
+        }
+
+        [Theory]
+        [InlineData(AutoResponderAction.Drop)]
+        [InlineData(AutoResponderAction.Reset)]
+        public void Rule_RejectsResponseDataForTerminalActions(AutoResponderAction action)
+        {
+            Assert.Throws<ArgumentException>(() =>
+                new AutoResponderRule("https://example.test/terminal", "GET", 0, "", "body", 0, action: action));
+            Assert.Throws<ArgumentException>(() =>
+                new AutoResponderRule("https://example.test/terminal", "GET", 200, "", "", 0, action: action));
         }
 
         [Fact]
@@ -733,6 +773,104 @@ namespace XMAT.Tests.Proxy
             Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(200));
             Assert.Equal("delayed", await response.Content.ReadAsStringAsync());
             Assert.Equal(0, calls);
+        }
+
+        [Theory]
+        [InlineData(AutoResponderAction.Drop)]
+        [InlineData(AutoResponderAction.Reset)]
+        public async Task FailureActions_TerminatePlainHttpWithoutContactingOrigin(AutoResponderAction action)
+        {
+            await using var origin = await LoopbackOrigin.StartAsync();
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            proxy.Proxy.AutoResponder.Add(new AutoResponderRule(
+                origin.Url("/failure"), "GET", 0, "", "", 0, action: action));
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, proxy.Port);
+            NetworkStream stream = client.GetStream();
+            string authority = $"127.0.0.1:{origin.Port}";
+            byte[] request = Encoding.ASCII.GetBytes(
+                $"GET http://{authority}/failure HTTP/1.1\r\nHost: {authority}\r\nConnection: keep-alive\r\n\r\n");
+            await stream.WriteAsync(request);
+            await stream.FlushAsync();
+
+            var response = new MemoryStream();
+            var buffer = new byte[1024];
+            bool reset = false;
+            try
+            {
+                while (true)
+                {
+                    int count = await stream.ReadAsync(buffer).AsTask().WaitAsync(TimeSpan.FromSeconds(5));
+                    if (count == 0) break;
+                    response.Write(buffer, 0, count);
+                }
+            }
+            catch (Exception ex) when (
+                action == AutoResponderAction.Reset &&
+                (ex is SocketException { SocketErrorCode: SocketError.ConnectionReset } ||
+                 ex is IOException { InnerException: SocketException { SocketErrorCode: SocketError.ConnectionReset } }))
+            {
+                reset = true;
+            }
+
+            Assert.Empty(response.ToArray());
+            Assert.Equal(action == AutoResponderAction.Reset, reset);
+            Assert.Empty(origin.Requests);
+            Assert.Single(proxy.CapturedRequests);
+        }
+
+        [Theory]
+        [InlineData(AutoResponderAction.Drop)]
+        [InlineData(AutoResponderAction.Reset)]
+        public async Task FailureActions_AbortOnlyMatchingHttp2Stream(AutoResponderAction action)
+        {
+            await using var origin = await LoopbackOrigin.StartAsync(useTls: true);
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            proxy.Proxy.AutoResponder.Add(new AutoResponderRule(
+                origin.Url("/failure"), "GET", 0, "", "", 0, action: action));
+            using var client = new HttpClient(new HttpClientHandler
+            {
+                Proxy = new WebProxy($"http://127.0.0.1:{proxy.Port}"),
+                UseProxy = true,
+                MaxConnectionsPerServer = 1,
+                ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+            });
+            using var failedRequest = NewRequest(HttpMethod.Get, origin.Url("/failure"), HttpVersion.Version20);
+            await Assert.ThrowsAsync<HttpRequestException>(() => client.SendAsync(failedRequest));
+
+            using var healthyRequest = NewRequest(HttpMethod.Get, origin.Url("/healthy"), HttpVersion.Version20);
+            using HttpResponseMessage healthy = await client.SendAsync(healthyRequest);
+            Assert.Equal(HttpStatusCode.OK, healthy.StatusCode);
+            Assert.Equal("/healthy", Assert.Single(origin.Requests).Path);
+            Assert.Equal(2, proxy.CapturedRequestProcessContexts.Count);
+            Assert.Equal(
+                proxy.CapturedRequestProcessContexts.First().ConnectionToken,
+                proxy.CapturedRequestProcessContexts.Last().ConnectionToken);
+        }
+
+        [Fact]
+        public async Task DelayedFailureAction_IsCancelledWhenCaptureProxyStops()
+        {
+            await using var origin = await LoopbackOrigin.StartAsync();
+            using var certificate = ProxyTestHarness.CreateCertificate();
+            await using var capture = await LiveProxyCapture.StartAsync(certificate);
+            capture.Controller.AutoResponder.Add(new AutoResponderRule(
+                origin.Url("/delayed-terminal"), "GET", 0, "", "", 300_000,
+                action: AutoResponderAction.Drop));
+            using HttpClient client = capture.CreateClient();
+            Task<HttpResponseMessage> pending = client.GetAsync(origin.Url("/delayed-terminal"));
+            await Task.Delay(250);
+            Assert.False(pending.IsCompleted);
+
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+            Exception completion = await Record.ExceptionAsync(
+                () => pending.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.NotNull(completion);
+            Assert.True(completion is HttpRequestException or OperationCanceledException);
+            Assert.Empty(origin.Requests);
+            var row = new ProxyConnectionModel(capture.RowFor("/delayed-terminal"));
+            Assert.Equal(ResponseInterventionKind.Unknown, row.ResponseIntervention.Kind);
+            Assert.False(row.HasRecordedResponseTimestamp);
         }
     }
 }

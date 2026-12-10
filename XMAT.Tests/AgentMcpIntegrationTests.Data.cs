@@ -13,6 +13,7 @@ using XMAT.NetworkTraceCaptureAnalysis;
 using XMAT.SharedInterfaces;
 using XMAT.Tests.Cli;
 using XMAT.Tests.Proxy;
+using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.Tests
 {
@@ -69,6 +70,12 @@ namespace XMAT.Tests
                     Assert.Equal("matched", hit.GetProperty("verdict").GetString());
                     Assert.Equal(2, hit.GetProperty("matchedRuleIndex").GetInt32());
                     Assert.Equal(429, hit.GetProperty("responseStatus").GetInt32());
+                    Assert.Equal("respond", hit.GetProperty("action").GetString());
+                    args["rules"] = new[] { new AgentPreviewRule(url, "GET", 0, Action: AutoResponderAction.Reset) };
+                    var reset = Preview(client);
+                    Assert.Equal("reset", reset.GetProperty("action").GetString());
+                    Assert.Equal(JsonValueKind.Null, reset.GetProperty("responseStatus").ValueKind);
+                    args["rules"] = drafts;
                     args["method"] = "POST";
                     Assert.Equal(3, Preview(client).GetProperty("matchedRuleIndex").GetInt32());
                     args["rules"] = Enumerable.Repeat(drafts[0], 33).ToArray();
@@ -89,10 +96,12 @@ namespace XMAT.Tests
                     Assert.Equal("insufficientProjectedData", unknown.GetProperty("verdict").GetString());
                     Assert.Equal(JsonValueKind.Null, unknown.GetProperty("responseStatus").ValueKind);
                     Assert.Equal(JsonValueKind.Null, unknown.GetProperty("matchedRuleIndex").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, unknown.GetProperty("action").ValueKind);
                     args["rules"] = new[] { new AgentPreviewRule(url, "POST", 429) };
                     var miss = Preview(client);
                     Assert.Equal("unmatched", miss.GetProperty("verdict").GetString());
                     Assert.Equal(404, miss.GetProperty("responseStatus").GetInt32());
+                    Assert.Equal("local404", miss.GetProperty("action").GetString());
                     args["rowOffset"] = 1;
                     Assert.Equal("OperationNotFound", Preview(client).GetProperty("error").GetString());
                     args["rowOffset"] = 0;

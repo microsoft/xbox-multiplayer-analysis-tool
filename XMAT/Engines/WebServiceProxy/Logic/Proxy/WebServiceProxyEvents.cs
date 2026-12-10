@@ -66,6 +66,9 @@ namespace XMAT.WebServiceCapture.Proxy
         // XMAT generated and already committed this response; capture it without response scripting.
         internal bool ProxyGenerated { get; set; }
 
+        // Policy can still veto or edit this buffered origin reply. Capture it only on the separate write notice.
+        internal bool DeferCaptureUntilWrite { get; init; }
+
         internal ResponseIntervention CaptureIntervention
         {
             get
@@ -77,6 +80,16 @@ namespace XMAT.WebServiceCapture.Proxy
                     : ResponseIntervention.None;
             }
         }
+    }
+
+    internal sealed class AutoResponderInterventionEventArgs : EventArgs
+    {
+        internal int ConnectionID { get; init; }
+        internal DateTime Timestamp { get; init; }
+        internal ClientRequest Request { get; init; }
+        internal ResponseIntervention Intervention { get; init; }
+        internal ClientProcessContext ProcessContext { get; init; }
+        internal bool CaptureSucceeded { get; set; } = true;
     }
 
     public class ConnectionClosedEventArgs : EventArgs

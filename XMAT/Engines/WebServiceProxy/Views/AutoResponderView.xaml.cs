@@ -33,6 +33,11 @@ namespace XMAT.WebServiceCapture
             ScenarioLabel.Text = Text("AUTORESPONDER_SCENARIO");
             PatternLabel.Text = Text("AUTORESPONDER_PATTERN");
             MethodLabel.Text = Text("AUTORESPONDER_METHOD");
+            ActionLabel.Text = Text("AUTORESPONDER_ACTION");
+            ActionBox.Items.Add(new ComboBoxItem { Content = Text("AUTORESPONDER_ACTION_RESPOND"), Tag = AutoResponderAction.Respond });
+            ActionBox.Items.Add(new ComboBoxItem { Content = Text("AUTORESPONDER_ACTION_DROP"), Tag = AutoResponderAction.Drop });
+            ActionBox.Items.Add(new ComboBoxItem { Content = Text("AUTORESPONDER_ACTION_RESET"), Tag = AutoResponderAction.Reset });
+            SetAction(AutoResponderAction.Respond);
             StatusLabel.Text = Text("AUTORESPONDER_STATUS");
             DelayLabel.Text = Text("AUTORESPONDER_DELAY");
             HeadersLabel.Text = Text("AUTORESPONDER_HEADERS");
@@ -60,6 +65,7 @@ namespace XMAT.WebServiceCapture
             if (ScenarioBox.SelectedIndex <= 0) return;
             var scenario = (AutoResponderScenario)(ScenarioBox.SelectedIndex - 1);
             AutoResponderRule preset = AutoResponderRule.FromScenario(scenario, "https://example.com/*");
+            SetAction(AutoResponderAction.Respond);
             MethodBox.Text = preset.Method;
             StatusBox.Text = preset.Status.ToString(CultureInfo.InvariantCulture);
             HeadersBox.Text = preset.HeadersText;
@@ -75,6 +81,7 @@ namespace XMAT.WebServiceCapture
             ScenarioBox.SelectedIndex = 0;
             PatternBox.Text = rule.Pattern;
             MethodBox.Text = rule.Method;
+            SetAction(rule.Action);
             StatusBox.Text = rule.Status.ToString(CultureInfo.InvariantCulture);
             DelayBox.Text = rule.DelayMilliseconds.ToString(CultureInfo.InvariantCulture);
             HeadersBox.Text = rule.HeadersText;
@@ -84,13 +91,51 @@ namespace XMAT.WebServiceCapture
             ErrorText.Text = string.Empty;
         }
 
+        private void Action_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            bool response = SelectedAction == AutoResponderAction.Respond;
+            StatusLabel.IsEnabled = StatusBox.IsEnabled = response;
+            HeadersLabel.IsEnabled = HeadersBox.IsEnabled = response;
+            BodyLabel.IsEnabled = BodyBox.IsEnabled = response;
+            Base64Box.IsEnabled = BodyFileButton.IsEnabled = CapturedResponseButton.IsEnabled = response;
+        }
+
+        private AutoResponderAction SelectedAction =>
+            ActionBox.SelectedItem is ComboBoxItem { Tag: AutoResponderAction action }
+                ? action
+                : AutoResponderAction.Respond;
+
+        private void SetAction(AutoResponderAction action)
+        {
+            foreach (ComboBoxItem item in ActionBox.Items)
+            {
+                if (item.Tag is AutoResponderAction candidate && candidate == action)
+                {
+                    ActionBox.SelectedItem = item;
+                    return;
+                }
+            }
+        }
+
         private AutoResponderRule ReadRule(Guid? id = null, AutoResponderMatchMode matchMode = AutoResponderMatchMode.LegacyGlob, bool enabled = true)
         {
-            if (!int.TryParse(StatusBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int status) ||
-                !int.TryParse(DelayBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int delay))
+            AutoResponderAction action = SelectedAction;
+            if (!int.TryParse(DelayBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int delay))
                 throw new ArgumentException(Text("AUTORESPONDER_INVALID_NUMBER"));
-            return new AutoResponderRule(PatternBox.Text, MethodBox.Text.Trim(), status, HeadersBox.Text, BodyBox.Text, delay,
-                Base64Box.IsChecked == true, matchMode, enabled, id);
+            int status = 0;
+            string headers = string.Empty;
+            string body = string.Empty;
+            bool bodyIsBase64 = false;
+            if (action == AutoResponderAction.Respond)
+            {
+                if (!int.TryParse(StatusBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out status))
+                    throw new ArgumentException(Text("AUTORESPONDER_INVALID_NUMBER"));
+                headers = HeadersBox.Text;
+                body = BodyBox.Text;
+                bodyIsBase64 = Base64Box.IsChecked == true;
+            }
+            return new AutoResponderRule(PatternBox.Text, MethodBox.Text.Trim(), status, headers, body, delay,
+                bodyIsBase64, matchMode, enabled, id, action);
         }
 
         private void Add_Click(object sender, RoutedEventArgs e)
@@ -145,6 +190,7 @@ namespace XMAT.WebServiceCapture
             // A capture-derived draft must not overwrite an unrelated selection.
             RuleList.SelectedItem = null;
             ScenarioBox.SelectedIndex = 0;
+            SetAction(AutoResponderAction.Respond);
             PatternBox.Text = rule.Pattern;
             MethodBox.Text = rule.Method;
             StatusBox.Text = rule.Status.ToString(CultureInfo.InvariantCulture);

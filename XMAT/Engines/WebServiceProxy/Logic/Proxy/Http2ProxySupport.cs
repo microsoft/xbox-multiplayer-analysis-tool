@@ -513,9 +513,29 @@ namespace XMAT.WebServiceCapture.Proxy
             if (!context.WebSockets.IsWebSocketRequest)
             {
                 var decision = _proxy.AutoResponder.Evaluate(clientRequest.Method, uri);
-                if (decision.Respond)
+                if (decision.Matched)
                 {
                     await Task.Delay(decision.Rule?.DelayMilliseconds ?? 0, cancellationToken).ConfigureAwait(false);
+                    if (decision.Rule is { Action: AutoResponderAction.Drop or AutoResponderAction.Reset } failureRule)
+                    {
+                        ResponseIntervention intervention = failureRule.Action switch
+                        {
+                            AutoResponderAction.Drop => ResponseIntervention.ForAutoResponderDrop(failureRule.Id),
+                            AutoResponderAction.Reset => ResponseIntervention.ForAutoResponderReset(failureRule.Id),
+                            _ => throw new InvalidOperationException("The AutoResponder failure action is invalid."),
+                        };
+                        if (!_proxy.RaiseAutoResponderIntervention(
+                                tunnel.ConnectionId, clientRequest, intervention, tunnel.ProcessContext, cancellationToken))
+                        {
+                            context.Abort();
+                            return;
+                        }
+                        Log(tunnel.ConnectionId, LogLevel.INFO,
+                            $"AutoResponder {failureRule.Action.ToString().ToLowerInvariant()} action applied.");
+                        // On HTTP/2 this terminates only the matching stream; siblings remain usable.
+                        context.Abort();
+                        return;
+                    }
                     ServerResponse mock = decision.CreateResponse(clientRequest);
                     if (HttpMethods.IsHead(context.Request.Method))
                         mock.BodyBytes = Array.Empty<byte>();
@@ -625,6 +645,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     context,
                     tunnel,
                     clientRequest,
+                    upstreamRequest,
                     upstreamResponse,
                     cancellationToken).ConfigureAwait(false);
             }
@@ -637,6 +658,7 @@ namespace XMAT.WebServiceCapture.Proxy
             HttpContext context,
             InterceptedTunnelContext tunnel,
             ClientRequest clientRequest,
+            HttpRequestMessage outbound,
             HttpResponseMessage upstreamResponse,
             CancellationToken cancellationToken)
         {
@@ -661,13 +683,7 @@ namespace XMAT.WebServiceCapture.Proxy
             ServerResponse serverResponse = CreateServerResponse(clientRequest, upstreamResponse);
             if (!ProxyResponseStreaming.HasMessageBody(clientRequest.Method, upstreamResponse.StatusCode))
             {
-                if (!await AcceptResponseAsync(tunnel, clientRequest, serverResponse, cancellationToken)
-                        .ConfigureAwait(false))
-                {
-                    context.Abort();
-                    return;
-                }
-                await WriteResponseAsync(context, tunnel.ConnectionId, serverResponse, declaredLength.HasValue, cancellationToken)
+                await SendBufferedOriginAsync(context, tunnel, clientRequest, outbound, serverResponse, declaredLength.HasValue, cancellationToken)
                     .ConfigureAwait(false);
                 return;
             }
@@ -726,13 +742,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     // the behavior of the original HTTP/1 proxy implementation.
                     serverResponse.BodyBytes = capture.Freeze();
                     serverResponse.Trailers.CopyFrom(upstreamResponse.TrailingHeaders);
-                    if (!await AcceptResponseAsync(tunnel, clientRequest, serverResponse, cancellationToken)
-                            .ConfigureAwait(false))
-                    {
-                        context.Abort();
-                        return;
-                    }
-                    await WriteResponseAsync(context, tunnel.ConnectionId, serverResponse, declaredLength.HasValue, cancellationToken)
+                    await SendBufferedOriginAsync(context, tunnel, clientRequest, outbound, serverResponse, declaredLength.HasValue, cancellationToken)
                         .ConfigureAwait(false);
                     return;
                 }
@@ -751,17 +761,34 @@ namespace XMAT.WebServiceCapture.Proxy
                 cancellationToken).ConfigureAwait(false);
         }
 
-        private Task<bool> AcceptResponseAsync(
-            InterceptedTunnelContext tunnel,
-            ClientRequest clientRequest,
-            ServerResponse serverResponse,
-            CancellationToken cancellationToken) =>
-            _proxy.RaiseReceivedWebResponseAsync(
-                tunnel.ConnectionId,
-                clientRequest,
-                serverResponse,
-                cancellationToken,
-                tunnel.ProcessContext);
+        private async Task SendBufferedOriginAsync(HttpContext context, InterceptedTunnelContext tunnel, ClientRequest request,
+            HttpRequestMessage outbound, ServerResponse response, bool declaredLength, CancellationToken ct)
+        {
+            BreakpointCoordinator matched = !HttpProtocol.IsHttp3(context.Request.Protocol) &&
+                _breakpoints?.MatchesOriginResponse(outbound) == true ? _breakpoints : null;
+            var decision = await _proxy.EvaluateBufferedOriginAsync(matched, tunnel.ConnectionId, request, outbound.RequestUri, response,
+                tunnel.ProcessContext, ct).ConfigureAwait(false);
+            if (decision != BreakpointWaitStatus.Resumed)
+            {
+                if (decision is BreakpointWaitStatus.Aborted or BreakpointWaitStatus.TimedOut or BreakpointWaitStatus.QueueFull)
+                {
+                    var rejection = BreakpointRejection.From(decision);
+                    await CommitProxyResponseAsync(context, tunnel, request, rejection.Status, rejection.Reason,
+                        rejection.Intervention).ConfigureAwait(false);
+                }
+                else context.Abort();
+                return;
+            }
+            await WriteResponseAsync(context, tunnel.ConnectionId, response, declaredLength, ct).ConfigureAwait(false);
+            if (matched != null)
+            {
+                await context.Response.CompleteAsync().ConfigureAwait(false);
+                if (context.RequestAborted.IsCancellationRequested) return;
+                if (HttpMethods.IsHead(context.Request.Method) || context.Response.StatusCode is < 200 or 204 or 205 or 304)
+                    response.BodyBytes = Array.Empty<byte>();
+                _proxy.CompleteBufferedOrigin(tunnel.ConnectionId, request, response, tunnel.ProcessContext);
+            }
+        }
 
         private async Task CommitProxyResponseAsync(
             HttpContext context,

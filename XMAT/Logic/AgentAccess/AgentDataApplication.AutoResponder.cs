@@ -13,7 +13,8 @@ using XMAT.WebServiceCapture.Models;
 namespace XMAT.AgentAccess
 {
     internal sealed record AgentPreviewRule(string Pattern, string Method, int Status,
-        AutoResponderMatchMode MatchMode = AutoResponderMatchMode.LegacyGlob, bool Enabled = true);
+        AutoResponderMatchMode MatchMode = AutoResponderMatchMode.LegacyGlob, bool Enabled = true,
+        AutoResponderAction Action = AutoResponderAction.Respond);
 
     internal sealed partial class AgentDataApplication
     {
@@ -58,7 +59,7 @@ namespace XMAT.AgentAccess
                     if (draft == null || draft.Method?.Length > 64)
                         throw new AgentAccessException(AgentAccessError.InvalidRequest);
                     drafts[index] = new AutoResponderRule(draft.Pattern, draft.Method, draft.Status, "", "", 0,
-                        matchMode: draft.MatchMode, enabled: draft.Enabled);
+                        matchMode: draft.MatchMode, enabled: draft.Enabled, action: draft.Action);
                 }
             }
             catch (ArgumentException) { throw new AgentAccessException(AgentAccessError.InvalidRequest); }
@@ -81,6 +82,8 @@ namespace XMAT.AgentAccess
                 verdict = insufficient ? "insufficientProjectedData" : decision.Rule != null ? "matched" : "unmatched",
                 decision.MatchedRuleIndex,
                 responseStatus = insufficient ? null : decision.Status,
+                action = insufficient ? null : decision.Rule?.Action.ToString().ToLowerInvariant() ??
+                    (decision.LocalMiss ? "local404" : "passthrough"),
             });
         }
     }

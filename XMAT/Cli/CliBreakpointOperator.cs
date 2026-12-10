@@ -48,7 +48,12 @@ namespace XMAT.Cli
                 {
                     while (await queue.ReadNextAsync(token).ConfigureAwait(false) is { } pause)
                     {
-                        string stage = queue.Stage == BreakpointStage.MockResponse ? "mock response to request" : "request";
+                        string stage = queue.Stage switch
+                        {
+                            BreakpointStage.MockResponse => "mock response to request",
+                            BreakpointStage.OriginResponse => "origin response to already forwarded request",
+                            _ => "request",
+                        };
                         console.Error.WriteLine($"xmat: paused {pause.Id:N} ({stage} {pause.RequestNumber}, {pause.BodyBytes} body bytes); type resume ID or abort ID.");
                         console.Error.Flush();
                     }

@@ -14,9 +14,9 @@ namespace XMAT.Operations.AutoResponder
 {
     internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null, string SazPath = null);
 
-    internal sealed record AutoResponderMatchResult(int? MatchedRuleIndex, int? ResponseStatus);
+    internal sealed record AutoResponderMatchResult(int? MatchedRuleIndex, int? ResponseStatus, string Action = null);
     internal sealed record AutoResponderRulesResult(int RuleCount, int? MatchedRuleIndex, int? ResponseStatus,
-        IReadOnlyList<AutoResponderMatchResult> Sessions = null);
+        IReadOnlyList<AutoResponderMatchResult> Sessions = null, string Action = null);
 
     // Offline only: never enables rules or sends requests.
     internal sealed class AutoResponderRulesOperation :
@@ -73,7 +73,9 @@ namespace XMAT.Operations.AutoResponder
                 AutoResponderMatchResult Match(string method, Uri url)
                 {
                     var decision = rules.Evaluate(method, url);
-                    return new(decision.MatchedRuleIndex, decision.Status);
+                    string action = decision.Rule?.Action.ToString().ToLowerInvariant() ??
+                        (decision.LocalMiss ? "local404" : "passthrough");
+                    return new(decision.MatchedRuleIndex, decision.Status, action);
                 }
 
                 if (request.SazPath != null)
@@ -97,7 +99,8 @@ namespace XMAT.Operations.AutoResponder
 
                 var match = request.TestUrl == null ? null : Match(request.Method, request.TestUrl);
                 return OperationResult<AutoResponderRulesResult>.Success(
-                    new AutoResponderRulesResult(staged.Rules.Count, match?.MatchedRuleIndex, match?.ResponseStatus));
+                    new AutoResponderRulesResult(
+                        staged.Rules.Count, match?.MatchedRuleIndex, match?.ResponseStatus, Action: match?.Action));
             }
             catch (OperationCanceledException)
             {

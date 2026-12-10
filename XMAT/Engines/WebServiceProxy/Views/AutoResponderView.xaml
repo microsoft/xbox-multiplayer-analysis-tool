@@ -27,6 +27,8 @@
           <TextBox x:Name="PatternBox" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
           <TextBlock x:Name="MethodLabel"/>
           <TextBox x:Name="MethodBox" Text="*" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+          <TextBlock x:Name="ActionLabel"/>
+          <ComboBox x:Name="ActionBox" SelectionChanged="Action_SelectionChanged" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
           <TextBlock x:Name="StatusLabel"/>
           <TextBox x:Name="StatusBox" Text="200" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
           <TextBlock x:Name="DelayLabel"/>

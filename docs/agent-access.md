@@ -207,11 +207,12 @@ snapshots require stopped captures; immutable loaded-source queries can run duri
 Built-in rules/packet metrics use the shared analysis core; unsupported decoding/evidence stays unknown,
 and matching packet payloads are a heuristic, not proof of retransmission/loss.
 
-`xmat_preview_autoresponder` evaluates up to 32 ordered matcher/status drafts without opening files,
+`xmat_preview_autoresponder` evaluates up to 32 ordered matcher/action/status drafts without opening files,
 contacting an origin or changing capture rules. For synthetic input pass `url` and `method`, e.g.
 `{"rules":[{"pattern":"http://127.0.0.1/example","method":"GET","status":429,"matchMode":"Exact"}],"url":"http://127.0.0.1/example","method":"GET"}`.
-The result is `matched` (one-based `matchedRuleIndex` and predicted `responseStatus`) or `unmatched`
-(null index; status null for passthrough or 404 for `localNotFound: true`). No URL or rule text is returned.
+The result is `matched` (one-based `matchedRuleIndex`, `action` and predicted `responseStatus`) or `unmatched`
+(null index; `action` is `passthrough` or `local404`). Terminal `drop` and `reset` actions have a null status.
+No URL or rule text is returned.
 Alternatively pass an owned WebProxy search `resultId` and zero-based `rowOffset`, **instead of** the URL
 and method. Summary rows omit the full URL even in Complete view: when an enabled rule could match the
 projected method, the verdict is `insufficientProjectedData`, with no predicted status. The tool does not
@@ -246,7 +247,7 @@ Raw detail-byte reads are unavailable under redaction; use protected SQL values 
 
 On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `None`,
 `AutoResponder`, `AutoResponderMiss`, `ProxyGenerated`, `BreakpointAborted`, `BreakpointExpired`,
-or `BreakpointLimit`. `Unknown` means missing or unrecognized metadata, not an origin response.
+`BreakpointLimit`, `AutoResponderDrop`, or `AutoResponderReset`. `Unknown` means missing or unrecognized metadata, not an origin response.
 The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
 
 ## Tool categories, paging and ownership
@@ -260,7 +261,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Establish context and lifecycle state | `xmat_get_session`, `xmat_get_host_lifecycle`, `xmat_get_startup_recovery`, `xmat_get_operation` |
 | Discover captures and schema | `xmat_list_sources`, `xmat_list_captures`, `xmat_describe_schema`, `xmat_list_resources` |
 | Search and analyze evidence | `xmat_search_captures`, `xmat_get_data_page`, `xmat_get_data_details`, `xmat_run_analysis`, `xmat_get_finding_evidence` |
-| Preview AutoResponder match order offline | `xmat_preview_autoresponder` |
+| Preview AutoResponder match order and action offline | `xmat_preview_autoresponder` |
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
 | Open, save or import capture data | `xmat_open_capture`, `xmat_load_capture`, `xmat_save_capture`, `xmat_import_saz`, `xmat_import_etl`, `xmat_clear_capture` |

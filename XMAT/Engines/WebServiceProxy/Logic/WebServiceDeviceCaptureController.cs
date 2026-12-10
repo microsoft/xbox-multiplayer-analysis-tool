@@ -917,6 +917,21 @@ namespace XMAT.WebServiceCapture
             {
                 streamingProxy.AutoResponder = AutoResponder;
                 streamingProxy.WebResponseProgressAsync = WebProxy_WebResponseProgressAsync;
+                streamingProxy.AutoResponderIntervention += (_, intervention) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease))
+                    {
+                        intervention.CaptureSucceeded = false;
+                        return;
+                    }
+                    using (lease)
+                        intervention.CaptureSucceeded = UpdateRequestInterventionRow(intervention);
+                };
+                streamingProxy.BufferedOriginResponseWritten += (_, response) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease)) return;
+                    using (lease) UpdateResponseRow(response, ended: true);
+                };
             }
             proxy.WebSocketMessage += WebProxy_WebSocketMessage;
             proxy.WebSocketClosed += WebProxy_WebSocketClosed;
@@ -2883,7 +2898,7 @@ namespace XMAT.WebServiceCapture
                         scriptResult == ScriptPolicyResult.FailedOpen ||
                         scriptParameters.Continue;
                     cancellationToken.ThrowIfCancellationRequested();
-                    UpdateResponseRow(responseEvent, ended: true);
+                    if (!responseEvent.DeferCaptureUntilWrite) UpdateResponseRow(responseEvent, ended: true);
                     return sendResponse;
                 },
                 requestCancellation);
@@ -3067,6 +3082,35 @@ namespace XMAT.WebServiceCapture
                     _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
                 }
             }
+        }
+
+        private bool UpdateRequestInterventionRow(AutoResponderInterventionEventArgs intervention)
+        {
+            if (!TryFindCaptureRow(intervention.ProcessContext, intervention.Request, out CaptureRowKey key))
+            {
+                LogWarning("AutoResponder action could not be marked because its captured request row is missing.");
+                return false;
+            }
+            string value = intervention.Intervention.ToStoredValue();
+            if (string.IsNullOrEmpty(value))
+            {
+                LogWarning("AutoResponder action could not be marked because its provenance is invalid.");
+                return false;
+            }
+            if (!TryUpdateCaptureRecord(
+                    intervention.ProcessContext,
+                    key,
+                    () => _dataTable.UpdateRow(
+                        key.RowId,
+                        new FieldValue<string>(WebProxyCaptureSchema.ResponseInterventionField, value))))
+            {
+                LogWarning("AutoResponder action could not be marked in the capture.");
+                return false;
+            }
+            IDataRecord updatedRecord = DataRecordFromRow(key.RowId);
+            if (updatedRecord != null)
+                _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
+            return true;
         }
 
         private void LogWarning(string message)

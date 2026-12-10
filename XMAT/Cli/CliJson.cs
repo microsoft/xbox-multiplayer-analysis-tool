@@ -906,12 +906,14 @@ namespace XMAT.Cli
                 writer.WriteNull("ruleCount");
                 writer.WriteNull("matchedRuleIndex");
                 writer.WriteNull("responseStatus");
+                writer.WriteNull("action");
             }
             else
             {
                 writer.WriteNumber("ruleCount", report.Result.RuleCount);
                 WriteNullableNumber(writer, "matchedRuleIndex", report.Result.MatchedRuleIndex);
                 WriteNullableNumber(writer, "responseStatus", report.Result.ResponseStatus);
+                WriteNullableString(writer, "action", report.Result.Action);
                 if (report.Result.Sessions is { } sessions)
                 {
                     writer.WriteStartArray("sessions");
@@ -920,6 +922,7 @@ namespace XMAT.Cli
                         writer.WriteStartObject();
                         WriteNullableNumber(writer, "matchedRuleIndex", session.MatchedRuleIndex);
                         WriteNullableNumber(writer, "responseStatus", session.ResponseStatus);
+                        WriteNullableString(writer, "action", session.Action);
                         writer.WriteEndObject();
                     }
                     writer.WriteEndArray();
@@ -927,6 +930,14 @@ namespace XMAT.Cli
             }
 
             writer.WriteEndObject();
+        }
+
+        private static void WriteNullableString(Utf8JsonWriter writer, string name, string value)
+        {
+            if (value is null)
+                writer.WriteNull(name);
+            else
+                writer.WriteString(name, value);
         }
 
         private static void WriteNullableNumber(Utf8JsonWriter writer, string name, int? value)

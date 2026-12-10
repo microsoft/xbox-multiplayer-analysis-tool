@@ -243,6 +243,34 @@ namespace XMAT.Tests
                 flag => flag is TrailersFlag or TruncatedAtFlag or InterventionFlag);
         }
 
+        [Theory]
+        [InlineData("drop")]
+        [InlineData("reset")]
+        public void Write_RoundTripsTerminalAutoResponderProvenanceWithoutInventingAResponse(string action)
+        {
+            Guid ruleId = Guid.NewGuid();
+            ResponseIntervention intervention = action == "drop"
+                ? ResponseIntervention.ForAutoResponderDrop(ruleId)
+                : ResponseIntervention.ForAutoResponderReset(ruleId);
+            RawExportRow row = Row(9, 9, ProcessCaptures.Device, change: values =>
+            {
+                values[WebServiceCaptureMethod.FieldKey_RequestStatus] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseTimestamp] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseBody] = "";
+                values[WebProxyCaptureSchema.ResponseInterventionField] = intervention.ToStoredValue();
+            });
+
+            string path = Write(false, row).Path;
+
+            Assert.Equal(intervention.ToStoredValue(), Flags(path).GetValueOrDefault(InterventionFlag));
+            ProxyConnectionModel imported = Assert.Single(
+                FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
+            Assert.Equal(intervention, imported.ResponseIntervention);
+            Assert.False(imported.HasRecordedResponseTimestamp);
+            Assert.True(string.IsNullOrEmpty(imported.Status));
+        }
+
         // The flags come from an untrusted file: a malformed one leaves its field as a Fiddler import reads it.
         [Theory]
         [InlineData(RequestNumberFlag, "-4")]

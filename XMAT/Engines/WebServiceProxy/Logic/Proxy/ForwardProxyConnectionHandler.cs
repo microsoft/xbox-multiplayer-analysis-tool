@@ -239,7 +239,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 else
                 {
                     request.Scheme = "http";
-                    await HandleHttpRequestAsync(connectionID, stream, request, processContext,
+                    await HandleHttpRequestAsync(connection, connectionID, stream, request, processContext,
                         cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -347,6 +347,7 @@ namespace XMAT.WebServiceCapture.Proxy
         }
 
         private async Task HandleHttpRequestAsync(
+            ConnectionContext connection,
             int connectionID,
             Stream clientStream,
             ClientRequest request,
@@ -393,8 +394,14 @@ namespace XMAT.WebServiceCapture.Proxy
             if (!WebSocketProxy.IsWebSocketUpgrade(request))
             {
                 var decision = _proxy.AutoResponder.Evaluate(request.Method, uri);
-                if (decision.Respond)
+                if (decision.Matched)
                 {
+                    if (decision.Rule is { Action: AutoResponderAction.Drop or AutoResponderAction.Reset } failureRule)
+                    {
+                        await ApplyAutoResponderFailureActionAsync(
+                            connection, connectionID, request, failureRule, processContext, ct).ConfigureAwait(false);
+                        return;
+                    }
                     await SendMockResponseAsync(connectionID, clientStream, request, uri, decision, processContext, ct)
                         .ConfigureAwait(false);
                     return;
@@ -411,6 +418,40 @@ namespace XMAT.WebServiceCapture.Proxy
                 await ForwardHttpAsync(connectionID, uri, clientStream, request, processContext, ct).ConfigureAwait(
                     false);
             }
+        }
+
+        private async Task ApplyAutoResponderFailureActionAsync(
+            ConnectionContext connection,
+            int connectionID,
+            ClientRequest request,
+            AutoResponderRule rule,
+            ClientProcessContext processContext,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(rule.DelayMilliseconds, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            ResponseIntervention intervention = rule.Action switch
+            {
+                AutoResponderAction.Drop => ResponseIntervention.ForAutoResponderDrop(rule.Id),
+                AutoResponderAction.Reset => ResponseIntervention.ForAutoResponderReset(rule.Id),
+                _ => throw new InvalidOperationException("The AutoResponder failure action is invalid."),
+            };
+            if (!_proxy.RaiseAutoResponderIntervention(
+                    connectionID, request, intervention, processContext, cancellationToken))
+            {
+                connection.Abort(new ConnectionAbortedException("AutoResponder action provenance could not be recorded."));
+                return;
+            }
+
+            _logger.Log(connectionID, LogLevel.INFO, $"AutoResponder {rule.Action.ToString().ToLowerInvariant()} action applied.");
+            if (rule.Action == AutoResponderAction.Reset)
+            {
+                connection.Abort(new ConnectionAbortedException("AutoResponder reset the client connection."));
+                return;
+            }
+
+            await connection.Transport.Output.CompleteAsync().ConfigureAwait(false);
+            await connection.Transport.Input.CompleteAsync().ConfigureAwait(false);
         }
 
         private async Task ForwardHttpAsync(
@@ -448,7 +489,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     return;
                 }
             }
-            var requestMessage = new HttpRequestMessage
+            using var requestMessage = new HttpRequestMessage
             {
                 Method = new HttpMethod(clientRequest.Method),
                 RequestUri = uri
@@ -528,6 +569,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     connectionID,
                     clientStream,
                     clientRequest,
+                    requestMessage,
                     result,
                     processContext,
                     ct).ConfigureAwait(false);
@@ -540,6 +582,7 @@ namespace XMAT.WebServiceCapture.Proxy
             int connectionID,
             Stream clientStream,
             ClientRequest clientRequest,
+            HttpRequestMessage outbound,
             HttpResponseMessage result,
             ClientProcessContext processContext,
             CancellationToken ct)
@@ -574,14 +617,20 @@ namespace XMAT.WebServiceCapture.Proxy
                 result.Version >= HttpVersion.Version11;
             ServerResponse serverResponse = CreateServerResponse(result);
             serverResponse.RequestNumber = clientRequest.RequestNumber;
+            Uri target = outbound.RequestUri;
+            BreakpointCoordinator matched = _breakpoints?.MatchesOriginResponse(outbound) == true
+                ? _breakpoints : null;
 
             if (!ProxyResponseStreaming.HasMessageBody(clientRequest.Method, result.StatusCode))
             {
-                if (await AcceptResponseAsync(connectionID, clientRequest, serverResponse, processContext, ct)
+                if (await AcceptBufferedOriginAsync(matched, connectionID, clientStream, clientRequest, target, serverResponse, processContext, ct)
                         .ConfigureAwait(false))
                 {
-                    await WriteResponseAsync(connectionID, clientStream, serverResponse.ToByteArray(), ct)
+                    if (matched != null) serverResponse.BodyBytes = Array.Empty<byte>();
+                    bool written = await WriteResponseAsync(connectionID, clientStream, serverResponse.ToByteArray(), ct)
                         .ConfigureAwait(false);
+                    if (written && matched != null)
+                        _proxy.CompleteBufferedOrigin(connectionID, clientRequest, serverResponse, processContext);
                 }
                 return;
             }
@@ -644,7 +693,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 {
                     serverResponse.BodyBytes = capture.Freeze();
                     serverResponse.Trailers.CopyFrom(result.TrailingHeaders);
-                    if (!await AcceptResponseAsync(connectionID, clientRequest, serverResponse, processContext, ct)
+                    if (!await AcceptBufferedOriginAsync(matched, connectionID, clientStream, clientRequest, target, serverResponse, processContext, ct)
                             .ConfigureAwait(false))
                     {
                         return;
@@ -658,13 +707,15 @@ namespace XMAT.WebServiceCapture.Proxy
                             : chunkedAllowed && (originChunked || trailerNames.Length != 0)
                                 ? ResponseFraming.Chunked
                                 : ResponseFraming.ContentLength;
-                    await WriteBufferedResponseAsync(
+                    bool written = await WriteBufferedResponseAsync(
                         connectionID,
                         clientStream,
                         serverResponse,
                         bufferedFraming,
                         trailerNames,
                         ct).ConfigureAwait(false);
+                    if (written && matched != null)
+                        _proxy.CompleteBufferedOrigin(connectionID, clientRequest, serverResponse, processContext);
                     return;
                 }
             }
@@ -688,28 +739,22 @@ namespace XMAT.WebServiceCapture.Proxy
                 ct).ConfigureAwait(false);
         }
 
-        private async Task<bool> AcceptResponseAsync(
-            int connectionID,
-            ClientRequest clientRequest,
-            ServerResponse serverResponse,
-            ClientProcessContext processContext,
-            CancellationToken ct)
+        private async Task<bool> AcceptBufferedOriginAsync(BreakpointCoordinator matched, int connectionID, Stream clientStream,
+            ClientRequest request, Uri target, ServerResponse response, ClientProcessContext processContext, CancellationToken ct)
         {
-            if (await _proxy.RaiseReceivedWebResponseAsync(
-                    connectionID,
-                    clientRequest,
-                    serverResponse,
-                    ct,
-                    processContext).ConfigureAwait(false))
+            var decision = await _proxy.EvaluateBufferedOriginAsync(matched, connectionID, request, target, response, processContext, ct)
+                .ConfigureAwait(false);
+            if (decision == BreakpointWaitStatus.Resumed) return true;
+            if (decision is BreakpointWaitStatus.Aborted or BreakpointWaitStatus.TimedOut or BreakpointWaitStatus.QueueFull)
             {
-                return true;
+                var rejection = BreakpointRejection.From(decision);
+                await WriteProxyErrorAsync(connectionID, clientStream, request, rejection.Status, rejection.Reason,
+                    processContext, true, ct, rejection.Intervention).ConfigureAwait(false);
             }
-
-            _logger.Log(connectionID, LogLevel.WARN, "Server response was aborted.");
             return false;
         }
 
-        private async Task WriteResponseAsync(
+        private async Task<bool> WriteResponseAsync(
             int connectionID,
             Stream clientStream,
             byte[] response,
@@ -720,6 +765,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 await clientStream.WriteAsync(response, ct).ConfigureAwait(false);
                 await clientStream.FlushAsync(ct).ConfigureAwait(false);
                 _logger.Log(connectionID, LogLevel.DEBUG, "Response sent to client");
+                return true;
             }
             catch (Exception ex) when (
                 ex is IOException or
@@ -738,6 +784,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     LogLevel.ERROR,
                     $"Failed writing response to client: {ex}");
             }
+            return false;
         }
 
         // The headers go out first; the body follows as it arrives, teed into a capture copy that
@@ -867,7 +914,7 @@ namespace XMAT.WebServiceCapture.Proxy
             CloseDelimited,
         }
 
-        private async Task WriteBufferedResponseAsync(
+        private async Task<bool> WriteBufferedResponseAsync(
             int connectionId,
             Stream clientStream,
             ServerResponse response,
@@ -910,6 +957,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 }
                 await clientStream.FlushAsync(cancellationToken).ConfigureAwait(false);
                 _logger.Log(connectionId, LogLevel.DEBUG, "Response sent to client");
+                return true;
             }
             catch (Exception ex) when (
                 ex is IOException or
@@ -928,6 +976,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     LogLevel.ERROR,
                     $"Failed writing response to client: {ex}");
             }
+            return false;
         }
 
         // The capture keeps the origin's headers; the client gets framing for the decoded body.

@@ -99,6 +99,7 @@ namespace XMAT.Tests.Cli
             Assert.Equal("test", result.GetProperty("operation").GetString());
             Assert.Equal(1, result.GetProperty("matchedRuleIndex").GetInt32());
             Assert.Equal(503, result.GetProperty("responseStatus").GetInt32());
+            Assert.Equal("respond", result.GetProperty("action").GetString());
             Assert.DoesNotContain(privateMarker, validate.Output + validate.Error, StringComparison.Ordinal);
             Assert.DoesNotContain(privateMarker, test.Output + test.Error, StringComparison.Ordinal);
             Assert.DoesNotContain(rulesPath, validate.Output + validate.Error, StringComparison.Ordinal);
@@ -134,11 +135,13 @@ namespace XMAT.Tests.Cli
                 {
                     Assert.Equal(2, hit.GetProperty("matchedRuleIndex").GetInt32());
                     Assert.Equal(429, hit.GetProperty("responseStatus").GetInt32());
+                    Assert.Equal("respond", hit.GetProperty("action").GetString());
                 },
                 miss =>
                 {
                     Assert.Equal(JsonValueKind.Null, miss.GetProperty("matchedRuleIndex").ValueKind);
                     Assert.Equal(JsonValueKind.Null, miss.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal("passthrough", miss.GetProperty("action").GetString());
                 });
             Assert.DoesNotContain(marker, run.Stdout + run.Stderr);
             Assert.DoesNotContain(directory.Root, run.Stdout + run.Stderr);
@@ -198,6 +201,29 @@ namespace XMAT.Tests.Cli
             Assert.Equal(CliExitCodes.InvalidInput, invalid.ExitCode);
             Assert.DoesNotContain("rule-file-canary", invalid.Output + invalid.Error, StringComparison.Ordinal);
             Assert.DoesNotContain(invalidRulesPath, invalid.Output + invalid.Error, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task Test_TerminalActionIsReportedWithoutResponseStatusOrInputLeak()
+        {
+            using var directory = new CliTestDirectory();
+            const string privateMarker = "terminal-action-canary";
+            string target = "http://127.0.0.1:53131/" + privateMarker;
+            string path = Path.Join(directory.Root, "rules.json");
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(target, "GET", 0, "", "", 0, action: AutoResponderAction.Reset));
+            File.WriteAllText(path, rules.Export(), new UTF8Encoding(false));
+
+            var result = await Run("autoresponder", "test", path, "--url", target);
+
+            Assert.Equal(CliExitCodes.Success, result.ExitCode);
+            using JsonDocument json = JsonDocument.Parse(result.Output);
+            JsonElement responder = json.RootElement.GetProperty("autoResponder");
+            Assert.Equal(1, responder.GetProperty("matchedRuleIndex").GetInt32());
+            Assert.Equal("reset", responder.GetProperty("action").GetString());
+            Assert.Equal(JsonValueKind.Null, responder.GetProperty("responseStatus").ValueKind);
+            Assert.DoesNotContain(privateMarker, result.Output + result.Error, StringComparison.Ordinal);
+            Assert.DoesNotContain(path, result.Output + result.Error, StringComparison.Ordinal);
         }
 
         [Fact]

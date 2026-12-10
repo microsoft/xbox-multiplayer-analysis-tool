@@ -39,6 +39,29 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public void TerminalAction_StoresNoResponseAndDisablesResponseEditors()
+        {
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                var view = new AutoResponderView { Rules = rules };
+                window.Content = view;
+                window.Show();
+                Find<TextBox>(view, "PatternBox").Text = "https://example.test/no-reply";
+                Find<ComboBox>(view, "ActionBox").SelectedIndex = 2;
+                Assert.False(Find<TextBox>(view, "StatusBox").IsEnabled);
+                Assert.False(Find<TextBox>(view, "BodyBox").IsEnabled);
+                Click(view, "AddButton");
+
+                AutoResponderRule rule = Assert.Single(rules.Items);
+                Assert.Equal(AutoResponderAction.Reset, rule.Action);
+                Assert.Equal(0, rule.Status);
+                Assert.Empty(rule.BodyText);
+                Assert.Empty(rule.HeadersText);
+            });
+        }
+
+        [Fact]
         public void CapturedResponse_ExcludesConnectionNominatedHeaders()
         {
             application.Run(window =>

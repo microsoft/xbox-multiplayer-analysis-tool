@@ -178,12 +178,16 @@ namespace XMAT.Cli
                 {
                     if (result.Value.MatchedRuleIndex is int index)
                     {
-                        report.HumanLines.Add(
-                            $"Matched first rule ({index}); it would return HTTP {result.Value.ResponseStatus}.");
+                        report.HumanLines.Add(result.Value.Action switch
+                        {
+                            "drop" => $"Matched first rule ({index}); it would close without an HTTP response.",
+                            "reset" => $"Matched first rule ({index}); it would reset the connection or request stream.",
+                            _ => $"Matched first rule ({index}); it would return HTTP {result.Value.ResponseStatus}.",
+                        });
                     }
                     else
                     {
-                        report.HumanLines.Add(result.Value.ResponseStatus == 404
+                        report.HumanLines.Add(result.Value.Action == "local404"
                             ? "No rule matched; the policy would return a local HTTP 404."
                             : "No rule matched; the request would pass through.");
                     }

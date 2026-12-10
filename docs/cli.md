@@ -139,12 +139,17 @@ The GUI and CLI share profile validation and the shaping operation; GUI preferen
 
 `--autoresponder RULES_FILE` loads the existing ordered AutoResponder rule JSON using the same strict, 4 MiB-bounded
 loader as `autoresponder validate`. All rules are staged before the capture listener starts; an unreadable or invalid
-file fails without opening the listener or publishing a capture. Matching requests receive the configured mock and
-are recorded in the capture. Unmatched requests continue to the origin unless the version 2 file explicitly sets
+file fails without opening the listener or publishing a capture. Matching requests execute their configured action
+and are recorded in the capture; response actions return the configured mock, `drop` closes without a response,
+and `reset` resets the connection or request stream.
+Unmatched requests continue to the origin unless a version 2 or 3 file explicitly sets
 `"unmatched": "local404"`; then XMAT returns an empty 404 without contacting the origin. Offline `autoresponder test`
-reports a null `matchedRuleIndex` in either case: `responseStatus` is 404 for a local miss and null for passthrough.
+reports a null `matchedRuleIndex` in either case: `action` is `local404` and `responseStatus` is 404 for a local miss;
+`action` is `passthrough` and `responseStatus` is null for passthrough. Rule actions `drop` and `reset` report their
+matched index and action with a null response status.
+The terminal capture actions apply to intercepted HTTP/1.1 and HTTP/2 requests; no HTTP/3 Drop/Reset behavior is guaranteed.
 Use `xmat autoresponder test RULES_FILE --saz INPUT.saz` instead of `--url` to test the archived methods and URLs
-in frame order. The `autoResponder.sessions` array reports only the first matching rule's one-based index and
+in frame order. The `autoResponder.sessions` array reports only the first matching rule's one-based index, action and
 predicted status for each request. It evaluates rules, not capture policies or origin responses. Nothing is sent,
 saved or activated. Both inputs must be local files; the archive limits are 128 sessions, 8 MiB on disk and in
 total expanded data, and 2 MiB per entry. Invalid or unsupported input fails the whole test with no partial results.
@@ -173,6 +178,13 @@ of `--break-request URL`. Rules run first. XMAT pauses a matching local reply (i
 local 404) before writing its headers or body. `resume ID` sends the mock unchanged; `abort ID` sends
 an empty 403 instead. Neither contacts the origin. A rule miss configured for passthrough **can contact
 the origin** and is not paused. The terminal, exact URL, lifetime and queue limits are the same.
+
+Use `--break-origin-response URL` to pause a **buffered origin reply** after response policy accepts it but
+before XMAT writes its final headers. **The origin already received the request; abort does not undo it.**
+Resume writes the accepted reply; abort replaces it with an empty local 403. Timeout and saturation send the
+same local errors as request breakpoints. XMAT records the reply after a successful local write, not proof of
+receipt by the client. Stopping while paused leaves the request incomplete. Streams (including bodies over
+the capture limit), mocks, opaque tunnels, WebSockets and native HTTP/3 are not paused. Choose one breakpoint mode.
 
 Capture failures use stable codes and never echo paths or values:
 
@@ -1116,6 +1128,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
 | Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE` | Supported (S10) |
 | Pause an exact loopback mock response in a local terminal (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
+| Pause an exact loopback buffered origin response in a local terminal (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
 | Pause an exact loopback request in a local terminal (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |

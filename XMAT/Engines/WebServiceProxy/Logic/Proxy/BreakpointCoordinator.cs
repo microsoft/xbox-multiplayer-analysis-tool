@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Net;
+using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
@@ -12,8 +13,8 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
-    internal enum BreakpointWaitStatus { Resumed, Aborted, TimedOut, Cancelled, QueueFull, Stopped }
-    internal enum BreakpointStage { Request, MockResponse }
+    internal enum BreakpointWaitStatus { Resumed, Aborted, TimedOut, Cancelled, QueueFull, Stopped, AbortedByPolicy }
+    internal enum BreakpointStage { Request, MockResponse, OriginResponse }
 
     internal static class BreakpointRejection
     {
@@ -85,6 +86,24 @@ namespace XMAT.WebServiceCapture.Proxy
         internal bool Matches(string method, Uri uri, BreakpointStage stage = BreakpointStage.Request) =>
             Stage == stage && !string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
             _matcher.Matches(method, uri, effectiveHttpTarget: true);
+
+        internal bool MatchesOriginResponse(HttpRequestMessage outbound)
+        {
+            Uri target = outbound.RequestUri;
+            if (!Matches(outbound.Method.Method, target, BreakpointStage.OriginResponse))
+                return false;
+
+            // Host overrides can select another application on the same loopback listener.
+            if (!outbound.Headers.NonValidated.TryGetValues("Host", out var values))
+                return true;
+            if (values.Count != 1)
+                return false;
+            string authority = values.ToString();
+            return !authority.AsSpan().ContainsAny(" \t\r\n") &&
+                HostAuthority.TryParse(authority, out string host, out int? port) &&
+                string.Equals(host, target.IdnHost, StringComparison.OrdinalIgnoreCase) &&
+                (port.HasValue ? port.Value == target.Port : target.IsDefaultPort);
+        }
 
         internal void ClaimForRun(IPAddress listenAddress, CancellationToken captureEnding)
         {

@@ -11,6 +11,25 @@ namespace XMAT.Tests.Proxy
         private const string Url = "http://127.0.0.1/test";
         private static readonly Uri Target = new(Url);
 
+        [Theory]
+        [InlineData(Url, null, true)]
+        [InlineData(Url, "127.0.0.1:80", true)]
+        [InlineData("https://127.0.0.1/test", "127.0.0.1", true)]
+        [InlineData("https://127.0.0.1:8443/test", "127.0.0.1:8443", true)]
+        [InlineData("https://127.0.0.1:8443/test", "127.0.0.1", false)]
+        [InlineData(Url, "other.test", false)]
+        [InlineData(Url, "127.0.0.1:8080", false)]
+        [InlineData(Url, "127.0.0.1 :80", false)]
+        [InlineData("http://[::1]/test", "[0:0:0:0:0:0:0:1]:80", true)]
+        public async Task OriginPauseRequiresTheOutboundAuthority(string url, string host, bool matches)
+        {
+            await using var coordinator = new BreakpointCoordinator(url, stage: BreakpointStage.OriginResponse);
+            using var outbound = new HttpRequestMessage(HttpMethod.Get, url);
+            if (host != null)
+                Assert.True(outbound.Headers.TryAddWithoutValidation("Host", host));
+            Assert.Equal(matches, coordinator.MatchesOriginResponse(outbound));
+        }
+
         [Fact]
         public async Task BreakpointMatchesTheEffectiveHttpTargetWithoutDecodingPathDelimiters()
         {

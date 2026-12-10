@@ -27,7 +27,7 @@ namespace XMAT.Cli
         {
             "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
-            "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response",
+            "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response", "--break-origin-response",
         };
 
         private static readonly string[] Presets = { "off", "min", "avg", "exc", "broken", "disconnect" };
@@ -85,12 +85,14 @@ namespace XMAT.Cli
             arguments.Options.TryGetValue("--autoresponder", out string autoResponderFile);
             arguments.Options.TryGetValue("--break-request", out string breakpointUrl);
             arguments.Options.TryGetValue("--break-mock-response", out string mockBreakpointUrl);
-            if (mockBreakpointUrl != null && breakpointUrl != null)
-                return Invalid("Choose either --break-request or --break-mock-response.");
+            arguments.Options.TryGetValue("--break-origin-response", out string originBreakpointUrl);
+            if ((breakpointUrl != null && mockBreakpointUrl != null) ||
+                (originBreakpointUrl != null && (breakpointUrl ?? mockBreakpointUrl) != null))
+                return Invalid("Choose just one of --break-request, --break-mock-response or --break-origin-response.");
             if (mockBreakpointUrl != null && autoResponderFile == null)
                 return Invalid("--break-mock-response requires --autoresponder RULES_FILE.");
-            if ((breakpointUrl ?? mockBreakpointUrl) != null && !IPAddress.IsLoopback(address))
-                return Invalid("Both --break-request and --break-mock-response require a loopback --listen address.");
+            if ((breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl) != null && !IPAddress.IsLoopback(address))
+                return Invalid("--break-request, --break-mock-response and --break-origin-response require a loopback --listen address.");
             arguments.Options.TryGetValue("--shape-profile", out string file);
             if (file != null &&
                 (arguments.Options.ContainsKey("--shape") || arguments.Options.ContainsKey("--body-timeout-seconds") ||
@@ -113,8 +115,9 @@ namespace XMAT.Cli
                 command,
                 Output: output,
                 Capture: new(port, duration, output, plan, root, address, autoResponderFile),
-                ShapingProfilePath: file, BreakpointUrl: breakpointUrl ?? mockBreakpointUrl,
-                BreakpointStage: mockBreakpointUrl == null ? BreakpointStage.Request : BreakpointStage.MockResponse));
+                ShapingProfilePath: file, BreakpointUrl: breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl,
+                BreakpointStage: originBreakpointUrl != null ? BreakpointStage.OriginResponse :
+                    mockBreakpointUrl != null ? BreakpointStage.MockResponse : BreakpointStage.Request));
         }
 
         private static CliParseResult ReadShapingPlan(CliArguments arguments, out NetworkShapingPlan plan)
@@ -272,7 +275,13 @@ namespace XMAT.Cli
             }
             else
             {
-                string option = request.BreakpointStage == BreakpointStage.Request ? "--break-request" : "--break-mock-response";
+                string option = request.BreakpointStage switch
+                {
+                    BreakpointStage.Request => "--break-request",
+                    BreakpointStage.MockResponse => "--break-mock-response",
+                    BreakpointStage.OriginResponse => "--break-origin-response",
+                    _ => throw new ArgumentOutOfRangeException(nameof(request)),
+                };
                 if (console.ReadOperatorCommand == null)
                 {
                     report.Fail(CliExitCodes.Usage, "capture.breakpoint.terminal-required",

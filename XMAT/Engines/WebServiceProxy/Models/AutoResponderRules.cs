@@ -23,14 +23,17 @@ namespace XMAT.WebServiceCapture.Models
 {
     public enum AutoResponderScenario { Throttled, Unauthorized, Unavailable, Delayed }
     public enum AutoResponderMatchMode { LegacyGlob, Exact, Contains, Not, Regex }
+    public enum AutoResponderAction { Respond, Drop, Reset }
 
     internal readonly record struct AutoResponderDecision(AutoResponderRule Rule, bool LocalMiss, int? MatchedRuleIndex = null)
     {
-        internal bool Respond => Rule != null || LocalMiss;
-        internal int? Status => Rule?.Status ?? (LocalMiss ? 404 : null);
+        internal bool Matched => Rule != null || LocalMiss;
+        internal bool Respond => Rule?.Action == AutoResponderAction.Respond || LocalMiss;
+        internal AutoResponderAction? Action => Rule?.Action;
+        internal int? Status => Rule?.Action == AutoResponderAction.Respond ? Rule.Status : (LocalMiss ? 404 : null);
         internal ServerResponse CreateResponse(ClientRequest request)
         {
-            if (Rule != null) return Rule.CreateResponse(request);
+            if (Rule?.Action == AutoResponderAction.Respond) return Rule.CreateResponse(request);
             if (!LocalMiss) throw new InvalidOperationException("Passthrough has no local response.");
             var response = new ServerResponse
             {
@@ -166,6 +169,7 @@ namespace XMAT.WebServiceCapture.Models
         public string BodyText { get; }
         public bool BodyIsBase64 { get; }
         public int DelayMilliseconds { get; }
+        public AutoResponderAction Action { get; }
 
         public AutoResponderRule(
             string pattern,
@@ -177,12 +181,22 @@ namespace XMAT.WebServiceCapture.Models
             bool bodyIsBase64 = false,
             AutoResponderMatchMode matchMode = AutoResponderMatchMode.LegacyGlob,
             bool enabled = true,
-            Guid? id = null)
+            Guid? id = null,
+            AutoResponderAction action = AutoResponderAction.Respond)
         {
             // Legacy validation order is observable.
             AutoResponderMatcher.ValidateArguments(pattern, method, matchMode);
-            if (status < 200 || status > 599)
-                throw new ArgumentException("Status must be between 200 and 599.", nameof(status));
+            if (!Enum.IsDefined(action))
+                throw new ArgumentException("The response action is not supported.", nameof(action));
+            if (action == AutoResponderAction.Respond)
+            {
+                if (status < 200 || status > 599)
+                    throw new ArgumentException("Status must be between 200 and 599.", nameof(status));
+            }
+            else if (status != 0 || !string.IsNullOrEmpty(headers) || !string.IsNullOrEmpty(body) || bodyIsBase64)
+            {
+                throw new ArgumentException("Drop and reset actions cannot include a response.", nameof(action));
+            }
             if (delayMilliseconds < 0 || delayMilliseconds > 300000)
                 throw new ArgumentException("Delay must be between 0 and 300000 milliseconds.", nameof(delayMilliseconds));
             Id = id ?? Guid.NewGuid();
@@ -202,28 +216,32 @@ namespace XMAT.WebServiceCapture.Models
             }
             if (_body.Length > 1024 * 1024)
                 throw new ArgumentException("The response body must not exceed 1 MiB.", nameof(body));
-            if ((status == 204 || status == 205 || status == 304) && _body.Length != 0)
+            if (action == AutoResponderAction.Respond &&
+                (status == 204 || status == 205 || status == 304) && _body.Length != 0)
                 throw new ArgumentException("This status cannot have a response body.", nameof(body));
 
-            using var validator = new HttpResponseMessage();
-            validator.Content = new ByteArrayContent(Array.Empty<byte>());
-            foreach (string line in (headers ?? string.Empty).Replace("\r\n", "\n").Split('\n'))
+            if (action == AutoResponderAction.Respond)
             {
-                if (line.Length == 0) continue;
-                int colon = line.IndexOf(':');
-                if (colon <= 0 || line.Contains('\r'))
-                    throw new ArgumentException("Each header must be a name and value on one line.", nameof(headers));
-                string name = line[..colon];
-                string value = line[(colon + 1)..].Trim();
-                foreach (char character in value)
-                    if ((character < 32 && character != '\t') || character > 126)
-                        throw new ArgumentException("Header values must contain only ASCII text and tabs.", nameof(headers));
-                if (ProxyHeaderUtilities.IsHopByHopHeader(name) ||
-                    name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
-                    (!validator.Headers.TryAddWithoutValidation(name, value) &&
-                     !validator.Content.Headers.TryAddWithoutValidation(name, value)))
-                    throw new ArgumentException($"Header '{name}' is invalid or managed by the proxy.", nameof(headers));
-                _headers.Add(new(name, value));
+                using var validator = new HttpResponseMessage();
+                validator.Content = new ByteArrayContent(Array.Empty<byte>());
+                foreach (string line in (headers ?? string.Empty).Replace("\r\n", "\n").Split('\n'))
+                {
+                    if (line.Length == 0) continue;
+                    int colon = line.IndexOf(':');
+                    if (colon <= 0 || line.Contains('\r'))
+                        throw new ArgumentException("Each header must be a name and value on one line.", nameof(headers));
+                    string name = line[..colon];
+                    string value = line[(colon + 1)..].Trim();
+                    foreach (char character in value)
+                        if ((character < 32 && character != '\t') || character > 126)
+                            throw new ArgumentException("Header values must contain only ASCII text and tabs.", nameof(headers));
+                    if (ProxyHeaderUtilities.IsHopByHopHeader(name) ||
+                        name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
+                        (!validator.Headers.TryAddWithoutValidation(name, value) &&
+                         !validator.Content.Headers.TryAddWithoutValidation(name, value)))
+                        throw new ArgumentException($"Header '{name}' is invalid or managed by the proxy.", nameof(headers));
+                    _headers.Add(new(name, value));
+                }
             }
 
             _matcher = new AutoResponderMatcher(pattern, method, matchMode);
@@ -236,6 +254,7 @@ namespace XMAT.WebServiceCapture.Models
             BodyText = body ?? string.Empty;
             BodyIsBase64 = bodyIsBase64;
             DelayMilliseconds = delayMilliseconds;
+            Action = action;
         }
 
         internal bool Matches(string method, Uri url) => Enabled && _matcher.Matches(method, url);
@@ -351,6 +370,8 @@ namespace XMAT.WebServiceCapture.Models
 
         internal ServerResponse CreateResponse(ClientRequest request)
         {
+            if (Action != AutoResponderAction.Respond)
+                throw new InvalidOperationException("This rule does not produce an HTTP response.");
             var response = new ServerResponse
             {
                 RequestNumber = request.RequestNumber,
@@ -380,7 +401,9 @@ namespace XMAT.WebServiceCapture.Models
             _ => throw new ArgumentOutOfRangeException(nameof(scenario)),
         };
 
-        public override string ToString() => $"{Method} {Pattern} -> {Status} ({DelayMilliseconds} ms)";
+        public override string ToString() => $"{Method} {Pattern} -> " +
+            (Action == AutoResponderAction.Respond ? Status.ToString(CultureInfo.InvariantCulture) : $"*{Action.ToString().ToLowerInvariant()}") +
+            $" ({DelayMilliseconds} ms)";
     }
 
     public sealed class AutoResponderRuleSet
@@ -438,7 +461,8 @@ namespace XMAT.WebServiceCapture.Models
             string Id = null,
             string MatchMode = null,
             bool? Enabled = null,
-            string RedirectPath = null);
+            string RedirectPath = null,
+            string Action = null);
         private sealed record RuleFile(int Version, RuleData[] Rules, string Unmatched = null);
         private const int MaximumFileBytes = 4 * 1024 * 1024;
         private static readonly JsonSerializerOptions FileOptions = new()
@@ -517,7 +541,7 @@ namespace XMAT.WebServiceCapture.Models
                 {
                     AutoResponderRule rule = _items[i];
                     rules[i] = new(rule.Pattern, rule.Method, rule.Status, rule.HeadersText, rule.BodyText, rule.DelayMilliseconds, rule.BodyIsBase64,
-                        rule.Id.ToString("D"), rule.MatchMode.ToString(), rule.Enabled);
+                        rule.Id.ToString("D"), rule.MatchMode.ToString(), rule.Enabled, Action: rule.Action.ToString());
                 }
             }
             var json = new StringBuilder();
@@ -544,8 +568,8 @@ namespace XMAT.WebServiceCapture.Models
                 Append("\"");
             }
             Append(localNotFound
-                ? "{\n  \"version\": 2,\n  \"unmatched\": \"local404\",\n  \"rules\": ["
-                : "{\n  \"version\": 2,\n  \"rules\": [");
+                ? "{\n  \"version\": 3,\n  \"unmatched\": \"local404\",\n  \"rules\": ["
+                : "{\n  \"version\": 3,\n  \"rules\": [");
             for (int i = 0; i < rules.Length; i++)
             {
                 RuleData rule = rules[i];
@@ -560,6 +584,7 @@ namespace XMAT.WebServiceCapture.Models
                 Append(",\n      \"id\": "); AppendString(rule.Id);
                 Append(",\n      \"matchMode\": "); AppendString(rule.MatchMode);
                 Append(",\n      \"enabled\": "); Append(rule.Enabled == true ? "true" : "false");
+                Append(",\n      \"action\": "); AppendString(rule.Action);
                 Append("\n    }");
             }
             Append(rules.Length == 0 ? "]\n}" : "\n  ]\n}");
@@ -573,7 +598,7 @@ namespace XMAT.WebServiceCapture.Models
             RuleFile file;
             try { file = JsonSerializer.Deserialize<RuleFile>(json, FileOptions); }
             catch (JsonException ex) { throw new ArgumentException("The rule file is not valid JSON.", nameof(json), ex); }
-            if (file?.Version is not (1 or 2) || file.Rules == null || file.Rules.Length > 128)
+            if (file?.Version is not (1 or 2 or 3) || file.Rules == null || file.Rules.Length > 128)
                 throw new ArgumentException("The rule file has an unsupported version or too many rules.", nameof(json));
             if ((file.Version == 1 && file.Unmatched != null) || file.Unmatched is not (null or "passthrough" or "local404"))
                 throw new ArgumentException("Unsupported unmatched request policy.", nameof(json));
@@ -585,20 +610,26 @@ namespace XMAT.WebServiceCapture.Models
                 Guid id = Guid.NewGuid();
                 AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob;
                 bool enabled = true;
-                if (file.Version == 2 &&
+                if (file.Version >= 2 &&
                     (!Guid.TryParseExact(entry.Id, "D", out id) || id == Guid.Empty ||
                      !Enum.TryParse(entry.MatchMode, ignoreCase: false, out mode) || !Enum.IsDefined(mode) ||
                      !entry.Enabled.HasValue))
                     throw new ArgumentException("The rule file contains an invalid rule identity, match mode or enabled state.", nameof(json));
-                if (file.Version == 2) enabled = entry.Enabled.Value;
+                if (file.Version >= 2) enabled = entry.Enabled.Value;
                 if (!ids.Add(id))
                     throw new ArgumentException("The rule file contains duplicate rule IDs.", nameof(json));
+                AutoResponderAction action = AutoResponderAction.Respond;
+                if ((file.Version < 3 && entry.Action != null) ||
+                    (file.Version == 3 &&
+                     (!Enum.TryParse(entry.Action, ignoreCase: false, out action) || !Enum.IsDefined(action))))
+                    throw new ArgumentException("The rule file contains an invalid response action.", nameof(json));
                 int status = entry.Status;
                 string headers = entry.Headers;
                 if (entry.RedirectPath is string path)
                 {
                     // This shorthand is client-side only: no proxy fetch, no substitution, no other origin.
-                    if (file.Version != 2 || status != 0 || !string.IsNullOrEmpty(headers) ||
+                    if (file.Version is not (2 or 3) || action != AutoResponderAction.Respond ||
+                        status != 0 || !string.IsNullOrEmpty(headers) ||
                         !string.IsNullOrEmpty(entry.Body) || entry.BodyIsBase64 ||
                         path.Length is 0 or > 2048 || path[0] != '/' || path.StartsWith("//", StringComparison.Ordinal) ||
                         path.Contains('\\') || path.Contains('#') || path.Any(c => c <= ' ' || c > '~') ||
@@ -608,7 +639,7 @@ namespace XMAT.WebServiceCapture.Models
                     headers = "Location: " + path;
                 }
                 rules.Add(new AutoResponderRule(entry.Pattern, entry.Method, status, headers, entry.Body,
-                    entry.DelayMilliseconds, entry.BodyIsBase64, mode, enabled, id));
+                    entry.DelayMilliseconds, entry.BodyIsBase64, mode, enabled, id, action));
             }
             return new AutoResponderRuleSet(rules.ToArray(), file.Unmatched == "local404");
         }

@@ -130,6 +130,8 @@ namespace XMAT.Cli
                 yield return "Only request numbers and body sizes are shown. Pauses expire after 30 seconds without forwarding.";
                 yield return "Alternatively, --break-mock-response URL pauses only replies produced by --autoresponder, before";
                 yield return "writing to the client. Resume sends the unchanged mock; a passthrough request is not paused.";
+                yield return "--break-origin-response URL instead holds a buffered origin reply after response policy. The origin";
+                yield return "already received the request: abort replaces only the reply. Streamed responses are not paused.";
                 yield return "Only intercepted traffic is matched; HTTPS inspection still requires the explicit trusted --root-pfx.";
                 yield return "Duration is 1-86400 seconds. The 120-second upload deadline can be explicitly set to 1-1800.";
                 yield return "Ctrl+C cancels and publishes nothing, like analyze/export; normal duration expiry saves the capture.";
