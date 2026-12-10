@@ -121,7 +121,11 @@ namespace XMAT.SharedInterfaces
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string MessageType = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PayloadBytes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PayloadTruncated = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FromHost = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FromHost = null)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string ResponseIntervention { get; init; }
+    }
 
     public sealed record CaptureWebSocketAvailability(
         Guid SourceId, Guid CaptureId, string DeviceName, long CaptureEpoch, bool Available,

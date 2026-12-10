@@ -8,7 +8,9 @@ using System.Text.Json;
 using System.Windows.Threading;
 using ModelContextProtocol.Client;
 using XMAT.AgentAccess;
+using XMAT.DataAbstractionLayer;
 using XMAT.Models;
+using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -18,6 +20,48 @@ namespace XMAT.Tests
 {
     public partial class AgentMcpIntegrationTests
     {
+        [Fact]
+        public void WebSummaryReportsRecordedInterventionsWithoutExposingRuleIdsOrImportedText()
+        {
+            _application.Run(_ =>
+            {
+                using var database = new SqLtDatabase();
+                database.Initialize();
+                var table = database.CreateTable(Web.TableName, WebProxyCaptureSchema.CreateFields());
+                string ruleId = Guid.NewGuid().ToString("D");
+                (string Stored, string Expected)[] cases =
+                [
+                    ("none", "None"), ("auto-responder:" + ruleId, "AutoResponder"),
+                    ("auto-responder-miss", "AutoResponderMiss"), ("proxy-generated", "ProxyGenerated"),
+                    ("breakpoint-aborted", "BreakpointAborted"), ("breakpoint-expired", "BreakpointExpired"),
+                    ("breakpoint-limit", "BreakpointLimit"), (CaptureInvestigationTestData.Secret, "Unknown"),
+                    (new string('x', 8192), "Unknown"), ("", "Unknown")
+                ];
+                foreach (var sample in cases)
+                {
+                    var values = new Dictionary<string, object>
+                    {
+                        [Web.FieldKey_RequestTimestamp] = "2026-01-01T00:00:00Z",
+                        [Web.FieldKey_RequestHost] = "127.0.0.1",
+                        [Web.FieldKey_RequestMethod] = "GET",
+                        [Web.FieldKey_RequestStatus] = "429",
+                        [WebProxyCaptureSchema.ResponseInterventionField] = sample.Stored,
+                    };
+                    table.AddRow(WebProxyCaptureSchema.Project(values, ClientProcessInfo.NotRecorded));
+                }
+                WithConfirmationClient(new CaptureAppModel { ActiveDatabase = database }, (host, owner, client, _) =>
+                {
+                    var source = Complete(host.GetSourcesAsync()).Single().Id;
+                    var result = RunData(client, host, owner, source, "WebProxy", false, "inspect-intervention");
+                    var page = DataPage(client, result);
+                    Assert.Equal(cases.Select(sample => sample.Expected), page.GetProperty("rows").EnumerateArray()
+                        .Select(row => row.GetProperty("responseIntervention").GetString()));
+                    Assert.DoesNotContain(ruleId, page.GetRawText());
+                    Assert.DoesNotContain(CaptureInvestigationTestData.Secret, page.GetRawText());
+                });
+            });
+        }
+
         [Fact]
         public void RawInspectionThroughTheRealCompanionIsExactSourceOwnedBoundedAndOriginalSnapshotBound()
         {

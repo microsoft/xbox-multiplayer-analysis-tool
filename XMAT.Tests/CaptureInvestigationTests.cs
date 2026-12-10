@@ -37,6 +37,7 @@ namespace XMAT.Tests
                 var result = Complete(Task.Run(() => model.CaptureInvestigation.SearchAsync(source, CaptureDataKind.WebProxy, filter, Options())));
                 var row = Assert.Single(result.Records);
                 Assert.Equal(expected, row.RecordId);
+                Assert.Equal("Unknown", row.ResponseIntervention); // Legacy table without the optional column.
                 Assert.Equal(150, row.DurationMilliseconds);
                 Assert.Equal(4, result.ScannedRecords);
                 Assert.Equal(1, result.MatchedRecords);

@@ -237,13 +237,22 @@ namespace XMAT.ApplicationServices
         {
             var fields = kind == CaptureDataKind.WebProxy ? analyze ? WebAnalysisFields : WebMetadataFields : PacketFields;
             var table = kind == CaptureDataKind.WebProxy ? Web.TableName : NetworkTraceCaptureMethod.TableName;
-            if (kind == CaptureDataKind.WebProxy && analyze)
+            string projection = string.Join(",", fields.Select(field => $"\"{field}\""));
+            if (kind == CaptureDataKind.WebProxy)
             {
                 await using var schema = await snapshot.ExecuteAsync($"SELECT * FROM \"{table}\" LIMIT 0", options, cancellationToken);
                 var available = schema.Columns.Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
-                fields = [.. fields, .. WebProcessFields.Where(available.Contains)];
+                if (analyze)
+                    foreach (var field in WebProcessFields.Where(available.Contains))
+                        projection += $",\"{field}\"";
+                const string intervention = WebProxyCaptureSchema.ResponseInterventionField;
+                // Older captures lack this field. Do not copy arbitrary imported text or blobs into the snapshot result.
+                string value = available.Contains(intervention)
+                    ? $"CASE WHEN typeof(\"{intervention}\")='text' AND length(CAST(\"{intervention}\" AS BLOB))<=64 THEN \"{intervention}\" END"
+                    : "NULL";
+                projection += $",{value} AS \"{intervention}\"";
             }
-            var sql = $"SELECT {string.Join(",", fields.Select(field => $"\"{field}\""))} FROM \"{table}\" ORDER BY \"id\"";
+            var sql = $"SELECT {projection} FROM \"{table}\" ORDER BY \"id\"";
             await using var data = await snapshot.ExecuteAsync(sql, options, cancellationToken);
             var reader = new CaptureSnapshotReader(data);
             var processOrdinals = data.Columns.Where(column => WebProcessFields.Contains(column.Name, StringComparer.Ordinal))
@@ -541,7 +550,11 @@ namespace XMAT.ApplicationServices
                 (!string.IsNullOrEmpty(hostText) && host == null) || method == null;
             return new(reader.Id(row), Label(device, 256), requestTime, reader.Number(row, Web.FieldKey_RequestNumber),
                 host, method, status, duration, null, null, null, null, false, false,
-                row.Cells.Take(WebMetadataFields.Length).Any(cell => cell.IsTruncated) || device?.Length > 256);
+                row.Cells.Take(WebMetadataFields.Length).Any(cell => cell.IsTruncated) || device?.Length > 256)
+            {
+                ResponseIntervention = ResponseIntervention.ParseStoredValue(
+                    reader.Text(row, WebProxyCaptureSchema.ResponseInterventionField)).Kind.ToString()
+            };
         }
 
         private static CaptureRecordSummary PacketSummary(long id, IDataRecord record, NetworkTracePacketDataModel packet) =>

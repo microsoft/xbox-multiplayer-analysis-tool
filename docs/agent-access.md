@@ -244,6 +244,11 @@ per relevant connection cache. Snapshot/scratch/staging/model memory is addition
 downloads with their typed release tools. Projection counts/data-view labels explain omissions.
 Raw detail-byte reads are unavailable under redaction; use protected SQL values instead.
 
+On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `None`,
+`AutoResponder`, `AutoResponderMiss`, `ProxyGenerated`, `BreakpointAborted`, `BreakpointExpired`,
+or `BreakpointLimit`. `Unknown` means missing or unrecognized metadata, not an origin response.
+The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
+
 ## Tool categories, paging and ownership
 
 After connecting, call `xmat_get_session` and discover the server's live schemas. The MCP schema is
