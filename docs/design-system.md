@@ -89,6 +89,11 @@ a problem's or a warning's table row (`ProblemRowBrush`, `AttentionRowBrush`), t
 strip (`TabStripBrush`) and the tabs' edge and shadow, the hover outline, the scroll bar track and the analysis
 report's expanders. They follow the same rules as roles.
 
+Code takes its colors from the `Code*` colors: keywords, strings, comments and numbers in the script editor, and
+member names, strings, numbers, `true`, `false` and `null` in JSON body previews. Each theme sets them, so they change
+with the theme, and they meet 4.5:1 on the panel the script editor sits on and on the well a body preview sits in. The
+SQL editor has its own (`SQL_*`).
+
 ### Rules
 
 - **COLOR-1** Views and styles use roles and component colors, never palette steps or color values.

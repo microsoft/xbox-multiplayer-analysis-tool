@@ -4,6 +4,8 @@
 
 using System;
 using System.ComponentModel;
+using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
@@ -11,7 +13,11 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Xml;
+using ICSharpCode.AvalonEdit.Highlighting;
+using ICSharpCode.AvalonEdit.Highlighting.Xshd;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Text;
 using Microsoft.Win32;
 using XMAT.ApplicationServices;
 using XMAT.Scripting;
@@ -24,8 +30,23 @@ namespace XMAT
     public partial class ScriptEditorView : UserControl
     {
         private const string ScriptFileExtension = "txt";
+        private const string CSharpSyntaxResource = "ICSharpCode.AvalonEdit.Highlighting.Resources.CSharp-Mode.xshd";
         private readonly string ScriptFilter = $"{PublicUtilities.AppName} Script File (*.{ScriptFileExtension})|*.{ScriptFileExtension}";
         private ScriptModel _selectedScript;
+        private bool _updatingText;
+
+        private static readonly DependencyProperty KeywordBrushProperty = DependencyProperty.Register(
+            "KeywordBrush", typeof(SolidColorBrush), typeof(ScriptEditorView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty StringBrushProperty = DependencyProperty.Register(
+            "StringBrush", typeof(SolidColorBrush), typeof(ScriptEditorView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty CommentBrushProperty = DependencyProperty.Register(
+            "CommentBrush", typeof(SolidColorBrush), typeof(ScriptEditorView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
+        private static readonly DependencyProperty NumberBrushProperty = DependencyProperty.Register(
+            "NumberBrush", typeof(SolidColorBrush), typeof(ScriptEditorView),
+            new PropertyMetadata(null, SyntaxBrushChanged));
 
         public ScriptCollection ScriptCollection
         {
@@ -49,7 +70,8 @@ namespace XMAT
             set { this.SetValue(TabSizeProperty, value); }
         }
         public static readonly DependencyProperty TabSizeProperty =
-            DependencyProperty.Register("TabSize", typeof(int), typeof(ScriptEditorView), new PropertyMetadata(4));
+            DependencyProperty.Register("TabSize", typeof(int), typeof(ScriptEditorView),
+                new PropertyMetadata(4, (d, e) => ((ScriptEditorView)d).ScriptEditor.Options.IndentationSize = (int)e.NewValue));
 
         // Follows ScriptLayout.IsStacked: whether the type reference is below the editor rather than beside it.
         private static readonly DependencyProperty TypesBelowEditorProperty =
@@ -83,7 +105,19 @@ namespace XMAT
             ScriptLabel.Content = Localization.GetLocalizedString("SCRIPT_CONTENT_LABEL");
             EventSelectorLabel.Content = Localization.GetLocalizedString("SCRIPT_EVENT_LABEL");
             ScriptStatusLabel.Content = Localization.GetLocalizedString("SCRIPT_STATUS_LABEL");
-            AutomationProperties.SetHelpText(ScriptEditor, Localization.GetLocalizedString("A11Y_SCRIPT_EDITOR_HELP"));
+
+            // Keyboard focus lands on the inner text area, so it carries the label's name and the help for screen readers.
+            AutomationProperties.SetName(ScriptEditor.TextArea, ((string)ScriptLabel.Content).Replace("_", string.Empty));
+            AutomationProperties.SetHelpText(ScriptEditor.TextArea, Localization.GetLocalizedString("A11Y_SCRIPT_EDITOR_HELP"));
+            ScriptEditor.Options.ConvertTabsToSpaces = true;
+            ScriptEditor.Options.IndentationSize = TabSize;
+            PlainTextCopy.Install(ScriptEditor.TextArea);
+            SetResourceReference(KeywordBrushProperty, "CodeKeywordBrush");
+            SetResourceReference(StringBrushProperty, "CodeStringBrush");
+            SetResourceReference(CommentBrushProperty, "CodeCommentBrush");
+            SetResourceReference(NumberBrushProperty, "CodeNumberBrush");
+            RefreshHighlighting();
+
             AutomationProperties.SetName(TypeInfoTree, Localization.GetLocalizedString("A11Y_SCRIPT_TYPES_TREE"));
             AutomationProperties.SetName(TypeDescription, Localization.GetLocalizedString("A11Y_SCRIPT_TYPE_DESCRIPTION"));
             AutomationProperties.SetName(ScriptTypesSplitter, Localization.GetLocalizedString("A11Y_SPLITTER_SCRIPT_TYPES"));
@@ -260,10 +294,19 @@ namespace XMAT
 
             FileLinePositionSpan lineSpan = diag.Location.GetLineSpan();
 
-            // set the caret to the right position in the textbox and select the proper amount of text
-            ScriptEditor.CaretIndex = ScriptEditor.GetCharacterIndexFromLineIndex(lineSpan.StartLinePosition.Line) + lineSpan.StartLinePosition.Character;
-            ScriptEditor.SelectionLength = lineSpan.EndLinePosition.Character - lineSpan.StartLinePosition.Character;
+            // select the diagnostic's span, which may cover several lines
+            int start = OffsetOf(lineSpan.StartLinePosition);
+            int end = Math.Max(start, OffsetOf(lineSpan.EndLinePosition));
+            ScriptEditor.Select(start, end - start);
+            ScriptEditor.ScrollTo(ScriptEditor.Document.GetLineByOffset(start).LineNumber, lineSpan.StartLinePosition.Character + 1);
             ScriptEditor.Focus();
+        }
+
+        private int OffsetOf(LinePosition position)
+        {
+            // AvalonEdit lines and columns are 1-based; past-the-end columns resolve to the end of the line.
+            int line = Math.Clamp(position.Line + 1, 1, ScriptEditor.Document.LineCount);
+            return ScriptEditor.Document.GetOffset(line, position.Character + 1);
         }
 
         private void LoadSaveScript_CanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -302,6 +345,9 @@ namespace XMAT
                     SelectedScript_PropertyChanged,
                     string.Empty);
             }
+
+            // A different script starts with fresh undo history, so undo never restores another script's text.
+            SetEditorText(_selectedScript?.Script ?? string.Empty);
         }
 
         private void SelectedScript_PropertyChanged(
@@ -316,6 +362,85 @@ namespace XMAT
             {
                 CommandManager.InvalidateRequerySuggested();
             }
+
+            // Load and Revert replace the script on the model; the editor's own edits are already shown.
+            if ((string.IsNullOrEmpty(e.PropertyName) || e.PropertyName == nameof(ScriptModel.Script)) &&
+                !_updatingText &&
+                ReferenceEquals(sender, _selectedScript))
+            {
+                string script = _selectedScript.Script ?? string.Empty;
+                if (!string.Equals(ScriptEditor.Text, script, StringComparison.Ordinal))
+                    SetEditorText(script);
+            }
+        }
+
+        private void SetEditorText(string text)
+        {
+            _updatingText = true;
+            try
+            {
+                ScriptEditor.Text = text;
+                ScriptEditor.Document.UndoStack.ClearAll();
+            }
+            finally
+            {
+                _updatingText = false;
+            }
+        }
+
+        private void ScriptEditor_TextChanged(object sender, EventArgs e)
+        {
+            if (_updatingText || _selectedScript == null)
+                return;
+
+            _updatingText = true;
+            try
+            {
+                _selectedScript.Script = ScriptEditor.Text;
+            }
+            finally
+            {
+                _updatingText = false;
+            }
+        }
+
+        private static void SyntaxBrushChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e) =>
+            ((ScriptEditorView)sender).RefreshHighlighting();
+
+        private void RefreshHighlighting()
+        {
+            if (ScriptEditor == null)
+                return;
+
+            // The theme's code colors; until they resolve, code is drawn in the editor's text color.
+            Color Of(DependencyProperty property) =>
+                (GetValue(property) as SolidColorBrush ?? ScriptEditor.Foreground as SolidColorBrush)?.Color ?? SystemColors.WindowTextColor;
+            ScriptEditor.SyntaxHighlighting = CreateCSharpHighlighting(
+                Of(KeywordBrushProperty), Of(StringBrushProperty), Of(CommentBrushProperty), Of(NumberBrushProperty));
+        }
+
+        // AvalonEdit's C# definition hard-codes light-background colors (Navy, Pink, Black, ...), so each category is
+        // recolored from the theme before the definition is built.
+        private static IHighlightingDefinition CreateCSharpHighlighting(Color keyword, Color text, Color comment, Color number)
+        {
+            using Stream stream = typeof(HighlightingManager).Assembly.GetManifestResourceStream(CSharpSyntaxResource)
+                ?? throw new InvalidOperationException($"Missing AvalonEdit resource {CSharpSyntaxResource}.");
+            using XmlReader reader = XmlReader.Create(stream);
+            XshdSyntaxDefinition syntax = HighlightingLoader.LoadXshd(reader);
+            foreach (XshdColor color in syntax.Elements.OfType<XshdColor>())
+            {
+                color.Foreground = color.Name switch
+                {
+                    "Comment" or "Preprocessor" => new SimpleHighlightingBrush(comment),
+                    "String" or "Char" => new SimpleHighlightingBrush(text),
+                    "NumberLiteral" => new SimpleHighlightingBrush(number),
+                    // drawn in the editor's text color
+                    "Punctuation" or "MethodCall" or "StringInterpolation" => null,
+                    _ => new SimpleHighlightingBrush(keyword)
+                };
+                color.Background = null;
+            }
+            return HighlightingLoader.Load(syntax, HighlightingManager.Instance);
         }
 
         private void TreeViewItem_MouseDoubleClick(object sender, MouseButtonEventArgs e)
@@ -368,8 +493,8 @@ namespace XMAT
             if (!path.StartsWith("Params."))
                 path = "Params." + path;
 
-            ScriptEditor.SelectedText = path;
-            ScriptEditor.CaretIndex += path.Length;
+            // replace the selection (or insert at the caret) and leave the caret after the path
+            ScriptEditor.TextArea.Selection.ReplaceSelectionWithText(path);
         }
 
         private void ScriptEditor_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -378,35 +503,16 @@ namespace XMAT
             {
                 // Tab indents the script, so Ctrl+Tab and Ctrl+Shift+Tab move focus out of the editor.
                 e.Handled = true;
-                ScriptEditor.MoveFocus(new TraversalRequest((Keyboard.Modifiers & ModifierKeys.Shift) != 0
-                    ? FocusNavigationDirection.Previous
-                    : FocusNavigationDirection.Next));
-                return;
-            }
-
-            if (e.Key == Key.Tab)
-            {
-                if (Keyboard.IsKeyDown(Key.LeftShift) || Keyboard.IsKeyDown(Key.RightShift))
-                {
-                    if (ScriptEditor.CaretIndex >= TabSize)
-                    {
-                        int start = ScriptEditor.CaretIndex - TabSize;
-                        string s = ScriptEditor.Text.Substring(start, TabSize);
-                        if (s == new string(' ', TabSize))
-                        {
-                            ScriptEditor.Text = ScriptEditor.Text.Remove(start, TabSize);
-                            ScriptEditor.CaretIndex = start;
-                        }
-                    }
-                }
-                else
-                {
-                    int pos = ScriptEditor.CaretIndex;
-                    ScriptEditor.Text = ScriptEditor.Text.Insert(ScriptEditor.CaretIndex, new string(' ', TabSize));
-                    ScriptEditor.CaretIndex = pos + TabSize;
-                }
-                e.Handled = true;
+                LeaveEditor((Keyboard.Modifiers & ModifierKeys.Shift) != 0);
             }
         }
+
+        // The editor is a control around a text area, and both take focus. Moving on from the control would step back
+        // into its text area, and moving back from the text area would land on the control, which hands focus straight
+        // back. So each direction starts from the end of the editor it leaves.
+        internal void LeaveEditor(bool backwards) =>
+            (backwards ? ScriptEditor : (UIElement)ScriptEditor.TextArea).MoveFocus(new TraversalRequest(backwards
+                ? FocusNavigationDirection.Previous
+                : FocusNavigationDirection.Next));
     }
 }

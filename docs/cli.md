@@ -1108,6 +1108,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | List, inspect, recover or clean up headless runs (`run.records`) | (not available yet) | Planned (S4, XMAT-021) |
 | Validate a capture script without running it (`script.validate`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Report navigation and analysis tabs (`view.analysis-navigation`) | (none) | GUI only. Presentation: moves between report views and tabs |
+| JSON body previews (`view.body-json`) | (none) | GUI only. Presentation: highlights, folds and copies read-only request and response previews |
 | Capture tab order (`view.capture-tabs`) | (none) | GUI only. Presentation: changes only the order of the capture tabs |
 | Capture viewers (`view.capture-viewers`) | (none) | GUI only. Presentation: filters, timeline and the request, response, WebSocket and packet views |
 | Comfort view (`view.comfort`) | (none) | GUI only. Presentation: spacing only |

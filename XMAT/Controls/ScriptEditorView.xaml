@@ -5,6 +5,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT"
              xmlns:script="clr-namespace:XMAT.Scripting"
+             xmlns:editor="http://icsharpcode.net/sharpdevelop/avalonedit"
              mc:Ignorable="d"
              x:Name="ScriptEditorViewControl"
              d:DesignHeight="550" d:DesignWidth="800">
@@ -81,8 +82,16 @@
                     <RowDefinition Height="Auto"/>
                     <RowDefinition x:Name="TypesRow" Height="0"/>
                 </Grid.RowDefinitions>
-                <TextBox x:Name="ScriptEditor" VerticalAlignment="Stretch" TextWrapping="Wrap" AcceptsReturn="True" AcceptsTab="True" PreviewKeyDown="ScriptEditor_PreviewKeyDown"
-                         VerticalScrollBarVisibility="Visible" FontFamily="Consolas" Text="{Binding SelectedItem.Script, ElementName=EventSelector, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                <!-- TextEditor.Text is not a dependency property, so the code-behind keeps it in sync with the selected
+                     script. Colors are roles, like the SQL editor's, so both looks and every theme can draw it. -->
+                <editor:TextEditor x:Name="ScriptEditor" VerticalAlignment="Stretch" FontFamily="Consolas"
+                                   ShowLineNumbers="True" WordWrap="False"
+                                   HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Visible"
+                                   Background="{DynamicResource SurfacePanelBrush}" Foreground="{DynamicResource TextPrimaryBrush}"
+                                   BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="1"
+                                   LineNumbersForeground="{DynamicResource TextSecondaryBrush}"
+                                   Padding="{local:Look NewToken='SpaceXS', Original='4'}"
+                                   PreviewKeyDown="ScriptEditor_PreviewKeyDown" TextChanged="ScriptEditor_TextChanged"/>
                 <GridSplitter x:Name="ScriptTypesSplitter" Grid.Column="1" MinWidth="{local:Look New=12, Original=4}" MinHeight="{local:Look New=12, Original=4}"
                               HorizontalAlignment="Stretch" VerticalAlignment="Stretch" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext"/>
                 <Grid x:Name="TypeReferencePane" Grid.Column="2">
