@@ -23,6 +23,7 @@ using XMAT.Models;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
+using XMAT.Operations.Replay;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
@@ -738,6 +739,8 @@ namespace XMAT.WebServiceCapture
         private CaptureDataSource _captureDataSource = CaptureDataSource.ActiveTable;
         private readonly object _lockObj = new object();
         private readonly AsyncOperationTracker _captureCallbacks = new();
+        private readonly object _managedReplayRouteGate = new();
+        private ManagedReplayRouteState _managedReplayRoute;
         // The body array that each response's row holds, so an unchanged streamed prefix is stored once.
         private readonly ConditionalWeakTable<ServerResponse, byte[]> _storedResponseBodies = new();
         private readonly BatchedDispatcherQueue _uiUpdateQueue;
@@ -1682,6 +1685,46 @@ namespace XMAT.WebServiceCapture
             await StartProxyCoreAsync(bShowProxyInformation, Port);
         }
 
+        // Callers hold the lifecycle-owned lease until replay ends; stop or rebind cancels it.
+        internal ManagedReplayRouteLease AcquireManagedReplayRoute()
+        {
+            lock (_managedReplayRouteGate)
+            {
+                return _managedReplayRoute?.Acquire();
+            }
+        }
+
+        private void PublishManagedReplayRoute()
+        {
+            if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||
+                !ReplayProxy.TryParse($"http://127.0.0.1:{Port}", out ReplayProxy endpoint))
+            {
+                return;
+            }
+
+            var route = new ManagedReplayRouteState(_sourceId, proxy.RunId, endpoint);
+            ManagedReplayRouteState previous;
+            lock (_managedReplayRouteGate)
+            {
+                previous = _managedReplayRoute;
+                _managedReplayRoute = route;
+            }
+
+            previous?.Invalidate();
+        }
+
+        private void InvalidateManagedReplayRoute()
+        {
+            ManagedReplayRouteState route;
+            lock (_managedReplayRouteGate)
+            {
+                route = _managedReplayRoute;
+                _managedReplayRoute = null;
+            }
+
+            route?.Invalidate();
+        }
+
         private async Task StartProxyCoreAsync(bool bShowProxyInformation, UInt16 port)
         {
             if (_failedStartCleanupPending)
@@ -1724,6 +1767,7 @@ namespace XMAT.WebServiceCapture
             }
 
             IsRunning = true;
+            PublishManagedReplayRoute();
 
             if (bShowProxyInformation)
             {
@@ -1973,6 +2017,7 @@ namespace XMAT.WebServiceCapture
         internal async Task StopProxyAsync(
             IProgress<WebProxyStopProgress> progress = null)
         {
+            InvalidateManagedReplayRoute();
             if (_webProxy == null)
             {
                 IsRunning = false;

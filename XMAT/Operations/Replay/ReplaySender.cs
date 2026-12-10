@@ -71,7 +71,7 @@ namespace XMAT.Operations.Replay
 
             return new(
                 transport.ConnectTo,
-                transport.Proxy,
+                transport.EffectiveProxy,
                 credential?.Certificate,
                 credential?.Origin ?? windows,
                 chainPolicyFactory,

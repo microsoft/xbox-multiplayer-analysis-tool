@@ -43,6 +43,7 @@ namespace XMAT.Operations.Replay
         internal const string ConnectToPolicyCode = "replay.policy.connect-to";
         internal const string ProxyConnectToCode = "replay.proxy.connect-to";
         internal const string ProxyPolicyCode = "replay.policy.proxy";
+        internal const string ManagedRouteInvalidCode = "replay.managed-route.invalid";
         internal const string ClientCertificateProxyCode = "replay.client-cert.proxy";
         internal const string ClientCertificateHttpsCode = "replay.client-cert.https-required";
         internal const string ClientCertificateOriginInvalidCode = "replay.client-cert.origin-invalid";
@@ -132,9 +133,14 @@ namespace XMAT.Operations.Replay
         // it reserves output, then execute this same prepared run after it has configured isolated storage.
         internal async Task<PreparedRun> PrepareRunAsync(ReplayRequest request, CancellationToken cancellationToken)
         {
+            ReplayTransportOptions transport = request?.Options?.EffectiveTransport;
+            CancellationTokenSource routeCancellation = null;
+            CancellationToken runToken = cancellationToken;
             var diagnostics = new List<OperationDiagnostic>();
             try
             {
+                routeCancellation = LinkManagedRoute(transport, cancellationToken);
+                runToken = routeCancellation?.Token ?? cancellationToken;
                 if (request?.Source == null)
                 {
                     throw new ReplayInputException("replay.request.missing", "A replay source is required.");
@@ -147,7 +153,7 @@ namespace XMAT.Operations.Replay
                 }
 
                 Prepared prepared = await Task.Run(
-                    () => Prepare(request, options, diagnostics, cancellationToken),
+                    () => Prepare(request, options, diagnostics, runToken),
                     CancellationToken.None).ConfigureAwait(false);
                 if (prepared.Failure != null)
                 {
@@ -156,7 +162,7 @@ namespace XMAT.Operations.Replay
 
                 return PreparedRun.Succeeded(prepared, options, diagnostics.ToArray());
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (runToken.IsCancellationRequested)
             {
                 return PreparedRun.Failed(Failure(
                     OperationOutcome.Cancelled, "replay.cancelled", OperationDiagnosticSeverity.Info,
@@ -172,6 +178,10 @@ namespace XMAT.Operations.Replay
                 return PreparedRun.Failed(Failure(
                     OperationOutcome.InternalError, "replay.internal", OperationDiagnosticSeverity.Error,
                     "Replay could not be completed because of an internal failure."));
+            }
+            finally
+            {
+                routeCancellation?.Dispose();
             }
         }
 
@@ -222,11 +232,15 @@ namespace XMAT.Operations.Replay
                 return prepared.Failure;
             }
 
+            CancellationTokenSource routeCancellation = null;
+            CancellationToken runToken = cancellationToken;
             context ??= OperationContext.None;
             ReplayClientCredential credential = null;
             try
             {
-                cancellationToken.ThrowIfCancellationRequested();
+                routeCancellation = LinkManagedRoute(prepared.Options?.EffectiveTransport, cancellationToken);
+                runToken = routeCancellation?.Token ?? cancellationToken;
+                runToken.ThrowIfCancellationRequested();
                 ReplayOptions options = prepared.Options;
                 // Only after every check and consent: the client certificate, looked up and its key checked, before any
                 // sender exists. The run owns it until it ends, after its sender was disposed.
@@ -234,18 +248,18 @@ namespace XMAT.Operations.Replay
                 if (certificate != null)
                 {
                     credential = await Task.Run(
-                        () => Resolve(certificate, options.AllowClientCertificate, cancellationToken),
+                        () => Resolve(certificate, options.AllowClientCertificate, runToken),
                         CancellationToken.None).ConfigureAwait(false);
                 }
 
                 Prepared plan = prepared.Plan;
                 IReadOnlyList<ReplayItemResult> items = await RunAsync(
-                    plan.Items, options, credential, sink, context, cancellationToken).ConfigureAwait(false);
+                    plan.Items, options, credential, sink, context, runToken).ConfigureAwait(false);
                 return OperationResult<ReplayResult>.Success(
                     new ReplayResult(plan.InputKind, plan.InputSha256, items, plan.StoredText),
                     prepared.Diagnostics);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (runToken.IsCancellationRequested)
             {
                 return Failure(
                     OperationOutcome.Cancelled, "replay.cancelled", OperationDiagnosticSeverity.Info, "Replay was cancelled.");
@@ -271,6 +285,7 @@ namespace XMAT.Operations.Replay
             finally
             {
                 credential?.Dispose();
+                routeCancellation?.Dispose();
             }
         }
 
@@ -931,6 +946,25 @@ namespace XMAT.Operations.Replay
 
         private static bool IsContentType(string name) => string.Equals(name, "Content-Type", StringComparison.OrdinalIgnoreCase);
 
+        private static CancellationTokenSource LinkManagedRoute(
+            ReplayTransportOptions transport, CancellationToken cancellationToken)
+        {
+            ManagedReplayRouteLease route = transport?.ManagedRoute;
+            if (route == null)
+            {
+                return null;
+            }
+
+            if (!route.IsCurrent)
+            {
+                throw new ReplayInputException(
+                    ManagedRouteInvalidCode,
+                    "The selected XMAT proxy capture is no longer active; nothing was sent.");
+            }
+
+            return CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, route.CancellationToken);
+        }
+
         // An origin is an absolute HTTP or HTTPS URL with nothing after its authority but an optional "/", whose host Uri gives
         // in ASCII (ReplayAuthority.HasIdnHost). Its canonical authority keeps an IPv6 zone, so data export can retain it and
         // send admission can refuse it later.
@@ -977,7 +1011,7 @@ namespace XMAT.Operations.Replay
                 throw ConnectToRefused();
             }
 
-            if (transport.Proxy != null && !options.AllowProxy)
+            if (transport.EffectiveProxy != null && !options.AllowProxy)
             {
                 throw new ReplayInputException(
                     ProxyPolicyCode,
@@ -1024,7 +1058,22 @@ namespace XMAT.Operations.Replay
         {
             bool certificate = transport.ClientCertificate != null;
             bool windows = transport.WindowsAuth;
-            if (transport.Proxy != null && transport.ConnectTo != null)
+            bool proxy = transport.EffectiveProxy != null;
+            if (transport.ManagedRoute != null && transport.Proxy != null)
+            {
+                throw new ReplayInputException(
+                    ManagedRouteInvalidCode,
+                    "An XMAT-managed proxy route cannot be combined with a separately selected proxy; nothing was sent.");
+            }
+
+            if (transport.ManagedRoute != null && !transport.ManagedRoute.IsCurrent)
+            {
+                throw new ReplayInputException(
+                    ManagedRouteInvalidCode,
+                    "The selected XMAT proxy capture is no longer active; nothing was sent.");
+            }
+
+            if (proxy && transport.ConnectTo != null)
             {
                 throw new ReplayInputException(
                     ProxyConnectToCode,
@@ -1032,13 +1081,13 @@ namespace XMAT.Operations.Replay
                         "nothing was sent.");
             }
 
-            if (transport.Proxy != null && certificate)
+            if (proxy && certificate)
             {
                 throw new ReplayInputException(
                     ClientCertificateProxyCode, "A client certificate cannot be sent through a proxy; nothing was sent.");
             }
 
-            if (transport.Proxy != null && windows)
+            if (proxy && windows)
             {
                 throw new ReplayInputException(
                     WindowsAuthProxyCode, "Windows authentication cannot be used through a proxy; nothing was sent.");
@@ -1171,7 +1220,7 @@ namespace XMAT.Operations.Replay
 
             ReplayTransportOptions transport = options.EffectiveTransport;
             string refused =
-                transport.Proxy != null ? RawCodes.Proxy :
+                transport.EffectiveProxy != null ? RawCodes.Proxy :
                 transport.ClientCertificate != null ? RawCodes.ClientCert :
                 transport.WindowsAuth ? RawCodes.WindowsAuth :
                 transport.HttpVersion != ReplayHttpVersion.Http11 ? RawCodes.HttpVersion :

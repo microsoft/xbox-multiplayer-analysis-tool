@@ -10,6 +10,7 @@ using System.Text;
 using XMAT.Operations;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture;
+using XMAT.Tests.Proxy;
 
 namespace XMAT.Tests.Replay
 {
@@ -193,6 +194,133 @@ namespace XMAT.Tests.Replay
             {
                 Assert.Equal(ReplayTransportOptions.ProxyName, Assert.Single(run.Value.Items).Transport);
             }
+        }
+
+        [Fact]
+        public async Task ManagedRoute_UsesOnlyTheCaptureOwnedProxy_AndRequiresProxyConsent()
+        {
+            await using var proxy = new LoopbackProxy(_ => new ProxyAnswer.Respond(LoopbackResponse.Ok("managed")));
+            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy(proxy.Url));
+            using ManagedReplayRouteLease lease = state.Acquire();
+            var transport = new ReplayTransportOptions(ManagedRoute: lease);
+            int senders = 0;
+            var operation = new ReplayOperation
+            {
+                OwnSenderFactory = setup =>
+                {
+                    senders++;
+                    return new ReplaySender(setup);
+                },
+            };
+            ReplaySource source = ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/item" });
+
+            OperationResult<ReplayPlanPreview> preview = operation.Preview(
+                source, new ReplayOptions(Transport: transport));
+            OperationResult<ReplayResult> refused = await operation.ExecuteAsync(
+                new ReplayRequest(source, new ReplayOptions(Transport: transport)),
+                OperationContext.None,
+                CancellationToken.None);
+            OperationResult<ReplayResult> sent = await operation.ExecuteAsync(
+                new ReplayRequest(source, new ReplayOptions(AllowProxy: true, Transport: transport)),
+                OperationContext.None,
+                CancellationToken.None);
+
+            Assert.True(preview.Succeeded);
+            Assert.True(preview.Value.UsesProxy);
+            Assert.True(preview.Value.UsesManagedProxy);
+            Assert.Equal(ReplayOperation.ProxyPolicyCode, refused.Diagnostics.Single().Code);
+            Assert.Equal(1, senders);
+            Assert.Equal(ReplayTransportOptions.ProxyName, Assert.Single(sent.Value.Items).Transport);
+            LoopbackRequest request = Assert.Single(proxy.Requests);
+            Assert.Equal($"http://{Host}/item", request.Target);
+        }
+
+        [Fact]
+        public async Task ManagedRoute_InvalidationCancelsTheRunAndNeverFallsBackToDirect()
+        {
+            var handler = new TrackingHandler(hang: true);
+            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:9"));
+            using ManagedReplayRouteLease lease = state.Acquire();
+            int directSenders = 0;
+            var operation = new ReplayOperation
+            {
+                SenderFactory = () =>
+                {
+                    directSenders++;
+                    return Answering();
+                },
+                OwnSenderFactory = setup =>
+                    new ReplaySender(new HttpMessageInvoker(handler), ownsInvoker: true, setup),
+            };
+            Task<OperationResult<ReplayResult>> running = operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/" }),
+                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            await handler.Sending.WaitAsync(TimeSpan.FromSeconds(10));
+            state.Invalidate();
+            OperationResult<ReplayResult> result = await running;
+
+            Assert.Equal(OperationOutcome.Cancelled, result.Outcome);
+            Assert.Equal(0, directSenders);
+            Assert.True(handler.Disposed);
+            Assert.False(lease.IsCurrent);
+        }
+
+        [Fact]
+        public async Task ManagedRoute_RefusesAReleasedLeaseBeforeCreatingASender()
+        {
+            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:9"));
+            ManagedReplayRouteLease lease = state.Acquire();
+            lease.Dispose();
+            int senders = 0;
+            var operation = new ReplayOperation
+            {
+                OwnSenderFactory = _ =>
+                {
+                    senders++;
+                    return Answering();
+                },
+            };
+
+            OperationResult<ReplayResult> result = await operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/" }),
+                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
+            Assert.Equal(ReplayOperation.ManagedRouteInvalidCode, result.Diagnostics.Single().Code);
+            Assert.Equal(0, senders);
+        }
+
+        [Fact]
+        public void ManagedRoute_CannotBeBuiltForANonLoopbackProxy()
+        {
+            Assert.Throws<ArgumentException>(() =>
+                new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://proxy.test:8080")));
+        }
+
+        [Fact]
+        public async Task CaptureController_ProvidesALoopbackRouteAndInvalidatesItBeforeStop()
+        {
+            using X509Certificate2 certificate = _authority.Issue("xmat-managed-proxy.test");
+            await using var capture = await LiveProxyCapture.StartAsync(certificate);
+            using ManagedReplayRouteLease lease = capture.Controller.AcquireManagedReplayRoute();
+
+            Assert.NotNull(lease);
+            Assert.NotEqual(Guid.Empty, lease.CaptureId);
+            Assert.NotEqual(Guid.Empty, lease.RunId);
+            Assert.Equal($"http://127.0.0.1:{capture.Port}", lease.Proxy.ToString());
+            Assert.True(lease.IsCurrent);
+
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+
+            Assert.False(lease.IsCurrent);
+            Assert.True(lease.CancellationToken.IsCancellationRequested);
         }
 
         // The run's own sender is disposed when the run ends, whether it completed or was cancelled.

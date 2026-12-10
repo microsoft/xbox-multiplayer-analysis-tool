@@ -159,6 +159,11 @@ namespace XMAT.Operations.Replay
                 throw Unsupported(CurlUnsupported.ConnectTo, "a connection to another endpoint");
             }
 
+            if (transport.ManagedRoute != null)
+            {
+                throw Unsupported(CurlUnsupported.Proxy, "an active XMAT-managed proxy route");
+            }
+
             if (transport.Proxy != null)
             {
                 throw Unsupported(CurlUnsupported.Proxy, "a proxy");
