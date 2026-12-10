@@ -24,7 +24,7 @@ namespace XMAT.WebServiceCapture.Models
     public enum AutoResponderScenario { Throttled, Unauthorized, Unavailable, Delayed }
     public enum AutoResponderMatchMode { LegacyGlob, Exact, Contains, Not, Regex }
 
-    internal readonly record struct AutoResponderDecision(AutoResponderRule Rule, bool LocalMiss)
+    internal readonly record struct AutoResponderDecision(AutoResponderRule Rule, bool LocalMiss, int? MatchedRuleIndex = null)
     {
         internal bool Respond => Rule != null || LocalMiss;
         internal int? Status => Rule?.Status ?? (LocalMiss ? 404 : null);
@@ -129,9 +129,12 @@ namespace XMAT.WebServiceCapture.Models
             }
         }
 
+        internal bool MatchesMethod(string method) =>
+            Method == "*" || string.Equals(Method, method, StringComparison.OrdinalIgnoreCase);
+
         internal bool Matches(string method, Uri url, bool effectiveHttpTarget = false)
         {
-            if ((Method != "*" && !string.Equals(Method, method, StringComparison.OrdinalIgnoreCase)) ||
+            if (!MatchesMethod(method) ||
                 !url.IsAbsoluteUri || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
                 return false;
             string absoluteUrl = effectiveHttpTarget
@@ -236,6 +239,7 @@ namespace XMAT.WebServiceCapture.Models
         }
 
         internal bool Matches(string method, Uri url) => Enabled && _matcher.Matches(method, url);
+        internal bool CouldMatchMethod(string method) => Enabled && (method == null || _matcher.MatchesMethod(method));
 
         internal static bool TryCreateFromCapturedResponse(
             ProxyConnectionModel capture, out AutoResponderRule rule, out bool hasTransferEncoding)
@@ -635,8 +639,8 @@ namespace XMAT.WebServiceCapture.Models
                 return default;
 
             Snapshot snapshot = _matchSnapshot;
-            foreach (AutoResponderRule rule in snapshot.Rules)
-                if (rule.Matches(method, url)) return new(rule, false);
+            for (int index = 0; index < snapshot.Rules.Length; index++)
+                if (snapshot.Rules[index].Matches(method, url)) return new(snapshot.Rules[index], false, index + 1);
             return new(null, snapshot.LocalNotFound);
         }
 

@@ -73,10 +73,7 @@ namespace XMAT.Operations.AutoResponder
                 AutoResponderMatchResult Match(string method, Uri url)
                 {
                     var decision = rules.Evaluate(method, url);
-                    for (int index = 0; index < staged.Rules.Count; index++)
-                        if (ReferenceEquals(staged.Rules[index], decision.Rule))
-                            return new(index + 1, decision.Status);
-                    return new(null, decision.Status);
+                    return new(decision.MatchedRuleIndex, decision.Status);
                 }
 
                 if (request.SazPath != null)

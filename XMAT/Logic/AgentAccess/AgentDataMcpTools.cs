@@ -21,6 +21,8 @@ namespace XMAT.AgentAccess
         [
             AgentMcpTools.Tool((Func<CancellationToken, Task<CallToolResult>>)AnalyzersAsync,
                 "xmat_list_analyzers", "AGENT_TOOL_ANALYZERS", true),
+            AgentMcpTools.Tool((Func<AgentPreviewRule[], string, string, Guid?, int?, bool, CancellationToken, Task<CallToolResult>>)PreviewAutoResponderAsync,
+                "xmat_preview_autoresponder", "AGENT_TOOL_PREVIEW_AUTORESPONDER", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)SearchAsync,
                 "xmat_search_captures", "AGENT_TOOL_SEARCH", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)AnalyzeAsync,
@@ -54,6 +56,11 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> AnalyzersAsync(CancellationToken cancellationToken = default) =>
             wrap(() => application.ListAnalyzersAsync(session, cancellationToken));
+
+        private Task<CallToolResult> PreviewAutoResponderAsync(AgentPreviewRule[] rules, string url = null, string method = null,
+            Guid? resultId = null, int? rowOffset = null, bool localNotFound = false, CancellationToken cancellationToken = default) =>
+            wrap(() => Task.FromResult(application.PreviewAutoResponder(session, rules, url, method, resultId, rowOffset,
+                localNotFound, cancellationToken)));
 
         private Task<CallToolResult> SearchAsync(
             Guid sourceId, CaptureDataKind kind, string idempotencyKey, AgentCaptureDataFilter filter = null,
