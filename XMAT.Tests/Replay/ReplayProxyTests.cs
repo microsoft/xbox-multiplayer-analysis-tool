@@ -305,6 +305,34 @@ namespace XMAT.Tests.Replay
         }
 
         [Fact]
+        public async Task ManagedRoute_RefusesRequestsForItsOwnListenerBeforeCreatingASender()
+        {
+            var state = new ManagedReplayRouteState(
+                Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:8080"), IPAddress.Any);
+            using ManagedReplayRouteLease lease = state.Acquire();
+            int senders = 0;
+            var operation = new ReplayOperation
+            {
+                OwnSenderFactory = _ =>
+                {
+                    senders++;
+                    return Answering();
+                },
+            };
+
+            OperationResult<ReplayResult> result = await operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8080/loop" }),
+                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
+            Assert.Equal(ReplayOperation.ManagedRouteLoopCode, result.Diagnostics.Single().Code);
+            Assert.Equal(0, senders);
+        }
+
+        [Fact]
         public async Task CaptureController_ProvidesALoopbackRouteAndInvalidatesItBeforeStop()
         {
             using X509Certificate2 certificate = _authority.Issue("xmat-managed-proxy.test");
