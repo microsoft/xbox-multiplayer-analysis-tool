@@ -5,6 +5,7 @@
 using System;
 using System.Net;
 using System.Threading;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Operations.Replay
 {
@@ -19,7 +20,8 @@ namespace XMAT.Operations.Replay
         private bool _disposed;
         private bool _cancelling;
 
-        internal ManagedReplayRouteState(Guid captureId, Guid runId, ReplayProxy proxy)
+        // Listener binding determines self-targets; null defaults to the proxy's own address.
+        internal ManagedReplayRouteState(Guid captureId, Guid runId, ReplayProxy proxy, IPAddress listenAddress = null)
         {
             if (captureId == Guid.Empty)
             {
@@ -38,6 +40,13 @@ namespace XMAT.Operations.Replay
             {
                 throw new ArgumentException("A managed replay route must use a loopback proxy.", nameof(proxy));
             }
+
+            ListenAddress = listenAddress ?? address;
+            if (!ProxySelfTarget.IsOwnListener(Proxy.Host, Proxy.Port, ListenAddress, Proxy.Port))
+            {
+                throw new ArgumentException(
+                    "A managed replay route's listener must accept its proxy address.", nameof(listenAddress));
+            }
         }
 
         internal Guid CaptureId { get; }
@@ -45,6 +54,8 @@ namespace XMAT.Operations.Replay
         internal Guid RunId { get; }
 
         internal ReplayProxy Proxy { get; }
+
+        internal IPAddress ListenAddress { get; }
 
         internal ManagedReplayRouteLease Acquire()
         {
@@ -153,6 +164,8 @@ namespace XMAT.Operations.Replay
         internal Guid RunId => _state.RunId;
 
         internal ReplayProxy Proxy => _state.Proxy;
+
+        internal IPAddress ListenAddress => _state.ListenAddress;
 
         internal CancellationToken CancellationToken => _cancellation.Token;
 

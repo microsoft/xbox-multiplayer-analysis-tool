@@ -566,6 +566,20 @@ namespace XMAT.WebServiceCapture.Proxy
                     return;
                 }
             }
+
+            // Tunnel targets can still name this listener and must be checked for self-forwarding.
+            if (_proxy.IsOwnListener(uri.Host, uri.Port))
+            {
+                Log(tunnel.ConnectionId, LogLevel.WARN, "Refused a request that targets this proxy's own listener.");
+                await CommitProxyResponseAsync(
+                    context,
+                    tunnel,
+                    clientRequest,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected").ConfigureAwait(false);
+                return;
+            }
+
             if (context.WebSockets.IsWebSocketRequest)
             {
                 await ProxyWebSocketAsync(

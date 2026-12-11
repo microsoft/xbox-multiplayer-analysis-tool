@@ -297,6 +297,23 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
+            string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
+            int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
+            if (_proxy.IsOwnListener(hostname, port))
+            {
+                LogConnection(connectionID, LogLevel.WARN, "Refused a CONNECT request that targets this proxy's own listener.");
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    connectRequest,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected",
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+
             // Send 200 Connection Established
             var response = new ServerResponse
             {
@@ -322,9 +339,6 @@ namespace XMAT.WebServiceCapture.Proxy
             byte[] responseBytes = response.ToByteArray();
             await clientStream.WriteAsync(responseBytes, ct).ConfigureAwait(false);
             await clientStream.FlushAsync(ct).ConfigureAwait(false);
-
-            string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
-            int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
 
             // If the host is on the bypass list, tunnel raw bytes without TLS interception
             if (_proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname))
@@ -406,6 +420,22 @@ namespace XMAT.WebServiceCapture.Proxy
                         .ConfigureAwait(false);
                     return;
                 }
+            }
+
+            // Refuse self-forwarding after giving AutoResponder the chance to answer locally.
+            if (_proxy.IsOwnListener(uri.Host, uri.Port))
+            {
+                LogConnection(connectionID, LogLevel.WARN, "Refused a request that targets this proxy's own listener.");
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    request,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected",
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
             }
 
             if (WebSocketProxy.IsWebSocketUpgrade(request))

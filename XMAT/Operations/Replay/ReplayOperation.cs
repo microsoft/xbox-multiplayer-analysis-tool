@@ -15,6 +15,7 @@ using XMAT.Operations.Analysis;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Operations.Replay
 {
@@ -44,6 +45,7 @@ namespace XMAT.Operations.Replay
         internal const string ProxyConnectToCode = "replay.proxy.connect-to";
         internal const string ProxyPolicyCode = "replay.policy.proxy";
         internal const string ManagedRouteInvalidCode = "replay.managed-route.invalid";
+        internal const string ManagedRouteLoopCode = "replay.managed-route.loop";
         internal const string ClientCertificateProxyCode = "replay.client-cert.proxy";
         internal const string ClientCertificateHttpsCode = "replay.client-cert.https-required";
         internal const string ClientCertificateOriginInvalidCode = "replay.client-cert.origin-invalid";
@@ -1047,13 +1049,15 @@ namespace XMAT.Operations.Replay
             }
         }
 
-        // How the requests may reach the server, in this order: a proxy chooses where it connects, so it cannot be combined
-        // with a connect-to endpoint, a client certificate or Windows authentication, nor can Windows authentication with a
-        // connect-to endpoint; HTTP/2 only and a connect-to endpoint need HTTPS, so the server must prove that it is the
-        // URL's host; a connect-to endpoint serves one origin, and never an address that no request may go to; a client
-        // certificate and Windows authentication go only over HTTPS, to one supported origin per run, each checked before
-        // the other's next step; and Windows authentication needs HTTP/1.1 and requests without an Authorization header of
-        // their own, read from their header lines, also one that Connection would drop.
+        // How the requests may reach the server, in this order: an XMAT-managed route must still be current, and never
+        // carries a request whose URL names the proxy's listener, judged by the address that the proxy listens on (which,
+        // for a wildcard listener, also covers the machine's other local addresses and its name); a proxy chooses where it
+        // connects, so it cannot be combined with a connect-to endpoint, a client certificate or Windows authentication, nor
+        // can Windows authentication with a connect-to endpoint; HTTP/2 only and a connect-to endpoint need HTTPS, so the
+        // server must prove that it is the URL's host; a connect-to endpoint serves one origin, and never an address that no
+        // request may go to; a client certificate and Windows authentication go only over HTTPS, to one supported origin per
+        // run, each checked before the other's next step; and Windows authentication needs HTTP/1.1 and requests without an
+        // Authorization header of their own, read from their header lines, also one that Connection would drop.
         private static void CheckTransport(IEnumerable<RequestReplayDraft> drafts, ReplayTransportOptions transport)
         {
             bool certificate = transport.ClientCertificate != null;
@@ -1071,6 +1075,16 @@ namespace XMAT.Operations.Replay
                 throw new ReplayInputException(
                     ManagedRouteInvalidCode,
                     "The selected XMAT proxy capture is no longer active; nothing was sent.");
+            }
+
+            if (transport.ManagedRoute is { } route &&
+                drafts.Any(draft => Uri.TryCreate(draft.Url, UriKind.Absolute, out Uri uri) &&
+                    ProxySelfTarget.IsOwnListener(uri.Host, uri.Port, route.ListenAddress, route.Proxy.Port)))
+            {
+                throw new ReplayInputException(
+                    ManagedRouteLoopCode,
+                    "A selected request targets the XMAT proxy that the managed route sends through, which would " +
+                        "send it back to itself; nothing was sent.");
             }
 
             if (proxy && transport.ConnectTo != null)

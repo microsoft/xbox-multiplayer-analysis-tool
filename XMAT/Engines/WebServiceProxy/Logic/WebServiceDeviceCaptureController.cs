@@ -1703,7 +1703,8 @@ namespace XMAT.WebServiceCapture
                     descriptor = new(
                         route.CaptureId,
                         route.RunId,
-                        $"http://{route.Proxy.Host}:{route.Proxy.Port}");
+                        route.Proxy.ToString(),
+                        route.ListenAddress.ToString());
                     return true;
                 }
             }
@@ -1715,12 +1716,13 @@ namespace XMAT.WebServiceCapture
         private void PublishManagedReplayRoute()
         {
             if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||
-                !ReplayProxy.TryParse($"http://127.0.0.1:{Port}", out ReplayProxy endpoint))
+                proxy.ListenAddress is not IPAddress listen || ManagedReplayRouteHost(listen) is not string host ||
+                !ReplayProxy.TryParse($"http://{host}:{Port}", out ReplayProxy endpoint))
             {
                 return;
             }
 
-            var route = new ManagedReplayRouteState(_sourceId, proxy.RunId, endpoint);
+            var route = new ManagedReplayRouteState(_sourceId, proxy.RunId, endpoint, listen);
             ManagedReplayRouteState previous;
             lock (_managedReplayRouteGate)
             {
@@ -1729,6 +1731,23 @@ namespace XMAT.WebServiceCapture
             }
 
             previous?.Invalidate();
+        }
+
+        // Wildcards map to IPv4 loopback; specific non-loopback listeners have no managed route.
+        private static string ManagedReplayRouteHost(IPAddress listen)
+        {
+            IPAddress address = listen.IsIPv4MappedToIPv6 ? listen.MapToIPv4() : listen;
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+            {
+                return "127.0.0.1";
+            }
+
+            if (!IPAddress.IsLoopback(address))
+            {
+                return null;
+            }
+
+            return address.Equals(IPAddress.IPv6Loopback) ? "[::1]" : address.ToString();
         }
 
         private void InvalidateManagedReplayRoute()

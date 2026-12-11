@@ -14,11 +14,12 @@ using System.Threading;
 using System.Threading.Tasks;
 using XMAT.AgentAccess;
 using XMAT.AgentConnection;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Operations.Replay
 {
     internal sealed record ManagedReplayRouteInfo(Guid InstanceId, Guid CaptureId, Guid RunId, string ProxyUrl);
-    internal sealed record ManagedReplayRouteDescriptor(Guid CaptureId, Guid RunId, string ProxyUrl);
+    internal sealed record ManagedReplayRouteDescriptor(Guid CaptureId, Guid RunId, string ProxyUrl, string ListenAddress);
 
     internal sealed class ManagedReplayRouteException(string code) : IOException(code)
     {
@@ -33,11 +34,12 @@ namespace XMAT.Operations.Replay
         private int _disposed;
 
         internal ManagedReplayRouteSession(
-            NamedPipeClientStream pipe, Guid instanceId, Guid captureId, Guid runId, ReplayProxy proxy)
+            NamedPipeClientStream pipe, Guid instanceId, Guid captureId, Guid runId, ReplayProxy proxy,
+            System.Net.IPAddress listenAddress)
         {
             _pipe = pipe;
             InstanceId = instanceId;
-            _state = new ManagedReplayRouteState(captureId, runId, proxy);
+            _state = new ManagedReplayRouteState(captureId, runId, proxy, listenAddress);
             Lease = _state.Acquire();
             _monitor = MonitorAsync();
         }
@@ -97,26 +99,65 @@ namespace XMAT.Operations.Replay
                     pipe, new ManagedReplayPipeRequest("list"), cancellationToken).ConfigureAwait(false);
                 ManagedReplayPipeResponse response = await ManagedReplayPipeProtocol.ReadAsync(pipe, cancellationToken)
                     .ConfigureAwait(false);
-                if (response?.Type != "routes" || response.Routes == null)
-                {
-                    throw new ManagedReplayRouteException(response?.Code ?? "replay.route-broker-invalid-response");
-                }
-
-                foreach (ManagedReplayPipeRoute route in response.Routes)
-                {
-                    if (route.CaptureId == Guid.Empty || route.RunId == Guid.Empty ||
-                        !ReplayProxy.TryParse(route.ProxyUrl, out ReplayProxy proxy) ||
-                        !System.Net.IPAddress.TryParse(proxy.Host, out System.Net.IPAddress address) ||
-                        !System.Net.IPAddress.IsLoopback(address))
-                    {
-                        throw new ManagedReplayRouteException("replay.route-broker-invalid-response");
-                    }
-
-                    routes.Add(new(instance.InstanceId, route.CaptureId, route.RunId, route.ProxyUrl));
-                }
+                routes.AddRange(ReadRoutes(instance.InstanceId, response));
             }
 
             return routes.OrderBy(route => route.InstanceId).ThenBy(route => route.CaptureId).ToArray();
+        }
+
+        // One unsafe route invalidates the whole broker list.
+        internal static ManagedReplayRouteInfo[] ReadRoutes(Guid instanceId, ManagedReplayPipeResponse response)
+        {
+            if (response?.Type != "routes" || response.Routes == null)
+            {
+                throw new ManagedReplayRouteException(response?.Code ?? "replay.route-broker-invalid-response");
+            }
+
+            var routes = new ManagedReplayRouteInfo[response.Routes.Length];
+            for (int index = 0; index < routes.Length; index++)
+            {
+                ManagedReplayPipeRoute route = response.Routes[index];
+                if (route == null ||
+                    !TryReadRoute(route.CaptureId, route.RunId, route.ProxyUrl, route.ListenAddress, out _, out _))
+                {
+                    throw new ManagedReplayRouteException("replay.route-broker-invalid-response");
+                }
+
+                routes[index] = new(instanceId, route.CaptureId, route.RunId, route.ProxyUrl);
+            }
+
+            return routes;
+        }
+
+        // An acquired route must be the capture run that was listed, through a usable loopback proxy.
+        internal static void ReadRoute(
+            ManagedReplayPipeResponse response, Guid captureId, Guid runId, out ReplayProxy proxy,
+            out System.Net.IPAddress listenAddress)
+        {
+            if (response?.Type != "route" || response.CaptureId != captureId || response.RunId != runId ||
+                !TryReadRoute(captureId, runId, response.ProxyUrl, response.ListenAddress, out proxy, out listenAddress))
+            {
+                throw new ManagedReplayRouteException(response?.Code ?? "replay.managed-route-not-found");
+            }
+        }
+
+        private static bool TryReadRoute(
+            Guid captureId, Guid runId, string proxyUrl, string listenAddress, out ReplayProxy proxy,
+            out System.Net.IPAddress listen)
+        {
+            if (captureId == Guid.Empty || runId == Guid.Empty ||
+                !ReplayProxy.TryParse(proxyUrl, out proxy) ||
+                !System.Net.IPAddress.TryParse(proxy.Host, out System.Net.IPAddress address) ||
+                !System.Net.IPAddress.IsLoopback(address) ||
+                !System.Net.IPAddress.TryParse(listenAddress, out listen) ||
+                !ProxySelfTarget.IsOwnListener(proxy.Host, proxy.Port, listen, proxy.Port))
+            {
+                proxy = null;
+                listen = null;
+                return false;
+            }
+
+            return true;
         }
 
         internal static async Task<ManagedReplayRouteSession> AcquireAsync(
@@ -150,16 +191,8 @@ namespace XMAT.Operations.Replay
                     pipe, new ManagedReplayPipeRequest("acquire", captureId), cancellationToken).ConfigureAwait(false);
                 ManagedReplayPipeResponse response = await ManagedReplayPipeProtocol.ReadAsync(pipe, cancellationToken)
                     .ConfigureAwait(false);
-                if (response?.Type != "route" || response.CaptureId != captureId ||
-                    response.RunId is not Guid runId || runId == Guid.Empty || runId != route.RunId ||
-                    !ReplayProxy.TryParse(response.ProxyUrl, out ReplayProxy proxy) ||
-                    !System.Net.IPAddress.TryParse(proxy.Host, out System.Net.IPAddress address) ||
-                    !System.Net.IPAddress.IsLoopback(address))
-                {
-                    throw new ManagedReplayRouteException(response?.Code ?? "replay.managed-route-not-found");
-                }
-
-                return new ManagedReplayRouteSession(pipe, instance.InstanceId, captureId, runId, proxy);
+                ReadRoute(response, captureId, route.RunId, out ReplayProxy proxy, out System.Net.IPAddress listen);
+                return new ManagedReplayRouteSession(pipe, instance.InstanceId, captureId, route.RunId, proxy, listen);
             }
             catch
             {
@@ -215,10 +248,10 @@ namespace XMAT.Operations.Replay
     }
 
     internal sealed record ManagedReplayPipeRequest(string Operation, Guid? CaptureId = null);
-    internal sealed record ManagedReplayPipeRoute(Guid CaptureId, Guid RunId, string ProxyUrl);
+    internal sealed record ManagedReplayPipeRoute(Guid CaptureId, Guid RunId, string ProxyUrl, string ListenAddress);
     internal sealed record ManagedReplayPipeResponse(
         string Type, Guid? CaptureId = null, Guid? RunId = null, string ProxyUrl = null,
-        string Code = null, ManagedReplayPipeRoute[] Routes = null);
+        string Code = null, ManagedReplayPipeRoute[] Routes = null, string ListenAddress = null);
 
     internal static class ManagedReplayPipeProtocol
     {

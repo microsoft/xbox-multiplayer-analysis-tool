@@ -5,6 +5,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.Operations.Replay;
@@ -69,6 +70,78 @@ namespace XMAT.Tests.Replay
             oversized.Position = 0;
             await Assert.ThrowsAsync<IOException>(() =>
                 ManagedReplayPipeProtocol.ReadAsync(oversized, CancellationToken.None));
+        }
+
+        [Fact]
+        public void ReadRoutes_AcceptsOnlyAProxyAddressReachedByItsListener()
+        {
+            Guid instanceId = Guid.NewGuid();
+            Guid captureId = Guid.NewGuid();
+            Guid runId = Guid.NewGuid();
+            var response = new ManagedReplayPipeResponse(
+                "routes",
+                Routes:
+                [
+                    new ManagedReplayPipeRoute(captureId, runId, "http://127.0.0.1:8080", "0.0.0.0"),
+                ]);
+
+            ManagedReplayRouteInfo[] routes = ManagedReplayRouteClient.ReadRoutes(instanceId, response);
+
+            Assert.Equal([new ManagedReplayRouteInfo(instanceId, captureId, runId, "http://127.0.0.1:8080")], routes);
+        }
+
+        [Fact]
+        public void ReadRoutes_RejectsAListenerThatCannotAcceptItsProxyAddress()
+        {
+            var response = new ManagedReplayPipeResponse(
+                "routes",
+                Routes:
+                [
+                    new ManagedReplayPipeRoute(
+                        Guid.NewGuid(), Guid.NewGuid(), "http://127.0.0.1:8080", "127.0.0.2"),
+                ]);
+
+            ManagedReplayRouteException exception = Assert.Throws<ManagedReplayRouteException>(() =>
+                ManagedReplayRouteClient.ReadRoutes(Guid.NewGuid(), response));
+
+            Assert.Equal("replay.route-broker-invalid-response", exception.Code);
+        }
+
+        [Fact]
+        public void ReadRoute_ValidatesTheListedRunAndListenerBeforeAcquiring()
+        {
+            Guid captureId = Guid.NewGuid();
+            Guid runId = Guid.NewGuid();
+            var response = new ManagedReplayPipeResponse(
+                "route",
+                captureId,
+                runId,
+                "http://127.0.0.1:8080",
+                ListenAddress: "127.0.0.2");
+
+            ManagedReplayRouteException exception = Assert.Throws<ManagedReplayRouteException>(() =>
+                ManagedReplayRouteClient.ReadRoute(response, captureId, runId, out _, out _));
+
+            Assert.Equal("replay.managed-route-not-found", exception.Code);
+        }
+
+        [Fact]
+        public void ReadRoute_AcceptsTheListedRunAndListener()
+        {
+            Guid captureId = Guid.NewGuid();
+            Guid runId = Guid.NewGuid();
+            var response = new ManagedReplayPipeResponse(
+                "route",
+                captureId,
+                runId,
+                "http://127.0.0.1:8080",
+                ListenAddress: "0.0.0.0");
+
+            ManagedReplayRouteClient.ReadRoute(
+                response, captureId, runId, out ReplayProxy proxy, out IPAddress listenAddress);
+
+            Assert.Equal("http://127.0.0.1:8080", proxy.ToString());
+            Assert.Equal(IPAddress.Any, listenAddress);
         }
     }
 }

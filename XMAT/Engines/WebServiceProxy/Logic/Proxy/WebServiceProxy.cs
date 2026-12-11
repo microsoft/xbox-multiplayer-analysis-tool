@@ -191,6 +191,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private CancellationTokenSource _streamedResponseFinalizationCancellation;
         private bool _acceptingStreamedResponseFinalizers;
         private int _port = -1;
+        private volatile ListenEndpoint _listenEndpoint;
 
         private int _availableConnectionId;
         private int _availableRequestId;
@@ -253,7 +254,23 @@ namespace XMAT.WebServiceCapture.Proxy
             _availableConnectionId = 999;
             _availableRequestId = 0;
             _runId = Guid.NewGuid();
+            _listenEndpoint = null;
             ResetStreamedResponseFinalizers();
+        }
+
+        private sealed record ListenEndpoint(IPAddress Address, int Port);
+
+        // Public listener identity is used to refuse forwarding loops.
+        internal void SetListenEndpoint(IPAddress address, int port) =>
+            _listenEndpoint = port > 0 ? new ListenEndpoint(address ?? IPAddress.Any, port) : null;
+
+        internal IPAddress ListenAddress => _listenEndpoint?.Address;
+
+        internal bool IsOwnListener(string host, int port)
+        {
+            ListenEndpoint endpoint = _listenEndpoint;
+            return endpoint != null
+                && ProxySelfTarget.IsOwnListener(host, port, endpoint.Address, endpoint.Port);
         }
 
         private void ResetStreamedResponseFinalizers()
@@ -661,6 +678,7 @@ namespace XMAT.WebServiceCapture.Proxy
             _host = host;
 
             _logger.Log(0, LogLevel.INFO, $"Kestrel proxy starting on port {_port}");
+            SetListenEndpoint(options.ListenAddress ?? IPAddress.Any, _port);
             await host.StartAsync(startCts.Token).ConfigureAwait(false);
             if (http3Enabled)
                 _logger.Log(0, LogLevel.INFO, $"Native HTTP/3 capture listening on UDP port {_port}; clients must route QUIC to this endpoint.");
@@ -956,6 +974,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (hostDisposed)
                 {
                     _host = null;
+                    _listenEndpoint = null;
                 }
                 _logger.Log(
                     0,

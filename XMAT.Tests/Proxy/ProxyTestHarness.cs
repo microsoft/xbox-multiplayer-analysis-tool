@@ -137,6 +137,7 @@ namespace XMAT.Tests.Proxy
             var addresses = forwardHost.Services.GetRequiredService<IServer>()
                 .Features.Get<IServerAddressesFeature>();
             int port = new Uri(addresses.Addresses.Single()).Port;
+            proxy.SetListenEndpoint(IPAddress.Loopback, port);
 
             ForwardProxyConnectionHandler connectionHandler =
                 forwardHost.Services
@@ -187,6 +188,7 @@ namespace XMAT.Tests.Proxy
         {
             await _forwardHost.StopAsync();
             _forwardHost.Dispose();
+            Proxy.SetListenEndpoint(null, 0);
             await _intercepted.DisposeAsync();
             _upstream.Dispose();
             _certificate.Dispose();

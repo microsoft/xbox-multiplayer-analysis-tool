@@ -110,6 +110,14 @@ namespace XMAT.Logic.Replay
             }
         }
 
+        internal static ManagedReplayPipeResponse RoutesResponse(IEnumerable<ManagedReplayRouteDescriptor> routes) =>
+            new("routes", Routes: routes.Select(route => new ManagedReplayPipeRoute(
+                route.CaptureId, route.RunId, route.ProxyUrl, route.ListenAddress)).ToArray());
+
+        internal static ManagedReplayPipeResponse RouteResponse(ManagedReplayRouteLease lease) =>
+            new("route", lease.CaptureId, lease.RunId, lease.Proxy.ToString(),
+                ListenAddress: lease.ListenAddress.ToString());
+
         private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
         {
             using (pipe)
@@ -126,10 +134,7 @@ namespace XMAT.Logic.Replay
                     if (request?.Operation == "list" && request.CaptureId == null)
                     {
                         ManagedReplayRouteDescriptor[] routes = await ListRoutesAsync().ConfigureAwait(false);
-                        var response = routes.Select(route =>
-                            new ManagedReplayPipeRoute(route.CaptureId, route.RunId, route.ProxyUrl)).ToArray();
-                        await ManagedReplayPipeProtocol.WriteAsync(
-                            pipe, new ManagedReplayPipeResponse("routes", Routes: response), cancellationToken)
+                        await ManagedReplayPipeProtocol.WriteAsync(pipe, RoutesResponse(routes), cancellationToken)
                             .ConfigureAwait(false);
                         return;
                     }
@@ -154,14 +159,8 @@ namespace XMAT.Logic.Replay
 
                     using (lease)
                     {
-                        await ManagedReplayPipeProtocol.WriteAsync(
-                            pipe,
-                            new ManagedReplayPipeResponse(
-                                "route",
-                                lease.CaptureId,
-                                lease.RunId,
-                                $"http://{lease.Proxy.Host}:{lease.Proxy.Port}"),
-                            cancellationToken).ConfigureAwait(false);
+                        await ManagedReplayPipeProtocol.WriteAsync(pipe, RouteResponse(lease), cancellationToken)
+                            .ConfigureAwait(false);
                         await HoldLeaseAsync(pipe, lease.CancellationToken, cancellationToken).ConfigureAwait(false);
                     }
                 }
