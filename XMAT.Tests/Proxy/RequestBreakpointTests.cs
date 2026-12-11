@@ -180,7 +180,8 @@ namespace XMAT.Tests.Proxy
                     Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
                 proxy.WebRequestPolicyAsync = (_, _) => Task.FromResult(false);
                 using var vetoed = NewRequest(HttpMethod.Post, url, version);
-                await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.SendAsync(vetoed, limit.Token));
+                vetoed.Content = DroppedRequests.EmptyBody();
+                await DroppedRequests.AssertClosedWithoutReplyAsync(client.SendAsync(vetoed, limit.Token), version);
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(2, origin.Requests.Count);
             }
@@ -243,10 +244,11 @@ namespace XMAT.Tests.Proxy
                 Assert.Empty(await aborted.Content.ReadAsByteArrayAsync(limit.Token));
 
                 using var last = NewRequest(HttpMethod.Post, url, version);
+                last.Content = DroppedRequests.EmptyBody();
                 var stopping = client.SendAsync(last, HttpCompletionOption.ResponseHeadersRead, limit.Token);
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
-                await Assert.ThrowsAnyAsync<HttpRequestException>(() => stopping);
+                await DroppedRequests.AssertClosedWithoutReplyAsync(stopping, version, proxyStopping: true);
                 Assert.False(queue.TryDecide(stale.Id, resume: true));
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(3, committed.Count);
@@ -328,13 +330,14 @@ namespace XMAT.Tests.Proxy
                 using var denied = NewRequest(HttpMethod.Post, url, version);
                 // A bodyless POST can be retried by HttpClient when a veto closes HTTP/1 before headers.
                 denied.Content = new StringContent("synthetic-veto");
-                await Assert.ThrowsAnyAsync<HttpRequestException>(() => client.SendAsync(denied, limit.Token));
+                await DroppedRequests.AssertClosedWithoutReplyAsync(client.SendAsync(denied, limit.Token), version);
                 Volatile.Write(ref veto, false);
                 using var last = NewRequest(HttpMethod.Post, url, version);
+                last.Content = DroppedRequests.EmptyBody();
                 var stopping = client.SendAsync(last, HttpCompletionOption.ResponseHeadersRead, limit.Token);
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
-                await Assert.ThrowsAnyAsync<HttpRequestException>(() => stopping);
+                await DroppedRequests.AssertClosedWithoutReplyAsync(stopping, version, proxyStopping: true);
                 Assert.False(queue.TryDecide(stale.Id, resume: true));
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(6, origin.Requests.Count);
@@ -418,10 +421,10 @@ namespace XMAT.Tests.Proxy
                     while (queue.ActiveCount != 0) await Task.Delay(10, disconnectLimit.Token);
                     Assert.False(queue.TryDecide(lost.Id, resume: true));
                 }
-                var stopping = client.PostAsync(url, null, limit.Token);
+                var stopping = client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token);
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
-                await Assert.ThrowsAnyAsync<HttpRequestException>(() => stopping);
+                await DroppedRequests.AssertClosedWithoutReplyAsync(stopping);
                 Assert.False(queue.TryDecide(stale.Id, resume: true));
                 Assert.Equal(originResponse ? 3 : 0, origin.Requests.Count);
 

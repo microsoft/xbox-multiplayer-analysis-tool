@@ -671,13 +671,13 @@ namespace XMAT.Tests.Cli
             {
                 await notices.Ready.Task.WaitAsync(limit.Token);
                 using HttpClient client = Client(port);
-                Task<HttpResponseMessage> first = client.PostAsync(url, null, limit.Token);
+                Task<HttpResponseMessage> first = client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token);
                 Guid id = await notices.Paused.Reader.ReadAsync(limit.Token);
                 Assert.Equal(originReply ? 1 : 0, origin.Requests.Count);
                 if (action == "eof" || action == "expiry")
                 {
                     if (action == "eof") commands.Writer.TryWrite(null);
-                    await Assert.ThrowsAnyAsync<HttpRequestException>(() => first);
+                    await DroppedRequests.AssertClosedWithoutReplyAsync(first);
                     Assert.Equal(action == "eof" ? CliExitCodes.Cancelled : 0, (await run.WaitAsync(limit.Token)).ExitCode);
                     Assert.Equal(originReply ? 1 : 0, origin.Requests.Count);
                     if (action == "eof")
