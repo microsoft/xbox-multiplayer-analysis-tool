@@ -1619,7 +1619,15 @@ namespace XMAT.WebServiceCapture.Proxy
             WriteAsync(buffer, offset, count, CancellationToken.None).GetAwaiter().GetResult();
         }
 
-        public override async Task FlushAsync(CancellationToken cancellationToken)
+        public override Task FlushAsync(CancellationToken cancellationToken)
+        {
+            // WriteAsync flushes; an empty later flush must not invalidate an accepted write after client close.
+            if (_writer.CanGetUnflushedBytes && _writer.UnflushedBytes == 0)
+                return cancellationToken.IsCancellationRequested ? Task.FromCanceled(cancellationToken) : Task.CompletedTask;
+            return FlushPendingAsync(cancellationToken);
+        }
+
+        private async Task FlushPendingAsync(CancellationToken cancellationToken)
         {
             CheckOutput(await _writer.FlushAsync(cancellationToken).ConfigureAwait(false), cancellationToken);
         }
