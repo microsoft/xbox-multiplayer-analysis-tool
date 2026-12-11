@@ -215,7 +215,8 @@ The result is `matched` (one-based `matchedRuleIndex`, `action` and predicted `r
 No URL or rule text is returned.
 Alternatively pass an owned WebProxy search `resultId` and zero-based `rowOffset`, **instead of** the URL
 and method. Summary rows omit the full URL even in Complete view: when an enabled rule could match the
-projected method, the verdict is `insufficientProjectedData`, with no predicted status. The tool does not
+projected method, or `localNotFound` is set (the URL's scheme decides whether a local 404 applies), the verdict
+is `insufficientProjectedData`, with no predicted status or action. The tool does not
 reconstruct the URL or request raw-data access. Releasing the result invalidates this form of preview.
 
 Submit to `xmat_run_query` after discovering actual schema:

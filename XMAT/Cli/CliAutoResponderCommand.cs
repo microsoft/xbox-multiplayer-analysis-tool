@@ -123,7 +123,7 @@ namespace XMAT.Cli
             string method = arguments.Options.TryGetValue(CliCommandLine.MethodOption, out string suppliedMethod)
                 ? suppliedMethod
                 : "GET";
-            if (!RequestReplayDraft.IsValidMethod(method))
+            if (!AutoResponderRulesOperation.IsValidTestMethod(method))
             {
                 return CliParseResult.UsageError(command, "cli.usage.invalid-value", TestMethodMessage);
             }

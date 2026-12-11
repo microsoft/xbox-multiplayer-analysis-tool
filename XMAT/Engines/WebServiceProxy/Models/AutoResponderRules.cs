@@ -10,10 +10,12 @@ using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Net.Http;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.AspNetCore.WebUtilities;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Replay;
@@ -157,7 +159,7 @@ namespace XMAT.WebServiceCapture.Models
     {
         private readonly AutoResponderMatcher _matcher;
         private readonly byte[] _body;
-        private readonly List<KeyValuePair<string, string>> _headers = new();
+        private readonly KeyValuePair<string, string>[] _headers;
 
         public string Pattern { get; }
         public string Method { get; }
@@ -220,6 +222,7 @@ namespace XMAT.WebServiceCapture.Models
                 (status == 204 || status == 205 || status == 304) && _body.Length != 0)
                 throw new ArgumentException("This status cannot have a response body.", nameof(body));
 
+            var parsedHeaders = new List<KeyValuePair<string, string>>();
             if (action == AutoResponderAction.Respond)
             {
                 using var validator = new HttpResponseMessage();
@@ -240,10 +243,11 @@ namespace XMAT.WebServiceCapture.Models
                         (!validator.Headers.TryAddWithoutValidation(name, value) &&
                          !validator.Content.Headers.TryAddWithoutValidation(name, value)))
                         throw new ArgumentException($"Header '{name}' is invalid or managed by the proxy.", nameof(headers));
-                    _headers.Add(new(name, value));
+                    parsedHeaders.Add(new(name, value));
                 }
             }
 
+            _headers = parsedHeaders.ToArray();
             _matcher = new AutoResponderMatcher(pattern, method, matchMode);
             Pattern = _matcher.Pattern;
             Method = _matcher.Method;
@@ -257,8 +261,29 @@ namespace XMAT.WebServiceCapture.Models
             Action = action;
         }
 
+        // Toggling shares the already-validated immutable matcher and response.
+        private AutoResponderRule(AutoResponderRule rule, bool enabled)
+        {
+            _matcher = rule._matcher;
+            _body = rule._body;
+            _headers = rule._headers;
+            Pattern = rule.Pattern;
+            Method = rule.Method;
+            Id = rule.Id;
+            Enabled = enabled;
+            MatchMode = rule.MatchMode;
+            Status = rule.Status;
+            HeadersText = rule.HeadersText;
+            BodyText = rule.BodyText;
+            BodyIsBase64 = rule.BodyIsBase64;
+            DelayMilliseconds = rule.DelayMilliseconds;
+            Action = rule.Action;
+        }
+
         internal bool Matches(string method, Uri url) => Enabled && _matcher.Matches(method, url);
         internal bool CouldMatchMethod(string method) => Enabled && (method == null || _matcher.MatchesMethod(method));
+
+        internal AutoResponderRule WithEnabled(bool enabled) => enabled == Enabled ? this : new AutoResponderRule(this, enabled);
 
         internal static bool TryCreateFromCapturedResponse(
             ProxyConnectionModel capture, out AutoResponderRule rule, out bool hasTransferEncoding)
@@ -408,17 +433,25 @@ namespace XMAT.WebServiceCapture.Models
 
     public sealed class AutoResponderRuleSet
     {
+        // Published sets share this immutable array.
+        private readonly AutoResponderRule[] _rules;
         public IReadOnlyList<AutoResponderRule> Rules { get; }
         internal bool LocalNotFound { get; }
         internal AutoResponderRuleSet(AutoResponderRule[] rules, bool localNotFound = false)
         {
+            _rules = rules;
             Rules = Array.AsReadOnly(rules);
             LocalNotFound = localNotFound;
         }
+
+        internal bool Shares(AutoResponderRule[] rules) => ReferenceEquals(_rules, rules);
     }
 
-    public sealed class AutoResponderRules
+    // Changes publish an immutable snapshot under _gate; Items and listeners update later on the owning context.
+    public sealed class AutoResponderRules : INotifyPropertyChanged
     {
+        internal const int MaximumRules = 128;
+
         private sealed class RuleCollection : ObservableCollection<AutoResponderRule>
         {
             private bool _suppressNotifications;
@@ -444,9 +477,15 @@ namespace XMAT.WebServiceCapture.Models
                 }
                 finally { _suppressNotifications = false; }
 
-                OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
-                OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
-                OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+                try
+                {
+                    OnPropertyChanged(new PropertyChangedEventArgs(nameof(Count)));
+                    OnPropertyChanged(new PropertyChangedEventArgs("Item[]"));
+                }
+                finally
+                {
+                    OnCollectionChanged(new NotifyCollectionChangedEventArgs(NotifyCollectionChangedAction.Reset));
+                }
             }
         }
 
@@ -471,45 +510,145 @@ namespace XMAT.WebServiceCapture.Models
             WriteIndented = true,
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         };
+
+        // Matching reads one consistent published snapshot.
+        private sealed record Snapshot(AutoResponderRule[] Rules, bool LocalNotFound, bool Enabled);
+
         private readonly object _gate = new();
         private readonly RuleCollection _items = new();
-        // Collection notifications can reenter Match or throw; an invalidated snapshot is rebuilt under _gate.
-        private sealed record Snapshot(AutoResponderRule[] Rules, bool LocalNotFound);
-        private volatile Snapshot _matchSnapshot = new(Array.Empty<AutoResponderRule>(), false);
+        // Items and listeners belong to the creation synchronization context.
+        private readonly SynchronizationContext _owner;
+        private readonly int _ownerThread;
+        private volatile Snapshot _matchSnapshot = new(Array.Empty<AutoResponderRule>(), false, true);
+        // Guarded by _gate, as is everything below except _notifying.
+        private AutoResponderRule[] _rules = Array.Empty<AutoResponderRule>();
         private bool _localNotFound;
-        private volatile bool _enabled = true;
+        private bool _enabled = true;
+        // Imports advance _resetVersion so Items uses one Reset rather than intermediate edits.
+        private long _version;
+        private long _itemsVersion;
+        private long _resetVersion;
+        // Inactive imports hold the master switch off until Items and all listeners observe them.
+        private readonly List<long> _guardedImports = new();
+        private bool _changePending;
+        // Serializes notification outside _gate.
+        private int _notifying;
+
         public ReadOnlyObservableCollection<AutoResponderRule> Items { get; }
+
+        // Raised outside _gate even when a collection handler throws.
+        public event PropertyChangedEventHandler PropertyChanged;
+
+        // With no synchronization context, changes are shown immediately on the calling thread.
+        public AutoResponderRules()
+        {
+            Items = new(_items);
+            _owner = SynchronizationContext.Current;
+            _ownerThread = Environment.CurrentManagedThreadId;
+        }
+
+        // Inactive-import notification prevents the master switch from enabling rules early.
         public bool Enabled
         {
             get { lock (_gate) return _enabled; }
-            set { lock (_gate) _enabled = value; }
+            set
+            {
+                lock (_gate)
+                {
+                    if (_enabled == value || (value && _guardedImports.Count > 0)) return;
+                    _enabled = value;
+                    PublishMatchSnapshot();
+                }
+                ShowChange();
+            }
         }
 
-        public AutoResponderRules() => Items = new(_items);
+        public bool LocalNotFound
+        {
+            get { lock (_gate) return _localNotFound; }
+            set
+            {
+                lock (_gate)
+                {
+                    if (_localNotFound == value) return;
+                    _localNotFound = value;
+                    PublishMatchSnapshot();
+                }
+                ShowChange();
+            }
+        }
+
+        public int ActiveRuleCount
+        {
+            get
+            {
+                int count = 0;
+                foreach (AutoResponderRule rule in _matchSnapshot.Rules)
+                    if (rule.Enabled) count++;
+                return count;
+            }
+        }
+
+        // Consistent lock-free snapshot for matching.
+        internal AutoResponderRuleSet Published(out bool enabled)
+        {
+            Snapshot snapshot = _matchSnapshot;
+            enabled = snapshot.Enabled;
+            return new AutoResponderRuleSet(snapshot.Rules, snapshot.LocalNotFound);
+        }
+
+        internal bool IsCurrent(AutoResponderRuleSet set)
+        {
+            Snapshot snapshot = _matchSnapshot;
+            return set != null && set.Shares(snapshot.Rules) && set.LocalNotFound == snapshot.LocalNotFound;
+        }
 
         public void Add(AutoResponderRule rule)
         {
             ArgumentNullException.ThrowIfNull(rule);
+            AddRange(new[] { rule });
+        }
+
+        public void AddRange(IReadOnlyList<AutoResponderRule> rules)
+        {
+            AutoResponderRule[] added = Copy(rules, nameof(rules));
+            var ids = new HashSet<Guid>();
+            foreach (AutoResponderRule rule in added)
+            {
+                if (rule == null) throw new ArgumentException("A rule is missing.", nameof(rules));
+                if (!ids.Add(rule.Id)) throw new ArgumentException("A rule with this ID already exists.", nameof(rules));
+            }
+            if (added.Length == 0) return;
             lock (_gate)
             {
-                if (_items.Count >= 128) throw new ArgumentException("At most 128 rules are supported.", nameof(rule));
-                for (int i = 0; i < _items.Count; i++)
-                    if (_items[i].Id == rule.Id)
-                        throw new ArgumentException("A rule with this ID already exists.", nameof(rule));
-                try { _items.Add(rule); }
-                finally { PublishMatchSnapshot(); }
+                if (added.Length > MaximumRules - _rules.Length)
+                    throw new ArgumentException("At most 128 rules are supported.", nameof(rules));
+                foreach (AutoResponderRule rule in _rules)
+                    if (ids.Contains(rule.Id))
+                        throw new ArgumentException("A rule with this ID already exists.", nameof(rules));
+                var next = new AutoResponderRule[_rules.Length + added.Length];
+                _rules.CopyTo(next, 0);
+                added.CopyTo(next, _rules.Length);
+                SetRules(next);
             }
+            ShowChange();
         }
 
         public void Remove(AutoResponderRule rule)
         {
+            if (rule != null) RemoveRange(new[] { rule });
+        }
+
+        public void RemoveRange(IReadOnlyCollection<AutoResponderRule> rules)
+        {
+            var removed = new HashSet<AutoResponderRule>(Copy(rules, nameof(rules)));
             lock (_gate)
             {
-                int index = _items.IndexOf(rule);
-                if (index < 0) return;
-                try { _items.RemoveAt(index); }
-                finally { PublishMatchSnapshot(); }
+                AutoResponderRule[] kept = Array.FindAll(_rules, rule => !removed.Contains(rule));
+                if (kept.Length == _rules.Length) return;
+                SetRules(kept);
             }
+            ShowChange();
         }
 
         public void Replace(AutoResponderRule oldRule, AutoResponderRule newRule)
@@ -517,45 +656,109 @@ namespace XMAT.WebServiceCapture.Models
             ArgumentNullException.ThrowIfNull(newRule);
             lock (_gate)
             {
-                int index = _items.IndexOf(oldRule);
+                int index = oldRule == null ? -1 : Array.IndexOf(_rules, oldRule);
                 if (index < 0) throw new ArgumentException("The selected rule no longer exists.", nameof(oldRule));
                 if (oldRule.Id != newRule.Id)
                     throw new ArgumentException("A replacement rule must preserve the existing rule ID.", nameof(newRule));
-                for (int i = 0; i < _items.Count; i++)
-                    if (i != index && _items[i].Id == newRule.Id)
-                        throw new ArgumentException("A rule with this ID already exists.", nameof(newRule));
-                try { _items[index] = newRule; }
-                finally { PublishMatchSnapshot(); }
+                if (ReferenceEquals(oldRule, newRule)) return;
+                var next = (AutoResponderRule[])_rules.Clone();
+                next[index] = newRule;
+                SetRules(next);
             }
+            ShowChange();
+        }
+
+        public IReadOnlyList<AutoResponderRule> SetEnabled(IReadOnlyList<AutoResponderRule> rules, bool enabled)
+        {
+            AutoResponderRule[] given = Copy(rules, nameof(rules));
+            var result = new AutoResponderRule[given.Length];
+            lock (_gate)
+            {
+                var replacements = new Dictionary<AutoResponderRule, AutoResponderRule>();
+                for (int i = 0; i < given.Length; i++)
+                {
+                    AutoResponderRule rule = given[i];
+                    if (rule == null || Array.IndexOf(_rules, rule) < 0)
+                        throw new ArgumentException("A selected rule no longer exists.", nameof(rules));
+                    if (!replacements.TryGetValue(rule, out result[i]))
+                        replacements.Add(rule, result[i] = rule.WithEnabled(enabled));
+                }
+                AutoResponderRule[] next = null;
+                for (int index = 0; index < _rules.Length; index++)
+                {
+                    if (replacements.TryGetValue(_rules[index], out AutoResponderRule replacement) &&
+                        !ReferenceEquals(replacement, _rules[index]))
+                    {
+                        next ??= (AutoResponderRule[])_rules.Clone();
+                        next[index] = replacement;
+                    }
+                }
+                if (next == null) return result;
+                SetRules(next);
+            }
+            ShowChange();
+            return result;
+        }
+
+        // A nonmoving boundary rule also blocks selected rules behind it.
+        public bool Move(IReadOnlyCollection<AutoResponderRule> rules, int direction)
+        {
+            AutoResponderRule[] given = Copy(rules, nameof(rules));
+            if (direction is not (-1 or 1)) throw new ArgumentOutOfRangeException(nameof(direction));
+            lock (_gate)
+            {
+                var indexes = new SortedSet<int>();
+                foreach (AutoResponderRule rule in given)
+                {
+                    int index = rule == null ? -1 : Array.IndexOf(_rules, rule);
+                    if (index < 0) throw new ArgumentException("A selected rule no longer exists.", nameof(rules));
+                    indexes.Add(index);
+                }
+                AutoResponderRule[] next = null;
+                int limit = direction < 0 ? 0 : _rules.Length - 1;
+                foreach (int index in direction < 0 ? indexes : indexes.Reverse())
+                {
+                    if (direction < 0 ? index > limit : index < limit)
+                    {
+                        next ??= (AutoResponderRule[])_rules.Clone();
+                        (next[index], next[index + direction]) = (next[index + direction], next[index]);
+                        limit = index;
+                    }
+                    else
+                    {
+                        limit = index - direction;
+                    }
+                }
+                if (next == null) return false;
+                SetRules(next);
+            }
+            ShowChange();
+            return true;
         }
 
         public string Export()
         {
-            RuleData[] rules;
-            bool localNotFound;
-            lock (_gate)
-            {
-                localNotFound = _localNotFound;
-                rules = new RuleData[_items.Count];
-                for (int i = 0; i < rules.Length; i++)
-                {
-                    AutoResponderRule rule = _items[i];
-                    rules[i] = new(rule.Pattern, rule.Method, rule.Status, rule.HeadersText, rule.BodyText, rule.DelayMilliseconds, rule.BodyIsBase64,
-                        rule.Id.ToString("D"), rule.MatchMode.ToString(), rule.Enabled, Action: rule.Action.ToString());
-                }
-            }
+            AutoResponderRuleSet rules;
+            lock (_gate) rules = new AutoResponderRuleSet(_rules, _localNotFound);
+            return Serialize(rules) ?? throw new ArgumentException("The rule file exceeds 4 MiB.");
+        }
+
+        // Version 3 output is bounded by the shared 4 MiB read limit.
+        internal static string Serialize(AutoResponderRuleSet rules)
+        {
+            ArgumentNullException.ThrowIfNull(rules);
             var json = new StringBuilder();
+            bool fits = true;
             void Append(string value)
             {
                 // JsonSerializer's default encoder emits ASCII, so character and UTF-8 byte counts agree.
-                if (value.Length > MaximumFileBytes - json.Length)
-                    throw new ArgumentException("The rule file exceeds 4 MiB.");
-                json.Append(value);
+                if (!fits || value.Length > MaximumFileBytes - json.Length) fits = false;
+                else json.Append(value);
             }
             void AppendString(string value)
             {
                 Append("\"");
-                for (int offset = 0; offset < value.Length;)
+                for (int offset = 0; fits && offset < value.Length;)
                 {
                     int length = Math.Min(4096, value.Length - offset);
                     if (offset + length < value.Length && char.IsHighSurrogate(value[offset + length - 1]) &&
@@ -567,28 +770,28 @@ namespace XMAT.WebServiceCapture.Models
                 }
                 Append("\"");
             }
-            Append(localNotFound
+            Append(rules.LocalNotFound
                 ? "{\n  \"version\": 3,\n  \"unmatched\": \"local404\",\n  \"rules\": ["
                 : "{\n  \"version\": 3,\n  \"rules\": [");
-            for (int i = 0; i < rules.Length; i++)
+            for (int i = 0; fits && i < rules.Rules.Count; i++)
             {
-                RuleData rule = rules[i];
+                AutoResponderRule rule = rules.Rules[i];
                 Append(i == 0 ? "\n    {\n      \"pattern\": " : ",\n    {\n      \"pattern\": ");
                 AppendString(rule.Pattern);
                 Append(",\n      \"method\": "); AppendString(rule.Method);
                 Append(",\n      \"status\": "); Append(rule.Status.ToString(CultureInfo.InvariantCulture));
-                Append(",\n      \"headers\": "); AppendString(rule.Headers);
-                Append(",\n      \"body\": "); AppendString(rule.Body);
+                Append(",\n      \"headers\": "); AppendString(rule.HeadersText);
+                Append(",\n      \"body\": "); AppendString(rule.BodyText);
                 Append(",\n      \"delayMilliseconds\": "); Append(rule.DelayMilliseconds.ToString(CultureInfo.InvariantCulture));
                 Append(",\n      \"bodyIsBase64\": "); Append(rule.BodyIsBase64 ? "true" : "false");
-                Append(",\n      \"id\": "); AppendString(rule.Id);
-                Append(",\n      \"matchMode\": "); AppendString(rule.MatchMode);
-                Append(",\n      \"enabled\": "); Append(rule.Enabled == true ? "true" : "false");
-                Append(",\n      \"action\": "); AppendString(rule.Action);
+                Append(",\n      \"id\": "); AppendString(rule.Id.ToString("D"));
+                Append(",\n      \"matchMode\": "); AppendString(rule.MatchMode.ToString());
+                Append(",\n      \"enabled\": "); Append(rule.Enabled ? "true" : "false");
+                Append(",\n      \"action\": "); AppendString(rule.Action.ToString());
                 Append("\n    }");
             }
-            Append(rules.Length == 0 ? "]\n}" : "\n  ]\n}");
-            return json.ToString();
+            Append(rules.Rules.Count == 0 ? "]\n}" : "\n  ]\n}");
+            return fits ? json.ToString() : null;
         }
 
         public AutoResponderRuleSet StageImport(string json)
@@ -598,7 +801,7 @@ namespace XMAT.WebServiceCapture.Models
             RuleFile file;
             try { file = JsonSerializer.Deserialize<RuleFile>(json, FileOptions); }
             catch (JsonException ex) { throw new ArgumentException("The rule file is not valid JSON.", nameof(json), ex); }
-            if (file?.Version is not (1 or 2 or 3) || file.Rules == null || file.Rules.Length > 128)
+            if (file?.Version is not (1 or 2 or 3) || file.Rules == null || file.Rules.Length > MaximumRules)
                 throw new ArgumentException("The rule file has an unsupported version or too many rules.", nameof(json));
             if ((file.Version == 1 && file.Unmatched != null) || file.Unmatched is not (null or "passthrough" or "local404"))
                 throw new ArgumentException("Unsupported unmatched request policy.", nameof(json));
@@ -644,19 +847,28 @@ namespace XMAT.WebServiceCapture.Models
             return new AutoResponderRuleSet(rules.ToArray(), file.Unmatched == "local404");
         }
 
-        public void ApplyImport(AutoResponderRuleSet staged)
+        public void ApplyImport(AutoResponderRuleSet staged) => ApplyImport(staged, turnOff: false);
+
+        // Import publishes rules disabled atomically while retaining each rule's later enabled state.
+        public void ApplyImportInactive(AutoResponderRuleSet staged) => ApplyImport(staged, turnOff: true);
+
+        private void ApplyImport(AutoResponderRuleSet staged, bool turnOff)
         {
             ArgumentNullException.ThrowIfNull(staged);
-            if (staged.Rules.Count > 128) throw new ArgumentException("At most 128 rules are supported.", nameof(staged));
+            AutoResponderRule[] rules = Copy(staged.Rules, nameof(staged));
+            var ids = new HashSet<Guid>();
+            foreach (AutoResponderRule rule in rules)
+                if (rule == null || !ids.Add(rule.Id))
+                    throw new ArgumentException("The rules are missing a rule or repeat a rule ID.", nameof(staged));
+            long guarded = 0;
             lock (_gate)
             {
-                try
-                {
-                    _localNotFound = staged.LocalNotFound;
-                    _items.ReplaceAll(staged.Rules);
-                }
-                finally { PublishMatchSnapshot(); }
+                if (turnOff) _enabled = false;
+                _localNotFound = staged.LocalNotFound;
+                SetRules(rules, reset: true);
+                if (turnOff) _guardedImports.Add(guarded = _version);
             }
+            ShowChange(guarded);
         }
 
         public void Import(string json) => ApplyImport(StageImport(json));
@@ -666,20 +878,178 @@ namespace XMAT.WebServiceCapture.Models
         internal AutoResponderDecision Evaluate(string method, Uri url)
         {
             ArgumentNullException.ThrowIfNull(url);
-            if (!_enabled || !url.IsAbsoluteUri || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
+            Snapshot snapshot = _matchSnapshot;
+            if (!snapshot.Enabled || !url.IsAbsoluteUri || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
                 return default;
 
-            Snapshot snapshot = _matchSnapshot;
             for (int index = 0; index < snapshot.Rules.Length; index++)
                 if (snapshot.Rules[index].Matches(method, url)) return new(snapshot.Rules[index], false, index + 1);
             return new(null, snapshot.LocalNotFound);
         }
 
+        // Enumerate bounded caller data before taking _gate.
+        private static AutoResponderRule[] Copy(IReadOnlyCollection<AutoResponderRule> rules, string parameter)
+        {
+            ArgumentNullException.ThrowIfNull(rules, parameter);
+            if (rules.Count > MaximumRules) throw new ArgumentException("At most 128 rules are supported.", parameter);
+            var copy = new List<AutoResponderRule>(rules.Count);
+            foreach (AutoResponderRule rule in rules)
+            {
+                if (copy.Count == MaximumRules) throw new ArgumentException("At most 128 rules are supported.", parameter);
+                copy.Add(rule);
+            }
+            return copy.ToArray();
+        }
+
+        // Under _gate, publish an immutable next revision; reset revisions notify once.
+        private void SetRules(AutoResponderRule[] rules, bool reset = false)
+        {
+            _rules = rules;
+            _version++;
+            if (reset) _resetVersion = _version;
+            PublishMatchSnapshot();
+        }
+
         private void PublishMatchSnapshot()
         {
-            var snapshot = new AutoResponderRule[_items.Count];
-            _items.CopyTo(snapshot, 0);
-            _matchSnapshot = new(snapshot, _localNotFound);
+            _matchSnapshot = new(_rules, _localNotFound, _enabled);
+            _changePending = true;
         }
+
+        // Post to Items' context; only successfully posted inactive imports hold the master switch off.
+        private void ShowChange(long guarded = 0)
+        {
+            if (_owner == null || Environment.CurrentManagedThreadId == _ownerThread || SynchronizationContext.Current == _owner)
+            {
+                ShowChangeHere();
+                return;
+            }
+            try
+            {
+                _owner.Post(_ => ShowChangeHere(), null);
+            }
+            catch
+            {
+                if (guarded != 0)
+                {
+                    lock (_gate) _guardedImports.Remove(guarded);
+                }
+                throw;
+            }
+        }
+
+        // One notifier drains changes published reentrantly and releases import holds only after every listener runs.
+        private void ShowChangeHere()
+        {
+            ExceptionDispatchInfo failure = null;
+            bool itemsFailed = false;
+            while (Interlocked.CompareExchange(ref _notifying, 1, 0) == 0)
+            {
+                try
+                {
+                    bool shown = false;
+                    while (!shown)
+                    {
+                        UpdateItems(ref failure, ref itemsFailed);
+                        try { RaisePendingChange(); }
+                        catch (Exception ex) { failure ??= ExceptionDispatchInfo.Capture(ex); }
+                        lock (_gate)
+                        {
+                            shown = _itemsVersion == _version && !_changePending;
+                            if (shown)
+                            {
+                                long version = _itemsVersion;
+                                _guardedImports.RemoveAll(guarded => guarded <= version);
+                            }
+                        }
+                    }
+                }
+                finally { Volatile.Write(ref _notifying, 0); }
+
+                lock (_gate)
+                {
+                    if (_itemsVersion == _version && !_changePending) break;
+                }
+            }
+            failure?.Throw();
+        }
+
+        // Reset after import or listener failure; otherwise replay edits while preserving the first exception.
+        private void UpdateItems(ref ExceptionDispatchInfo failure, ref bool itemsFailed)
+        {
+            while (true)
+            {
+                AutoResponderRule[] target;
+                long version;
+                bool replace;
+                lock (_gate)
+                {
+                    if (_itemsVersion == _version) return;
+                    target = _rules;
+                    version = _version;
+                    replace = _resetVersion > _itemsVersion || itemsFailed;
+                }
+                try
+                {
+                    if (replace) _items.ReplaceAll(target);
+                    else ShowRules(target);
+                }
+                catch (Exception ex)
+                {
+                    itemsFailed = true;
+                    failure ??= ExceptionDispatchInfo.Capture(ex);
+                    AutoResponderRule[] latest;
+                    lock (_gate)
+                    {
+                        latest = _rules;
+                        version = _version;
+                    }
+                    // Do not repeat a failed Reset for the same revision.
+                    if (!replace || !ReferenceEquals(latest, target))
+                    {
+                        try { _items.ReplaceAll(latest); }
+                        catch (Exception) { /* The first failure is the one thrown. */ }
+                    }
+                }
+                lock (_gate) _itemsVersion = version;
+            }
+        }
+
+        // Reconcile unique IDs with remove/move/replace/insert notifications matching the published edits.
+        private void ShowRules(AutoResponderRule[] target)
+        {
+            var kept = new HashSet<Guid>(target.Length);
+            foreach (AutoResponderRule rule in target) kept.Add(rule.Id);
+            for (int index = _items.Count - 1; index >= 0; index--)
+                if (!kept.Contains(_items[index].Id)) _items.RemoveAt(index);
+            for (int index = 0; index < target.Length; index++)
+            {
+                AutoResponderRule rule = target[index];
+                if (index < _items.Count && ReferenceEquals(_items[index], rule)) continue;
+                int from = index;
+                while (from < _items.Count && _items[from].Id != rule.Id) from++;
+                if (from == _items.Count)
+                {
+                    _items.Insert(index, rule);
+                    continue;
+                }
+                if (from != index) _items.Move(from, index);
+                if (!ReferenceEquals(_items[index], rule)) _items[index] = rule;
+            }
+        }
+
+        private void RaisePendingChange()
+        {
+            lock (_gate)
+            {
+                if (!_changePending) return;
+                _changePending = false;
+            }
+            Raise(nameof(Enabled));
+            Raise(nameof(LocalNotFound));
+            Raise(nameof(ActiveRuleCount));
+        }
+
+        private void Raise(string property) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(property));
     }
 }

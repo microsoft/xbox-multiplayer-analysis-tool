@@ -33,13 +33,12 @@ namespace XMAT.Operations.AutoResponder
 
                 BoundedSazReadResult frames = AutoResponderLocalInput.ReadArchive(request.Input, token);
 
+                // Every session of the archive becomes a rule, or the archive is refused.
+                var converted = AutoResponderSessionRulesOperation.CreateDrafts(new(frames.Records), token);
+                if (converted.Outcome == OperationOutcome.Cancelled) return Cancelled();
+                if (!converted.Succeeded) return Invalid();
                 var drafts = new AutoResponderRules();
-                foreach (ProxyConnectionModel record in frames.Records)
-                {
-                    token.ThrowIfCancellationRequested();
-                    if (!AutoResponderRule.TryCreateFromCapturedResponse(record, out var draft, out _)) return Invalid();
-                    drafts.Add(draft);
-                }
+                drafts.AddRange(converted.Value.Drafts);
                 string json = drafts.Export();
                 token.ThrowIfCancellationRequested();
                 if (request.Output != null)

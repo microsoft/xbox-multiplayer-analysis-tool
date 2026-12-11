@@ -189,7 +189,7 @@ Spacing comes from the tokens in [`XMAT/Styles/Spacing.xaml`](../XMAT/Styles/Spa
 `DialogInset`. `NewLook.xaml` adds the spacing that Comfort view changes, such as `ButtonPadding` and `PanelPadding`;
 with Comfort view off, `Looks/DenseSpacing.xaml` replaces those values. Type sizes come from the type ramp in
 `NewLook.xaml`, which follows the Windows text size setting. Code and technical text, such as a stack trace, take the
-code font, `CodeFontFamily`.
+code font, `CodeFontFamily`, which both looks define.
 
 - Give a margin or padding a token, not a number. Zero and negative alignment offsets can stay numbers.
 - In a view only the new look shows, take the token with `DynamicResource`. In a view both looks share, use

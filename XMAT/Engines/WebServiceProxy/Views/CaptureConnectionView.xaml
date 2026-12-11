@@ -20,6 +20,7 @@
         <app:HttpStatusMeaningConverter x:Key="statusMeaningConverter" />
         <local:ProcessDisplayConverter x:Key="processDisplayConverter" />
         <local:ResponseCaptureNoticeConverter x:Key="responseCaptureNoticeConverter" />
+        <local:AutoResponderTabHeaderConverter x:Key="autoResponderTabHeaderConverter" />
         <!-- Filled for the right-clicked or focused row when it opens. -->
         <ContextMenu x:Key="HostListRowMenu"
                      Background="{DynamicResource MenuBackgroundBrush}"
@@ -30,6 +31,8 @@
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.Reissue}" Executed="Reissue_Executed" CanExecute="Reissue_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.CancelReissue}" Executed="CancelReissue_Executed" CanExecute="CancelReissue_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.ViewVerifyDiff}" Executed="ViewVerifyDiff_Executed" CanExecute="ViewVerifyDiff_CanExecute"/>
+        <CommandBinding Command="{x:Static local:WebServiceProxyCommands.CreateAutoResponderRules}"
+                        Executed="CreateAutoResponderRules_Executed" CanExecute="CreateAutoResponderRules_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.NetworkShaping}"
                         Executed="NetworkShaping_Executed" CanExecute="NetworkShaping_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.ChangePort}" Executed="ChangePort_Executed" CanExecute="ChangePort_CanExecute"/>
@@ -242,7 +245,9 @@
                   ContextMenuOpening="ConnectionList_ContextMenuOpening"
                   PreviewMouseRightButtonDown="ConnectionList_PreviewMouseRightButtonDown"
                   PreviewMouseLeftButtonDown="ConnectionList_PreviewMouseLeftButtonDown"
-                  PreviewMouseMove="ConnectionList_PreviewMouseMove">
+                  PreviewMouseLeftButtonUp="ConnectionList_PreviewMouseLeftButtonUp"
+                  PreviewMouseMove="ConnectionList_PreviewMouseMove"
+                  LostMouseCapture="ConnectionList_LostMouseCapture">
             <!-- Only the grid binds Delete, so the key in a text box or filter never deletes sessions. -->
             <DataGrid.InputBindings>
                 <KeyBinding Key="Delete" Command="{x:Static local:WebServiceProxyCommands.DeleteSelectedSessions}"/>
@@ -463,10 +468,37 @@
             <TabItem x:Name="BlockListTab" Header="Block List" Style="{DynamicResource InspectorTabItemStyle}">
                 <local:BlockListView BlockList="{Binding CaptureController.BlockList}"/>
             </TabItem>
-            <!-- The look supplies the tab's style, so read-only captures disable it through IsEnabled rather than a trigger. -->
+            <!-- Disable both tab and detached content when rules become read-only. -->
             <TabItem x:Name="AutoResponderTab" Header="AutoResponder" Style="{DynamicResource InspectorTabItemStyle}"
                      IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}">
-                <local:AutoResponderView Rules="{Binding CaptureController.AutoResponder}"
+                <TabItem.HeaderTemplate>
+                    <DataTemplate>
+                        <TextBlock>
+                            <TextBlock.Text>
+                                <MultiBinding Converter="{StaticResource autoResponderTabHeaderConverter}" Mode="OneWay">
+                                    <Binding Mode="OneWay"/>
+                                    <Binding Path="DataContext.CaptureController.AutoResponder.Enabled" Mode="OneWay"
+                                             RelativeSource="{RelativeSource AncestorType=TabItem}"/>
+                                    <Binding Path="DataContext.CaptureController.AutoResponder.ActiveRuleCount" Mode="OneWay"
+                                             RelativeSource="{RelativeSource AncestorType=TabItem}"/>
+                                    <Binding Path="DataContext.CaptureController.AutoResponder.LocalNotFound" Mode="OneWay"
+                                             RelativeSource="{RelativeSource AncestorType=TabItem}"/>
+                                </MultiBinding>
+                            </TextBlock.Text>
+                        </TextBlock>
+                    </DataTemplate>
+                </TabItem.HeaderTemplate>
+                <AutomationProperties.Name>
+                    <MultiBinding Converter="{StaticResource autoResponderTabHeaderConverter}" Mode="OneWay">
+                        <Binding Path="Header" RelativeSource="{RelativeSource Self}" Mode="OneWay"/>
+                        <Binding Path="CaptureController.AutoResponder.Enabled" Mode="OneWay"/>
+                        <Binding Path="CaptureController.AutoResponder.ActiveRuleCount" Mode="OneWay"/>
+                        <Binding Path="CaptureController.AutoResponder.LocalNotFound" Mode="OneWay"/>
+                    </MultiBinding>
+                </AutomationProperties.Name>
+                <local:AutoResponderView x:Name="AutoResponderEditor"
+                                         IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}"
+                                         Rules="{Binding CaptureController.AutoResponder}"
                                          SelectedCapture="{Binding SelectedItem, ElementName=ConnectionList}"/>
             </TabItem>
             <TabItem x:Name="BypassListTab" Header="Bypass List" Style="{DynamicResource InspectorTabItemStyle}">

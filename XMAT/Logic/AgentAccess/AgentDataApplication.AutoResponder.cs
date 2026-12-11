@@ -6,6 +6,7 @@ using System;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
+using XMAT.Operations.AutoResponder;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -45,7 +46,7 @@ namespace XMAT.AgentAccess
                 if (method != null && Runtime.DataPolicy.Redacts && Runtime.DataPolicy.Text(method, token) != method)
                     method = null;
             }
-            else if (!RequestReplayDraft.IsValidMethod(method) || method == "*" || !RequestReplayDraft.IsValidRequestFileUrl(url) ||
+            else if (!AutoResponderRulesOperation.IsValidTestMethod(method) || !RequestReplayDraft.IsValidRequestFileUrl(url) ||
                 url.Contains('#') || !Uri.TryCreate(url, UriKind.Absolute, out target))
                 throw new AgentAccessException(AgentAccessError.InvalidRequest);
 
@@ -65,25 +66,22 @@ namespace XMAT.AgentAccess
             catch (ArgumentException) { throw new AgentAccessException(AgentAccessError.InvalidRequest); }
             catch (NotSupportedException) { throw new AgentAccessException(AgentAccessError.InvalidRequest); }
 
-            AutoResponderDecision decision = new(null, localNotFound);
-            bool insufficient = target == null && drafts.Any(rule => rule.CouldMatchMethod(method));
-            if (target != null)
-            {
-                var preview = new AutoResponderRules();
-                preview.ApplyImport(new(drafts, localNotFound));
-                decision = preview.Evaluate(method, target);
-            }
+            AutoResponderMatchResult match = target != null
+                ? AutoResponderRulesOperation.Test(new(drafts, localNotFound), method, target)
+                : AutoResponderRulesOperation.Describe(new(null, localNotFound));
+            // Without a projected URL, return unmatched only when neither a method rule
+            // nor local-404 policy could apply.
+            bool insufficient = target == null && (localNotFound || drafts.Any(rule => rule.CouldMatchMethod(method)));
             token.ThrowIfCancellationRequested();
             if (entry == null) Runtime.Demand(session, permission);
             else GetEntry(session, resultId.Value);
             DemandAccepting();
             return AgentJson.Encode(new
             {
-                verdict = insufficient ? "insufficientProjectedData" : decision.Rule != null ? "matched" : "unmatched",
-                decision.MatchedRuleIndex,
-                responseStatus = insufficient ? null : decision.Status,
-                action = insufficient ? null : decision.Rule?.Action.ToString().ToLowerInvariant() ??
-                    (decision.LocalMiss ? "local404" : "passthrough"),
+                verdict = insufficient ? "insufficientProjectedData" : match.MatchedRuleIndex != null ? "matched" : "unmatched",
+                match.MatchedRuleIndex,
+                responseStatus = insufficient ? null : match.ResponseStatus,
+                action = insufficient ? null : match.Action,
             });
         }
     }

@@ -78,6 +78,10 @@ namespace XMAT.Tests
                     args["rules"] = drafts;
                     args["method"] = "POST";
                     Assert.Equal(3, Preview(client).GetProperty("matchedRuleIndex").GetInt32());
+                    // * matches any method in a rule, but describes no request.
+                    args["method"] = "*";
+                    Assert.Equal("InvalidRequest", Preview(client).GetProperty("error").GetString());
+                    args["method"] = "POST";
                     args["rules"] = Enumerable.Repeat(drafts[0], 33).ToArray();
                     Assert.Equal("LimitExceeded", Preview(client).GetProperty("error").GetString());
                     args["rules"] = new[] { new AgentPreviewRule(url, "POST", 100) };
@@ -98,10 +102,16 @@ namespace XMAT.Tests
                     Assert.Equal(JsonValueKind.Null, unknown.GetProperty("matchedRuleIndex").ValueKind);
                     Assert.Equal(JsonValueKind.Null, unknown.GetProperty("action").ValueKind);
                     args["rules"] = new[] { new AgentPreviewRule(url, "POST", 429) };
+                    // No rule takes the row's method, but its unknown scheme decides whether the local 404 applies.
+                    var schemeUnknown = Preview(client);
+                    Assert.Equal("insufficientProjectedData", schemeUnknown.GetProperty("verdict").GetString());
+                    Assert.Equal(JsonValueKind.Null, schemeUnknown.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, schemeUnknown.GetProperty("action").ValueKind);
+                    args["localNotFound"] = false;
                     var miss = Preview(client);
                     Assert.Equal("unmatched", miss.GetProperty("verdict").GetString());
-                    Assert.Equal(404, miss.GetProperty("responseStatus").GetInt32());
-                    Assert.Equal("local404", miss.GetProperty("action").GetString());
+                    Assert.Equal(JsonValueKind.Null, miss.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal("passthrough", miss.GetProperty("action").GetString());
                     args["rowOffset"] = 1;
                     Assert.Equal("OperationNotFound", Preview(client).GetProperty("error").GetString());
                     args["rowOffset"] = 0;

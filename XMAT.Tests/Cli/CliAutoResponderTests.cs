@@ -270,6 +270,19 @@ namespace XMAT.Tests.Cli
             Assert.DoesNotContain(url, parsed.Error.Message, StringComparison.Ordinal);
         }
 
+        // * matches any method in a rule, but a request has a method of its own: a test of * describes no request.
+        [Theory]
+        [InlineData("*")]
+        [InlineData("G ET")]
+        public void Parse_TestRejectsMethodsThatNoRequestHas(string method)
+        {
+            CliParseResult parsed = CliCommandLine.Parse(
+                new[] { "autoresponder", "test", "rules.json", "--url", "http://127.0.0.1:9/", "--method", method });
+
+            Assert.False(parsed.Succeeded);
+            Assert.Equal("cli.usage.invalid-value", parsed.Error.Code);
+        }
+
         [Fact]
         public void Capability_IsSupportedAndAdvertisesTheOfflineOperation()
         {

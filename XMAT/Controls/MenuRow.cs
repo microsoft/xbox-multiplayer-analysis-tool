@@ -51,5 +51,6 @@ namespace XMAT
         internal const string Edit = "\uE70F";
         internal const string Replay = "\uE8EE";
         internal const string Verify = "\uE9D5";
+        internal const string Respond = "\uE97A";
     }
 }

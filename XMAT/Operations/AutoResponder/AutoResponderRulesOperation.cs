@@ -12,7 +12,8 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.Operations.AutoResponder
 {
-    internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null, string SazPath = null);
+    internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null, string SazPath = null,
+        AutoResponderRuleSet Rules = null);
 
     internal sealed record AutoResponderMatchResult(int? MatchedRuleIndex, int? ResponseStatus, string Action = null);
     internal sealed record AutoResponderRulesResult(int RuleCount, int? MatchedRuleIndex, int? ResponseStatus,
@@ -27,7 +28,9 @@ namespace XMAT.Operations.AutoResponder
             OperationContext context,
             CancellationToken cancellationToken)
         {
-            if (request == null || string.IsNullOrWhiteSpace(request.FilePath) ||
+            if (request == null || (request.FilePath == null) == (request.Rules == null) ||
+                (request.FilePath != null && string.IsNullOrWhiteSpace(request.FilePath)) ||
+                (request.Rules != null && (request.TestUrl == null || request.SazPath != null)) ||
                 (request.TestUrl == null) != (request.Method == null) ||
                 (request.SazPath != null && (string.IsNullOrWhiteSpace(request.SazPath) || request.TestUrl != null)) ||
                 (request.TestUrl != null && !IsValidTestTarget(request.TestUrl, request.Method)))
@@ -42,9 +45,11 @@ namespace XMAT.Operations.AutoResponder
             try
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                loaded = await Task.Run(
-                    () => AutoResponderRuleFileReader.Read(request.FilePath, cancellationToken),
-                    cancellationToken).ConfigureAwait(false);
+                loaded = request.Rules != null
+                    ? OperationResult<AutoResponderRuleSet>.Success(request.Rules)
+                    : await Task.Run(
+                        () => AutoResponderRuleFileReader.Read(request.FilePath, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -70,13 +75,7 @@ namespace XMAT.Operations.AutoResponder
                 rules.ApplyImport(staged);
                 cancellationToken.ThrowIfCancellationRequested();
 
-                AutoResponderMatchResult Match(string method, Uri url)
-                {
-                    var decision = rules.Evaluate(method, url);
-                    string action = decision.Rule?.Action.ToString().ToLowerInvariant() ??
-                        (decision.LocalMiss ? "local404" : "passthrough");
-                    return new(decision.MatchedRuleIndex, decision.Status, action);
-                }
+                AutoResponderMatchResult Match(string method, Uri url) => Describe(rules.Evaluate(method, url));
 
                 if (request.SazPath != null)
                 {
@@ -127,6 +126,18 @@ namespace XMAT.Operations.AutoResponder
             Failure(OperationOutcome.InvalidInput, "autoresponder.test.archive-invalid",
                 "The local archive could not be tested in full. Check its format, request targets and size limits.");
 
+        // Shared first-match preview evaluates as if AutoResponder were enabled.
+        internal static AutoResponderMatchResult Test(AutoResponderRuleSet rules, string method, Uri url)
+        {
+            var evaluator = new AutoResponderRules();
+            evaluator.ApplyImport(rules);
+            return Describe(evaluator.Evaluate(method, url));
+        }
+
+        internal static AutoResponderMatchResult Describe(AutoResponderDecision decision) =>
+            new(decision.MatchedRuleIndex, decision.Status,
+                decision.Rule?.Action.ToString().ToLowerInvariant() ?? (decision.LocalMiss ? "local404" : "passthrough"));
+
         private static bool IsValidTestTarget(Uri url, string method) =>
             url.IsAbsoluteUri &&
             (url.Scheme == Uri.UriSchemeHttp || url.Scheme == Uri.UriSchemeHttps) &&
@@ -134,7 +145,9 @@ namespace XMAT.Operations.AutoResponder
             string.IsNullOrEmpty(url.UserInfo) &&
             string.IsNullOrEmpty(url.Fragment) &&
             !url.OriginalString.Contains('#') &&
-            RequestReplayDraft.IsValidMethod(method);
+            IsValidTestMethod(method);
+
+        internal static bool IsValidTestMethod(string method) => RequestReplayDraft.IsValidMethod(method) && method != "*";
 
         private static OperationResult<AutoResponderRulesResult> Failure(
             OperationOutcome outcome,

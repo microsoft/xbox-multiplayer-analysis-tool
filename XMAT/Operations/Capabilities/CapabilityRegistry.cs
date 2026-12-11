@@ -308,6 +308,8 @@ namespace XMAT.Operations.Capabilities
                 {
                     Click(AutoResponderXaml, "Add_Click"),
                     Click(AutoResponderXaml, "Update_Click"),
+                    Click(AutoResponderXaml, "MoveUp_Click"),
+                    Click(AutoResponderXaml, "MoveDown_Click"),
                     Click(AutoResponderXaml, "Remove_Click"),
                     Click(AutoResponderXaml, "BodyFile_Click"),
                     Click(AutoResponderXaml, "CapturedResponse_Click"),
@@ -315,16 +317,21 @@ namespace XMAT.Operations.Capabilities
                     Click(AutoResponderXaml, "Load_Click"),
                 }),
             Capability.Supported(
-                "autoresponder.rules.import-saz", "Preview or save disabled response rules from a SAZ archive", "S10",
+                "autoresponder.rules.import-saz", "Create disabled response rules from captured sessions or a SAZ archive", "S10",
                 cli: "autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]",
-                operation: "XMAT.Operations.AutoResponder.AutoResponderSazImportOperation", gui: null),
+                operation: "XMAT.Operations.AutoResponder.AutoResponderSessionRulesOperation",
+                gui: new[] { Command(ProxyCommandsPrefix + "CreateAutoResponderRules") }),
             Capability.Supported(
                 "autoresponder.rules.offline",
                 "Validate AutoResponder rules and test their first-match behavior without sending requests",
                 "S10",
                 cli: "autoresponder validate RULES_FILE",
                 operation: AutoResponderRulesOperation,
-                gui: null) with
+                gui: new[]
+                {
+                    Click(AutoResponderXaml, "Test_Click"),
+                    Click(AutoResponderXaml, "TestSelectedSession_Click"),
+                }) with
                 {
                    AdditionalCliRoutes = new[]
                    {

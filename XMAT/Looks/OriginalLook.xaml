@@ -826,6 +826,8 @@
     <sys:Double x:Key="DialogTextFontSize">14</sys:Double>
     <sys:Double x:Key="DialogTitleFontSize">16</sys:Double>
     <sys:Double x:Key="EmptyStateFontSize">20</sys:Double>
+    <!-- The original look's editors already used Consolas for code. -->
+    <FontFamily x:Key="CodeFontFamily">Consolas</FontFamily>
 
     <Style x:Key="PaneTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontWeight" Value="Bold"/>

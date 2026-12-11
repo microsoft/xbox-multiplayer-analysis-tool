@@ -7,6 +7,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
@@ -68,6 +69,7 @@ namespace XMAT.Tests.Proxy
             Assert.Equal(503, rules.Match("POST", new Uri("https://example.com/api/item")).Status);
         }
 
+        // Every change is published before anyone hears of it: listeners of Items already match with the changed rules.
         [Fact]
         public void Rules_PublishChangesForAddReplaceRemoveAndImport()
         {
@@ -79,40 +81,42 @@ namespace XMAT.Tests.Proxy
             var importedRule = new AutoResponderRule("https://example.com/*", "*", 204, "", "", 0);
             var url = new Uri("https://example.com/");
             AutoResponderRule published = null;
+            int heard = 0;
             ((INotifyPropertyChanged)rules.Items).PropertyChanged += (_, _) =>
                 Assert.Same(published, rules.Match("GET", url));
             ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
-                Assert.Same(published, rules.Match("GET", url));
-            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, args) =>
             {
-                if (args.Action == NotifyCollectionChangedAction.Replace)
-                    Assert.Same(published, rules.Match("GET", url));
+                heard++;
+                Assert.Same(published, rules.Match("GET", url));
             };
 
-            rules.Add(first);
             published = first;
+            rules.Add(first);
             rules.Add(second);
             Assert.Same(first, rules.Match("GET", new Uri("https://example.com/")));
 
-            rules.Replace(first, replacement);
             published = replacement;
+            rules.Replace(first, replacement);
             Assert.Same(replacement, rules.Match("GET", new Uri("https://example.com/")));
             Assert.Equal(first.Id, replacement.Id);
 
-            rules.Remove(replacement);
             published = second;
+            rules.Remove(replacement);
             Assert.Same(second, rules.Match("GET", new Uri("https://example.com/")));
 
             imported.Add(importedRule);
-            rules.Import(imported.Export());
+            AutoResponderRuleSet staged = rules.StageImport(imported.Export());
+            published = staged.Rules[0];
+            rules.ApplyImport(staged);
             AutoResponderRule restored = Assert.Single(rules.Items);
-            published = restored;
+            Assert.Same(published, restored);
             Assert.Equal(importedRule.Status, restored.Status);
             Assert.Same(restored, rules.Match("GET", url));
 
-            rules.Import(new AutoResponderRules().Export());
             published = null;
+            rules.Import(new AutoResponderRules().Export());
             Assert.Null(rules.Match("GET", url));
+            Assert.Equal(6, heard);
         }
 
         [Fact]
@@ -126,6 +130,185 @@ namespace XMAT.Tests.Proxy
             Assert.Throws<ArgumentException>(() => rules.Add(duplicate));
             Assert.Same(first, Assert.Single(rules.Items));
             Assert.Same(first, rules.Match("GET", new Uri("https://example.test/one")));
+        }
+
+        [Fact]
+        public void Rules_AddRangeAddsEveryRuleOrNone()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule first = ExactRule("/first"), added = ExactRule("/added");
+            rules.Add(first);
+
+            // An ID repeated in the batch, or one that a rule here already has, adds none of the batch.
+            Assert.Throws<ArgumentException>(() => rules.AddRange(new[] { added, ExactRule("/other", added.Id) }));
+            Assert.Throws<ArgumentException>(() => rules.AddRange(new[] { added, ExactRule("/other", first.Id) }));
+            Assert.Same(first, Assert.Single(rules.Items));
+            Assert.Null(rules.Match("GET", ExampleUrl("/added")));
+
+            // So does a batch that would pass 128 rules.
+            rules.AddRange(Enumerable.Range(0, 126).Select(index => ExactRule($"/{index}")).ToArray());
+            Assert.Throws<ArgumentException>(() => rules.AddRange(new[] { added, ExactRule("/other") }));
+            Assert.Equal(127, rules.Items.Count);
+            Assert.Null(rules.Match("GET", ExampleUrl("/added")));
+
+            rules.AddRange(new[] { added });
+            Assert.Equal(128, rules.Items.Count);
+            Assert.Same(added, rules.Match("GET", ExampleUrl("/added")));
+        }
+
+        // The same IDs, and one new rule for each rule given (Space and the check box).
+        [Fact]
+        public void Rules_SetEnabledReplacesTheGivenRulesInPlace()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b"), c = ExactRule("/c");
+            rules.AddRange(new[] { a, b, c });
+            int changes = 0;
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount)) changes++;
+            };
+
+            IReadOnlyList<AutoResponderRule> off = rules.SetEnabled(new[] { c, a, c }, false);
+
+            Assert.Equal(new[] { c.Id, a.Id, c.Id }, off.Select(rule => rule.Id));
+            Assert.Same(off[0], off[2]);
+            Assert.All(off, rule => Assert.False(rule.Enabled));
+            Assert.Equal(new[] { off[1], b, off[0] }, rules.Items);
+            Assert.Null(rules.Match("GET", ExampleUrl("/a")));
+            Assert.Same(b, rules.Match("GET", ExampleUrl("/b")));
+            Assert.Equal(1, rules.ActiveRuleCount);
+            Assert.Equal(1, changes);
+
+            // A rule that was replaced no longer exists: nothing changes, not even the rules given before it.
+            Assert.Throws<ArgumentException>(() => rules.SetEnabled(new[] { b, a }, false));
+            Assert.Same(b, rules.Items[1]);
+
+            // Rules that are already as asked come back as they are, and no change is published.
+            Assert.Same(b, Assert.Single(rules.SetEnabled(new[] { b }, true)));
+            Assert.Equal(1, changes);
+            Assert.Equal(new[] { a.Id, c.Id }, rules.SetEnabled(new[] { off[1], off[0] }, true).Select(rule => rule.Id));
+            Assert.Equal(3, rules.ActiveRuleCount);
+            Assert.Equal(2, changes);
+        }
+
+        // Alt+Up and Alt+Down; a rule at either end holds back the selected rules next to it.
+        [Fact]
+        public void Rules_MoveShiftsTheGivenRulesTogether()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b"), c = ExactRule("/c"), d = ExactRule("/d");
+            rules.AddRange(new[] { a, b, c, d });
+
+            Assert.True(rules.Move(new[] { d, c }, -1));
+            Assert.Equal(new[] { a, c, d, b }, rules.Items);
+            Assert.False(rules.Move(new[] { c, a }, -1));
+            Assert.False(rules.Move(new[] { b }, 1));
+            Assert.Equal(new[] { a, c, d, b }, rules.Items);
+            Assert.True(rules.Move(new[] { a, d }, 1));
+            Assert.Equal(new[] { c, a, b, d }, rules.Items);
+            Assert.Equal(2, rules.Evaluate("GET", ExampleUrl("/a")).MatchedRuleIndex);
+            Assert.Equal(4, rules.Evaluate("GET", ExampleUrl("/d")).MatchedRuleIndex);
+
+            Assert.Throws<ArgumentException>(() => rules.Move(new[] { a, ExactRule("/a") }, 1));
+            Assert.Throws<ArgumentOutOfRangeException>(() => rules.Move(new[] { a }, 2));
+            Assert.Equal(new[] { c, a, b, d }, rules.Items);
+        }
+
+        [Fact]
+        public void Rules_RemoveRangeRemovesTheRulesStillHereTogether()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b"), c = ExactRule("/c");
+            rules.AddRange(new[] { a, b, c });
+            int changes = 0;
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount)) changes++;
+            };
+
+            rules.RemoveRange(new[] { ExactRule("/a"), c, a });
+
+            Assert.Same(b, Assert.Single(rules.Items));
+            Assert.Null(rules.Match("GET", ExampleUrl("/a")));
+            Assert.Null(rules.Match("GET", ExampleUrl("/c")));
+            Assert.Equal(1, changes);
+            rules.RemoveRange(new[] { ExactRule("/b") });
+            Assert.Equal(1, changes);
+
+            // The list itself, which shrinks as the rules go.
+            rules.RemoveRange(rules.Items);
+            Assert.Empty(rules.Items);
+            Assert.Null(rules.Match("GET", ExampleUrl("/b")));
+        }
+
+        // Listeners hear outside the lock, so another thread can read the rules; the list still shows the whole removal.
+        [Fact]
+        public void Rules_RemoveRangeCompletesAndNotifiesOutsideTheLockWhenAnObserverThrows()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b");
+            rules.AddRange(new[] { a, b });
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+                throw new InvalidOperationException("Synthetic observer failure.");
+            var heard = new List<bool>();
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount))
+                    heard.Add(OnAnotherThread(() => rules.Enabled));
+            };
+
+            Assert.Throws<InvalidOperationException>(() => rules.RemoveRange(new[] { a, b }));
+
+            Assert.Empty(rules.Items);
+            Assert.Empty(rules.Published(out _).Rules);
+            Assert.Null(rules.Match("GET", ExampleUrl("/a")));
+            Assert.Null(rules.Match("GET", ExampleUrl("/b")));
+            Assert.Equal(new[] { true }, heard);
+        }
+
+        // Load replaces the rules with AutoResponder off in one change, published first; they never apply until people turn
+        // AutoResponder on, even when a listener turns it on, whether or not that listener then throws.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Rules_ApplyImportInactiveNeverPublishesTheLoadedRulesSwitchedOn(bool observerThrows)
+        {
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule("https://example.test/*", "*", 503, "", "", 0));
+            var source = new AutoResponderRules { LocalNotFound = true };
+            source.Add(new AutoResponderRule("https://example.test/*", "*", 201, "", "", 0));
+            AutoResponderRuleSet staged = rules.StageImport(source.Export());
+            Uri url = ExampleUrl("/a");
+            var seen = new List<int?>();
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+            {
+                seen.Add(OnAnotherThread(() => rules.Match("GET", url)?.Status));
+                rules.Enabled = true;
+                seen.Add(OnAnotherThread(() => rules.Match("GET", url)?.Status));
+                if (observerThrows) throw new InvalidOperationException("Synthetic observer failure.");
+            };
+            var heard = new List<bool>();
+            rules.PropertyChanged += (_, _) => heard.Add(OnAnotherThread(() => rules.LocalNotFound));
+
+            if (observerThrows)
+                Assert.Throws<InvalidOperationException>(() => rules.ApplyImportInactive(staged));
+            else
+                rules.ApplyImportInactive(staged);
+
+            Assert.Equal(new int?[] { null, null }, seen);
+            Assert.Equal(new[] { true, true, true }, heard);
+            Assert.False(rules.Enabled);
+            Assert.True(rules.LocalNotFound);
+            Assert.Equal(201, Assert.Single(rules.Items).Status);
+            Assert.Equal(rules.Items, rules.Published(out bool enabled).Rules);
+            Assert.False(enabled);
+            Assert.Null(rules.Match("GET", url));
+            Assert.False(rules.Evaluate("GET", new Uri("https://other.test/")).LocalMiss);
+
+            rules.Enabled = true;
+            Assert.Equal(201, rules.Match("GET", url).Status);
+            Assert.True(rules.Evaluate("GET", new Uri("https://other.test/")).LocalMiss);
         }
 
         [Fact]
@@ -164,6 +347,411 @@ namespace XMAT.Tests.Proxy
 
             Assert.Equal(2048, misses);
             Assert.InRange(allocated, 0, 16384);
+        }
+
+        // A listener that adds rules while it hears of an addition is held to 128 rules, counting the rules it hears of.
+        [Theory]
+        [InlineData(126, true)]
+        [InlineData(127, false)]
+        public void Rules_ListenersThatAddRulesAreHeldTo128Rules(int count, bool fits)
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b");
+            AutoResponderRule[] more = Enumerable.Range(0, count).Select(index => ExactRule($"/more/{index}")).ToArray();
+            ArgumentException refused = null;
+            bool adding = false;
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+            {
+                if (adding) return;
+                adding = true;
+                try { rules.AddRange(more); }
+                catch (ArgumentException ex) { refused = ex; }
+            };
+
+            rules.AddRange(new[] { a, b });
+
+            Assert.Equal(fits, refused == null);
+            AutoResponderRule[] expected = fits ? new[] { a, b }.Concat(more).ToArray() : new[] { a, b };
+            Assert.Equal(expected, rules.Items);
+            Assert.Equal(expected, rules.Published(out _).Rules);
+            Assert.Same(fits ? more[^1] : null, rules.Match("GET", ExampleUrl($"/more/{count - 1}")));
+        }
+
+        // Items shows the whole change, with one Reset for listeners that missed the failed step; rules' listeners hear.
+        [Theory]
+        [InlineData("add", NotifyCollectionChangedAction.Add)]
+        [InlineData("toggle", NotifyCollectionChangedAction.Replace)]
+        [InlineData("move", NotifyCollectionChangedAction.Move)]
+        [InlineData("remove", NotifyCollectionChangedAction.Remove)]
+        public void Rules_ApplyWholeChangesWhenAListenerThrows(string change, NotifyCollectionChangedAction step)
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b"), c = ExactRule("/c");
+            if (change != "add") rules.AddRange(new[] { a, b, c });
+            var actions = new List<NotifyCollectionChangedAction>();
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, args) =>
+            {
+                actions.Add(args.Action);
+                throw new InvalidOperationException("Synthetic observer failure.");
+            };
+            int heard = 0;
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount)) heard++;
+            };
+
+            Assert.Throws<InvalidOperationException>(() =>
+            {
+                switch (change)
+                {
+                    case "add": rules.AddRange(new[] { a, b, c }); break;
+                    case "toggle": rules.SetEnabled(new[] { a, c }, false); break;
+                    case "move": rules.Move(new[] { c }, -1); break;
+                    default: rules.RemoveRange(new[] { a, c }); break;
+                }
+            });
+
+            Assert.Equal(new[] { step, NotifyCollectionChangedAction.Reset }, actions);
+            Assert.Equal(change switch
+            {
+                "move" => new[] { a.Id, c.Id, b.Id },
+                "remove" => new[] { b.Id },
+                _ => new[] { a.Id, b.Id, c.Id },
+            }, rules.Items.Select(rule => rule.Id));
+            Assert.Equal(rules.Published(out _).Rules, rules.Items);
+            Assert.Equal(change == "toggle" ? new[] { false, true, false } : rules.Items.Select(_ => true),
+                rules.Items.Select(rule => rule.Enabled));
+            Assert.Equal(rules.Items.Count(rule => rule.Enabled), rules.ActiveRuleCount);
+            Assert.Equal(1, heard);
+        }
+
+        // A listener waiting on another thread that uses the rules doesn't deadlock; Items shows that change first.
+        [Fact]
+        public void Rules_ListenersCanWaitForAnotherThreadThatUsesTheRules()
+        {
+            var owner = new QueuedContext();
+            AutoResponderRules rules = OwnedBy(owner);
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b");
+            var read = new List<string>();
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+                read.Add(OnAnotherThread(() =>
+                {
+                    if (rules.Published(out _).Rules.Count == 1) rules.Add(b);
+                    return rules.Export().Contains(b.Id.ToString("D"), StringComparison.Ordinal) ? "both" : "one";
+                }));
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount))
+                    read.Add(OnAnotherThread(() => $"{rules.LocalNotFound}:{rules.ActiveRuleCount}"));
+            };
+
+            rules.Add(a);
+
+            Assert.Equal(new[] { "both", "both", "False:2" }, read);
+            Assert.Equal(new[] { a, b }, rules.Items);
+            // What the other thread's change posted to the rules' context finds nothing left to show or tell.
+            Assert.Equal(1, owner.Pending);
+            owner.RunPosted();
+            Assert.Equal(new[] { a, b }, rules.Items);
+            Assert.Equal(3, read.Count);
+        }
+
+        // Matching applies another thread's change at once; Items and listeners show it when the rules' context runs it.
+        [Fact]
+        public void Rules_ShowChangesMadeOnAnotherThreadOnTheirOwnContext()
+        {
+            var owner = new QueuedContext();
+            AutoResponderRules rules = OwnedBy(owner);
+            AutoResponderRule a = ExactRule("/a"), loaded = ExactRule("/loaded");
+            var heard = new List<int>();
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(AutoResponderRules.ActiveRuleCount))
+                    heard.Add(Environment.CurrentManagedThreadId);
+            };
+
+            OnAnotherThread(() => { rules.Add(a); return true; });
+
+            Assert.Same(a, rules.Match("GET", ExampleUrl("/a")));
+            Assert.Empty(rules.Items);
+            Assert.Empty(heard);
+            Assert.Equal(1, owner.Pending);
+            owner.RunPosted();
+            Assert.Same(a, Assert.Single(rules.Items));
+            Assert.Equal(new[] { Environment.CurrentManagedThreadId }, heard);
+
+            // Load from another thread keeps AutoResponder off until the rules' context has shown what it loaded.
+            OnAnotherThread(() => { rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { loaded })); return true; });
+            rules.Enabled = true;
+            Assert.False(rules.Enabled);
+            Assert.Same(a, Assert.Single(rules.Items));
+            owner.RunPosted();
+            Assert.Same(loaded, Assert.Single(rules.Items));
+            rules.Enabled = true;
+            Assert.Same(loaded, rules.Match("GET", ExampleUrl("/loaded")));
+        }
+
+        [Fact]
+        public void Rules_AnInactiveImportThatCannotBePostedDoesNotHoldAutoResponderOff()
+        {
+            AutoResponderRules rules = OwnedBy(new QueuedContext { Refuse = true });
+            AutoResponderRule loaded = ExactRule("/loaded");
+
+            Assert.Throws<InvalidOperationException>(() => OnAnotherThread(() =>
+            {
+                rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { loaded }));
+                return true;
+            }));
+
+            Assert.False(rules.Enabled);
+            rules.Enabled = true;
+            Assert.True(rules.Enabled);
+            Assert.Same(loaded, Assert.Single(rules.Items));
+            Assert.Same(loaded, rules.Match("GET", ExampleUrl("/loaded")));
+        }
+
+        // Without a context each change shows on its own thread; another thread's change meanwhile is shown, not lost.
+        [Fact]
+        public void Rules_WithoutAContextShowChangesThatAnotherThreadMakesMeanwhile()
+        {
+            AutoResponderRules rules = OnAnotherThread(() => new AutoResponderRules());
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b");
+            var shown = new List<(AutoResponderRule Rule, int Thread)>();
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, args) =>
+            {
+                var rule = (AutoResponderRule)args.NewItems[0];
+                shown.Add((rule, Environment.CurrentManagedThreadId));
+                if (ReferenceEquals(rule, a)) OnAnotherThread(() => { rules.Add(b); return true; });
+            };
+
+            rules.Add(a);
+
+            int thread = Environment.CurrentManagedThreadId;
+            Assert.Equal(new[] { (a, thread), (b, thread) }, shown);
+            Assert.Equal(new[] { a, b }, rules.Items);
+        }
+
+        [Fact]
+        public void Rules_WithoutAContextShowEveryChangeOfManyThreads()
+        {
+            AutoResponderRules rules = OnAnotherThread(() => new AutoResponderRules());
+            using var start = new Barrier(4);
+            ExceptionDispatchInfo failure = null;
+            Thread[] threads = Enumerable.Range(0, 4).Select(writer => new Thread(() =>
+            {
+                try
+                {
+                    Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
+                    for (int index = 0; index < 32; index++) rules.Add(ExactRule($"/{writer}/{index}"));
+                }
+                catch (Exception ex) { Interlocked.CompareExchange(ref failure, ExceptionDispatchInfo.Capture(ex), null); }
+            })
+            { IsBackground = true }).ToArray();
+
+            foreach (Thread thread in threads) thread.Start();
+            foreach (Thread thread in threads) Assert.True(thread.Join(TimeSpan.FromSeconds(30)));
+
+            failure?.Throw();
+            Assert.Equal(128, rules.Items.Count);
+            Assert.Equal(rules.Published(out _).Rules, rules.Items);
+        }
+
+        // They also leave the rules and the unmatched request policy that the later Load loaded.
+        [Fact]
+        public void Rules_OverlappingInactiveImportsKeepAutoResponderOffUntilBothAreShown()
+        {
+            var rules = new AutoResponderRules();
+            rules.Add(ExactRule("/old"));
+            AutoResponderRule first = ExactRule("/first"), second = ExactRule("/second");
+            var enabledDuringFirst = new List<bool>();
+            bool loading = false;
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+            {
+                if (loading) return;
+                loading = true;
+                rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { second }, localNotFound: true));
+                rules.Enabled = true;
+                enabledDuringFirst.Add(rules.Enabled);
+            };
+
+            rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { first }));
+
+            Assert.Equal(new[] { false }, enabledDuringFirst);
+            Assert.False(rules.Enabled);
+            Assert.True(rules.LocalNotFound);
+            Assert.Same(second, Assert.Single(rules.Items));
+            Assert.Null(rules.Match("GET", ExampleUrl("/second")));
+            rules.Enabled = true;
+            Assert.True(rules.Enabled);
+            Assert.Same(second, rules.Match("GET", ExampleUrl("/second")));
+        }
+
+        // The change shows the Load, raising its property changes only after Items shows the loaded rules; until then no
+        // listener of its Reset or property changes can turn AutoResponder on.
+        [Fact]
+        public void Rules_AnInactiveImportMadeWhileAnAddIsShownKeepsAutoResponderOffUntilItIsShown()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule added = ExactRule("/added"), loaded = ExactRule("/loaded");
+            var enabledOnReset = new List<bool>();
+            var heardWithItems = new List<(bool Enabled, bool ItemsShowTheLoad)>();
+            bool loading = false;
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, args) =>
+            {
+                if (args.Action == NotifyCollectionChangedAction.Reset)
+                {
+                    rules.Enabled = true;
+                    enabledOnReset.Add(rules.Enabled);
+                    return;
+                }
+                if (loading) return;
+                loading = true;
+                rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { loaded }));
+            };
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName != nameof(AutoResponderRules.Enabled)) return;
+                rules.Enabled = true;
+                heardWithItems.Add((rules.Enabled, rules.Items.Contains(loaded)));
+            };
+
+            rules.Add(added);
+
+            Assert.Equal(new[] { false }, enabledOnReset);
+            Assert.Equal(new[] { (false, true) }, heardWithItems);
+            Assert.False(rules.Enabled);
+            Assert.Same(loaded, Assert.Single(rules.Items));
+            Assert.Null(rules.Match("GET", ExampleUrl("/loaded")));
+            rules.Enabled = true;
+            Assert.True(rules.Enabled);
+            Assert.Same(loaded, rules.Match("GET", ExampleUrl("/loaded")));
+        }
+
+        [Fact]
+        public void Rules_PropertyListenersCannotTurnOnRulesThatAreStillLoading()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule loaded = ExactRule("/loaded");
+            var enabled = new List<bool>();
+            rules.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName != nameof(AutoResponderRules.Enabled)) return;
+                rules.Enabled = true;
+                enabled.Add(rules.Enabled);
+            };
+
+            rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { loaded }));
+
+            Assert.Equal(new[] { false }, enabled);
+            Assert.False(rules.Enabled);
+            Assert.Null(rules.Match("GET", ExampleUrl("/loaded")));
+            rules.Enabled = true;
+            Assert.Same(loaded, rules.Match("GET", ExampleUrl("/loaded")));
+        }
+
+        // The change waits until all of Load is heard, and Load holds AutoResponder off until that change is heard too.
+        [Fact]
+        public void Rules_AChangeThatAPropertyListenerMakesDuringALoadDoesNotEndItsHold()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule loaded = ExactRule("/loaded");
+            var enabled = new List<bool>();
+            var heard = new List<string>();
+            int heardEnabled = 0;
+            rules.PropertyChanged += (_, args) =>
+            {
+                heard.Add(args.PropertyName);
+                if (args.PropertyName != nameof(AutoResponderRules.Enabled) || ++heardEnabled > 2) return;
+                if (heardEnabled == 1) rules.LocalNotFound = true;
+                rules.Enabled = true;
+                enabled.Add(rules.Enabled);
+            };
+
+            rules.ApplyImportInactive(new AutoResponderRuleSet(new[] { loaded }));
+
+            Assert.Equal(new[] { false, false }, enabled);
+            string[] properties =
+            {
+                nameof(AutoResponderRules.Enabled), nameof(AutoResponderRules.LocalNotFound),
+                nameof(AutoResponderRules.ActiveRuleCount),
+            };
+            Assert.Equal(properties.Concat(properties), heard);
+            Assert.False(rules.Enabled);
+            Assert.True(rules.LocalNotFound);
+            Assert.Same(loaded, Assert.Single(rules.Items));
+            Assert.Null(rules.Match("GET", ExampleUrl("/loaded")));
+            rules.Enabled = true;
+            Assert.Same(loaded, rules.Match("GET", ExampleUrl("/loaded")));
+        }
+
+        [Fact]
+        public void Rules_ShowTheLatestRulesWhenAListenerChangesThemAndThenThrows()
+        {
+            var rules = new AutoResponderRules();
+            AutoResponderRule a = ExactRule("/a"), b = ExactRule("/b"), c = ExactRule("/c");
+            bool changed = false;
+            ((INotifyCollectionChanged)rules.Items).CollectionChanged += (_, _) =>
+            {
+                if (changed) return;
+                changed = true;
+                rules.Add(c);
+                throw new InvalidOperationException("Synthetic observer failure.");
+            };
+
+            Assert.Throws<InvalidOperationException>(() => rules.AddRange(new[] { a, b }));
+
+            Assert.Equal(new[] { a, b, c }, rules.Items);
+            Assert.Equal(rules.Items, rules.Published(out _).Rules);
+            Assert.Same(c, rules.Match("GET", ExampleUrl("/c")));
+        }
+
+        // Shares its matcher and response instead of validating, decoding and compiling again; each response made is new.
+        [Fact]
+        public void Rule_TurnedOnOrOffSharesItsResponseButEveryResponseIsNew()
+        {
+            var rule = new AutoResponderRule("https://example.test/*", "GET", 200, "X-Test: one", "AAEC", 0, bodyIsBase64: true);
+            AutoResponderRule off = rule.WithEnabled(false);
+
+            Assert.Same(rule, rule.WithEnabled(true));
+            Assert.Same(off, off.WithEnabled(false));
+            Assert.False(off.Enabled);
+            Assert.Equal(
+                (rule.Id, rule.Pattern, rule.Method, rule.MatchMode, rule.Status, rule.HeadersText, rule.BodyText),
+                (off.Id, off.Pattern, off.Method, off.MatchMode, off.Status, off.HeadersText, off.BodyText));
+            Assert.Equal(
+                (rule.BodyIsBase64, rule.DelayMilliseconds, rule.Action),
+                (off.BodyIsBase64, off.DelayMilliseconds, off.Action));
+            Assert.False(off.Matches("GET", ExampleUrl("/x")));
+            Assert.True(off.WithEnabled(true).Matches("GET", ExampleUrl("/x")));
+            foreach (AutoResponderRule source in new[] { rule, off })
+            {
+                ServerResponse first = source.CreateResponse(new ClientRequest { Version = "HTTP/1.1" });
+                first.BodyBytes[0] = 0xFF;
+                first.Headers.Add("X-Added", "1");
+                ServerResponse second = source.CreateResponse(new ClientRequest { Version = "HTTP/1.1" });
+                Assert.Equal(new byte[] { 0, 1, 2 }, second.BodyBytes);
+                Assert.False(second.Headers.Contains("X-Added"));
+                Assert.Equal("one", second.Headers["X-Test"]);
+            }
+        }
+
+        // Switching rules with 1 MiB bodies allocates a little for each rule, nowhere near one body.
+        [Fact]
+        public void Rules_SetEnabledDoesNotCopyLargeResponses()
+        {
+            var rules = new AutoResponderRules();
+            string body = Convert.ToBase64String(new byte[1024 * 1024]);
+            rules.AddRange(Enumerable.Range(0, 4).Select(index =>
+                new AutoResponderRule($"https://example.test/{index}", "GET", 200, "", body, 0, bodyIsBase64: true)).ToArray());
+            IReadOnlyList<AutoResponderRule> current = rules.SetEnabled(rules.Items.ToArray(), false);
+            current = rules.SetEnabled(current, true);
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 8; i++) current = rules.SetEnabled(current, i % 2 == 1);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+            Assert.InRange(allocated, 0, 64 * 1024);
+            Assert.Equal(current, rules.Items);
         }
 
         [Theory]
@@ -333,6 +921,70 @@ namespace XMAT.Tests.Proxy
         {
             var rules = new AutoResponderRules();
             Assert.Throws<ArgumentException>(() => rules.StageImport(RedirectFile("http://127.0.0.1/mock", path)));
+        }
+
+        private static Uri ExampleUrl(string path) => new("https://example.test" + path);
+
+        private static AutoResponderRule ExactRule(string path, Guid? id = null) =>
+            new("https://example.test" + path, "GET", 200, "", "", 0, matchMode: AutoResponderMatchMode.Exact, id: id);
+
+        // Fails when read does not finish in time, for instance waiting for a lock that the calling thread holds.
+        private static T OnAnotherThread<T>(Func<T> read)
+        {
+            T value = default;
+            ExceptionDispatchInfo failure = null;
+            var thread = new Thread(() =>
+            {
+                try { value = read(); }
+                catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+            })
+            { IsBackground = true };
+            thread.Start();
+            Assert.True(thread.Join(TimeSpan.FromSeconds(10)), "The read waited for the calling thread.");
+            failure?.Throw();
+            return value;
+        }
+
+        // So that their Items changes on OWNER.
+        private static AutoResponderRules OwnedBy(SynchronizationContext owner)
+        {
+            SynchronizationContext previous = SynchronizationContext.Current;
+            SynchronizationContext.SetSynchronizationContext(owner);
+            try { return new AutoResponderRules(); }
+            finally { SynchronizationContext.SetSynchronizationContext(previous); }
+        }
+
+        // A synchronization context that keeps what is posted to it until the test runs it, or that refuses it.
+        private sealed class QueuedContext : SynchronizationContext
+        {
+            private readonly Queue<(SendOrPostCallback Callback, object State)> _posted = new();
+
+            internal bool Refuse { get; init; }
+
+            internal int Pending
+            {
+                get { lock (_posted) return _posted.Count; }
+            }
+
+            public override void Post(SendOrPostCallback d, object state)
+            {
+                if (Refuse) throw new InvalidOperationException("Synthetic post failure.");
+                lock (_posted) _posted.Enqueue((d, state));
+            }
+
+            internal void RunPosted()
+            {
+                while (true)
+                {
+                    (SendOrPostCallback Callback, object State) work;
+                    lock (_posted)
+                    {
+                        if (_posted.Count == 0) return;
+                        work = _posted.Dequeue();
+                    }
+                    work.Callback(work.State);
+                }
+            }
         }
 
         private static string RedirectFile(string pattern, string path) =>
@@ -657,7 +1309,8 @@ namespace XMAT.Tests.Proxy
             var redirect = new ProxyConnectionModel(capture.RowFor("/mock"));
             var miss = new ProxyConnectionModel(capture.RowFor("/next"));
             Assert.Equal("302", redirect.Status);
-            Assert.Equal(ResponseIntervention.ForAutoResponder(Assert.Single(rules.Items).Id), redirect.ResponseIntervention);
+            Assert.Equal(ResponseIntervention.ForAutoResponder(Assert.Single(rules.Published(out _).Rules).Id),
+                redirect.ResponseIntervention);
             Assert.Equal("404", miss.Status);
             Assert.Equal(ResponseIntervention.AutoResponderMiss, miss.ResponseIntervention);
         }
