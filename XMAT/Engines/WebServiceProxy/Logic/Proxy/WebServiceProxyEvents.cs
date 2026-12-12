@@ -49,6 +49,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public ClientRequest Request { get; set; }
         public bool AcceptRequest { get; set; }
         internal ClientProcessContext ProcessContext { get; set; }
+
+        internal ManagedReplayHop ManagedReplay { get; set; }
     }
 
     public class HttpResponseEventArgs : EventArgs

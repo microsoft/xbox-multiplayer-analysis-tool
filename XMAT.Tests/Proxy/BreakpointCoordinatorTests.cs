@@ -118,6 +118,11 @@ namespace XMAT.Tests.Proxy
                 lock (_gate) _timestamp += by.Ticks;
             }
 
+            internal TimeSpan[] DueTimes()
+            {
+                lock (_gate) return _timers.Select(timer => TimeSpan.FromTicks(timer.Due)).ToArray();
+            }
+
             public override ITimer CreateTimer(TimerCallback callback, object state, TimeSpan dueTime, TimeSpan period)
             {
                 if (period != Timeout.InfiniteTimeSpan)

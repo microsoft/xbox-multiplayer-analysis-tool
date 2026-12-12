@@ -29,7 +29,8 @@ namespace XMAT.Cli
                 foreach (ManagedReplayRouteInfo route in report.ManagedReplayRoutes)
                 {
                     report.HumanLines.Add(
-                        $"capture {route.CaptureId:D} via {route.ProxyUrl} (desktop {route.InstanceId:D})");
+                        $"capture {route.CaptureId:D} of desktop {route.InstanceId:D} " +
+                        $"(its proxy listens on {route.ProxyUrl})");
                 }
             }
             catch (ManagedReplayRouteException exception)
@@ -47,7 +48,7 @@ namespace XMAT.Cli
             {
                 report.Fail(
                     CliExitCodes.Prerequisite,
-                    "replay.route-discovery-failed",
+                    ManagedReplayRouteClient.DiscoveryFailedCode,
                     "xmat could not safely discover the active desktop replay routes.");
             }
 

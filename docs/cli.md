@@ -429,14 +429,73 @@ not apply and the replays are not captured), without
   any request, counting every selected request, including any that a range or `all` would skip; each send can
   follow up to `--follow-redirects` redirects, so with `--follow-redirects 10` a run makes at most 110,000 HTTP
   requests.
-- `xmat replay-routes` lists only active local capture-proxy routes owned by a running desktop XMAT instance. Use the
-  listed `captureId` with `--managed-proxy CAPTURE_ID --allow-managed-proxy` on `replay` or `compose` to explicitly
-  select that route. This opt-in route sends through the desktop's XMAT proxy, so its scripts, host lists and capture
-  policy apply; the replay is captured there. It uses the running proxy only while its capture remains active. A stop,
-  rebind, desktop shutdown or CLI disconnect invalidates the lease; the CLI fails closed and never falls back to direct.
-  `--managed-proxy` cannot be combined with `--proxy` or `--connect-to`. As with direct replay, captured cookies and
-  credentials are not enabled implicitly; separately consented client-certificate and Windows-auth options remain
-  explicit. Route IPC uses a separate same-user local pipe and does not add send or release actions to Agent Access.
+- `xmat replay-routes [--instance ID]` lists, in `managedReplayRoutes`, the captures of running desktop XMAT instances
+  that managed replay can send through, each with its `instanceId`, `captureId`, `runId` and `proxyUrl` (where the
+  capture's proxy listens, for reference only: managed replay never connects to it); `--instance` lists only that
+  desktop instance's captures. A capture is listed while its proxy runs on a writable Web Proxy device and listens on a
+  loopback or wildcard address, at most 64 per instance; read-only captures, the `XMAT Replays` tab and network traces
+  never are, and listing starts, configures and trusts nothing. Each start of a capture's proxy is a new run, with a
+  new `runId`.
+- **Managed replay** (`--managed-proxy CAPTURE_ID --allow-managed-proxy` on `replay` or `compose`) selects an
+  already-running XMAT capture listed by `xmat replay-routes`. It currently supports parsed HTTP/1.1 requests to literal
+  loopback-IP HTTP origins only, such as `http://127.0.0.1:8080/` or `http://[::1]:8080/` (a host name, `localhost`
+  included, is refused with `replay.managed-route.scope`); `auto` uses HTTP/1.1. The CLI-to-capture connection uses an
+  authenticated local pipe, and in-process replay uses a private in-memory connection. Neither connects to the
+  capture's advertised TCP listener. The capture can still contact the permitted origin over TCP.
+
+  The capture's current scripts, rules, recording and shaping apply. Supplied headers and bodies, including explicit
+  credentials, are visible to that capture. Managed forwarding rejects changes to the approved origin, authority or
+  method. Capture scripts remain trusted code, not sandboxed code. Stop, rebind, shutdown or lease loss cancels the
+  managed route without direct or legacy-TCP fallback; this cannot undo requests already received by the origin. The
+  binding authenticates the XMAT capture, not the HTTP origin: use fixtures you control.
+- Managed replay does not yet cover: sending through a running capture from the GUI; pausing a composed or reissued
+  request once to edit it before it is sent (Fiddler's Shift+Execute and Reissue and Edit); sending or releasing
+  requests through Agent Access; HTTPS; HTTP/2 and HTTP/3; CONNECT and protocol upgrades such as WebSocket; Raw mode
+  (`--raw`); connect-to endpoints; client certificates; and Windows authentication. Agent Access exposes observation,
+  not stream-opening, sending or release authority. `--managed-proxy` with `--proxy`, `--connect-to` or `--raw` is a
+  usage error (exit code 2). With `--client-cert`, `--windows-auth` or `--http-version 2` the run is refused with
+  `replay.managed-route.unsupported`, a request whose URL names the capture's own listener with
+  `replay.managed-route.loop`, and a run whose route had already ended when the run was admitted with
+  `replay.managed-route.invalid` (exit code 3; nothing is sent).
+- A managed send is one logical send: one item of `replays`, with its `managedSendId` (32 hexadecimal digits) and its
+  `redirects`. The capture records each request of the send that it admits, the first and each redirect followed, as
+  a session of its own, a hop, numbered from 0, that names the send; a send that follows two redirects is one item of
+  `replays` and three sessions of the capture. When the capture refuses a hop, the send fails without a response, with
+  `replay.managed-route.refused` and `managedRefusal`: `unsupported` (CONNECT, an upgrade or a version other than
+  HTTP/1.1), `scope` (a target that is not an HTTP origin named by a loopback IP address), `changed` (a script or rule
+  changed the method, the origin or the `Host` that the replay approved, or left the request without one `Host`),
+  `loop` (the target is the capture's own listener) or `rejected` (the capture could not read the request, which was
+  malformed or over a limit). A request refused before the capture's scripts run gets no session. A later refusal
+  completes the hop's session with XMAT's own `403 Managed Replay Refused`, or `508 Loop Detected` for `loop`. The
+  replay learns of a refusal from the capture, never from a status code, so a `403` that the origin or an
+  AutoResponder rule sends is reported as a response like any other.
+- A managed send fails with `replay.managed-route.closed` once its capture stops, restarts or rebinds its proxy, the
+  desktop XMAT exits or the CLI loses its route, and with `replay.managed-route.busy` when the capture, or the desktop
+  XMAT for all of its captures, still carries 16 managed connections, counting those of every run, a second after it
+  first refused the hop's connection as busy. The hop asks again for its connection during that second, which never
+  sends anything twice, and the send's timeout or cancellation still ends it sooner. A managed send never falls back
+  to another route. If managed-route invalidation cancels a run, its run-level diagnostic is
+  `replay.managed-route.closed`. The CLI exits 130 and publishes no replay result files. Caller cancellation remains
+  `replay.cancelled`. Neither outcome rolls back requests already received by the origin or capture observations
+  already recorded. The capture's archive export, sanitized or not, flags each hop's session
+  `x-xmat-managed-replay` (`send:ID;hop:N`), and Agent Access reports it as `managedSendId` and `managedHop` (see
+  [Agent Access](agent-access.md#investigation-and-sql)). No output, archive or log holds the route's token.
+- `xmat replay-routes` and a run with `--managed-proxy` that cannot acquire its route exit with code 4, publishing
+  nothing: `replay.route-broker-unavailable` (no desktop XMAT, or its window, answered in time),
+  `replay.route-broker-disconnected` (it closed the connection), `replay.route-broker-incompatible` (it is another
+  release of XMAT), `replay.route-broker-identity-invalid` (the pipe's server is not the desktop XMAT that registered
+  it), `replay.route-broker-invalid-request` and `replay.route-broker-invalid-response` (a malformed request or answer),
+  `replay.route-broker-failed` (the desktop XMAT could not answer), `replay.managed-route-not-found` (no running capture
+  has that id, or its proxy restarted while xmat acquired the route), `replay.managed-route-ambiguous` (two desktop
+  instances list that capture) and `replay.route-discovery-failed` (any other failure). Once a run holds its route, a
+  send whose connection the desktop XMAT cannot open fails with the same `replay.route-broker-*` code as one item of
+  `replays` instead (normally exit code 12, with the results published); a cancellation of the whole run remains a
+  cancellation.
+- **Generic `--proxy URL --allow-proxy` is different.** It connects to a network proxy over TCP and provides no XMAT
+  capture/run binding. Pointing it at XMAT does not turn it into managed replay. It still does not fall back to direct
+  on failure. For HTTPS, an intercepting proxy controls the subsequent origin connection; XMAT's live proxy currently
+  accepts origin certificates without validation. Direct replay's TLS assurances therefore do not apply end-to-end
+  through that interception.
 - xmat checks each HTTPS server's certificate as Windows does, with two limits that every send of `replay` and
   `compose` shares, Raw mode's included. Revocation is not checked (`NoCheck`), so a revoked certificate can pass when
   the rest of its validation succeeds. And no certificate is downloaded: validation never fetches an issuer certificate
@@ -680,11 +739,13 @@ not apply and the replays are not captured), without
   order the sends completed, which `--parallel` can change. Session flags name the send: `x-xmat-replay-id`,
   `x-xmat-replay-of` (the request number), `x-xmat-replay-device`, `x-xmat-replay-sequence`, `x-xmat-replay-outcome`
   (`completed`, `failed`, `timed-out` or `too-large`), `x-xmat-replay-code`, `x-xmat-replay-redirects`, for a send
-  that was not direct, `x-xmat-replay-transport` (`connect-to` or `proxy`, never the endpoint or the proxy), for a
-  send that could offer a client certificate, `x-xmat-replay-client-certificate-configured` (`true`; never the
-  certificate, nor whether the server received it) and, for a send that could answer with Windows authentication,
-  `x-xmat-replay-windows-auth-configured` (`true`; never whether the server asked or authentication succeeded). The
-  archive
+  that was not direct, `x-xmat-replay-transport` (`connect-to`, `managed` or `proxy`, never the endpoint, the proxy or
+  the capture), for a managed send, `x-xmat-replay-managed-send` (its `managedSendId`, which its capture's sessions
+  flag as `x-xmat-managed-replay`) and, when the capture refused its last hop, `x-xmat-replay-managed-refusal` (its
+  `managedRefusal`), for a send that could offer a client certificate, `x-xmat-replay-client-certificate-configured`
+  (`true`; never the certificate, nor whether the server received it) and, for a send that could answer with Windows
+  authentication, `x-xmat-replay-windows-auth-configured` (`true`; never whether the server asked or authentication
+  succeeded). The archive
   is completed only when the run publishes `DIR`; a run that publishes nothing removes it with the staging folder. It
   holds captured content, as the request and response files do, and is published privately with them. xmat reads it
   back only within its input limits (`--max-input-mib`, `--max-record-mib` and the others below), refusing a larger
@@ -963,15 +1024,18 @@ Instead of the analysis fields, `replay` and `compose` report `options` (`repeat
 `maxResponseMib`, `followRedirects`, `unconditional`, `verify`, `verifyDiff`, `allowUnsafeMethods`, `allowOriginChange`,
 `httpVersion` (the version that the run asks for: `--http-version`, or else the request file's, and `1.1` for `auto`
 with `--windows-auth`), `connectTo`, which says whether `--connect-to` was given but never its endpoint,
-`allowConnectTo`, `proxy`, which says whether `--proxy` was given but never its URL, `allowProxy`, `clientCertificate`,
+`allowConnectTo`, `proxy`, which says whether `--proxy` was given but never its URL, `allowProxy`, `managedProxy`,
+which says whether `--managed-proxy` was given, `allowManagedProxy`, `clientCertificate`,
 which says whether `--client-cert` was given but never its thumbprint, `allowClientCertificate`, which says whether
 `--allow-client-cert` was given but never its origin, `windowsAuth`, which says whether `--windows-auth` was given,
 `allowWindowsAuth`, which says whether `--allow-windows-auth` was given but never its origin, `saveSaz`, and `raw`,
 `allowRaw` and `fixContentLength`, which say whether `--raw`, `--allow-raw` and `--fix-content-length` were given but
-never the file or the `--target` origin), `replays` (one per send, in order, each with its `id`, `device` and `request`
-(null for `compose`), `sequence` (the number that `--sequence` put in the URL, otherwise null), `iteration`, `outcome`,
-`status` (null without a response), `durationMs`, `responseBytes`, `redirects`, `transport` (`direct`, `connect-to` or
-`proxy`, as the send was configured), `httpVersion` (the version asked for: `auto`, `1.1` or `2`), `responseVersion`
+never the file or the `--target` origin), for a run with `--managed-proxy`, `managedProxyRoute` (the route that it
+acquired: `instanceId`, `captureId`, `runId` and `proxyUrl`, as `xmat replay-routes` lists them), `replays` (one per
+send, in order, each with its `id`, `device` and `request` (null for `compose`), `sequence` (the number that
+`--sequence` put in the URL, otherwise null), `iteration`, `outcome`, `status` (null without a response),
+`durationMs`, `responseBytes`, `redirects`, `transport` (`direct`, `connect-to`, `managed` or `proxy`, as the send was
+configured), `httpVersion` (the version asked for: `auto`, `1.1` or `2`), `responseVersion`
 (the version of the response, such as `1.1` or `2`, null without one), `authHeaderSchemeObserved` (with
 `--windows-auth`, the `Authorization` label that the send's final request carried, `Negotiate` or `NTLM`, and otherwise
 null: a header label only, which proves neither that authentication succeeded nor which package was negotiated, while
@@ -979,7 +1043,9 @@ null does not prove that none was used), `raw` (whether the send was a `compose 
 `requestBytesWritten` (a raw send's write state, `none`, `partial`, `uncertain` or `complete`, and the bytes of its
 request that xmat handed to the connection, which prove nothing about what the server received; null for other sends),
 `responseFraming` (a raw send's response framing, `content-length`, `chunked`, `close` or `none`, null without a
-response and for other sends), `code`, `verify` (null without `--verify`, otherwise its `result`, `match` or `mismatch`,
+response and for other sends), `managedSendId` and `managedRefusal` (a managed send's identity, which its capture's
+hops record, and why the capture refused its last hop; null for other sends, and `managedRefusal` also for a send that
+was not refused), `code`, `verify` (null without `--verify`, otherwise its `result`, `match` or `mismatch`,
 its `differences`, a list of `status` and `body`, and its `detail`, null without `--verify-diff`, otherwise the `state`
 of its `diff.json` and, once published, its `file`) and, once published, its `files`) and `totals` (`replays`,
 `completed`, `failed`, `matched` and `mismatched`); `replay` also reports `input` and `limits` like `analyze`.
@@ -1016,8 +1082,8 @@ as `help`, `--version` or a passing `doctor`, exits with code 70 instead.
 |---|---|
 | 0 | Success |
 | 2 | Usage error: an unknown command, option or doctor target (including those planned for later releases), a missing or invalid value, or no folder to create `--out` in |
-| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, capture-text marking refuses the input or interpretation, or `export --format sanitized-saz` reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file` or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
-| 4 | A prerequisite is missing or damaged (including analysis data), Agent Access is disabled or unavailable, a required acknowledgment or decision is missing, or independent launch is unavailable |
+| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, capture-text marking refuses the input or interpretation, or `export --format sanitized-saz` reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file` or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a managed route that cannot carry the run (`replay.managed-route.unsupported`, `replay.managed-route.scope`, `replay.managed-route.loop`, `replay.managed-route.invalid`), a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
+| 4 | A prerequisite is missing or damaged (including analysis data), Agent Access is disabled or unavailable, a required acknowledgment or decision is missing, independent launch is unavailable, or `replay-routes` or `--managed-proxy` cannot list or acquire a usable desktop replay route (`replay.route-broker-*`, `replay.managed-route-not-found`, `replay.managed-route-ambiguous`, `replay.route-discovery-failed`; a send that fails on a route that its run holds is a failed request instead, exit code 12) |
 | 5 | Conflict: `--out` already exists; `export`'s `--out` names the input or is locked (`export.output.locked`); `capture`'s `--out` is locked while publishing (`capture.output.locked`); `capture`'s listening address or port is unavailable (`capture.listen.unavailable`); an agent policy changed concurrently; or agent shutdown is blocked or stale |
 | 6 | The operation failed, for example the output could not be written, or `--out` is not on a local NTFS volume reached without a network path, substituted drive or link (`cli.output.unprotected`), or an `export`/`capture` output is on storage without Windows permissions (`export.output.unprotected` or `capture.output.unprotected`) |
 | 7 | Cleanup failed: a staging folder could not be removed (overrides the other codes, cancellation included) |
@@ -1025,7 +1091,7 @@ as `help`, `--version` or a passing `doctor`, exits with code 70 instead.
 | 11 | `--verify` (or `--verify-diff`) and a replayed response differs from the captured one (the results are published) |
 | 12 | A replayed or composed request got no complete response (the results are published) |
 | 70 | Internal error, for example a process selection that does not match the analyzed sessions (`analysis.process-filter.consistency`), or a `help`, `--version` or passing `doctor` run whose JSON document could not be produced (`cli.internal.output`) |
-| 130 | Cancelled: nothing was published, except by `compose --raw` once a raw send began (`cli.cancelled-after-send`) |
+| 130 | Cancelled, including managed-route loss: no result files are published, except by `compose --raw` once a raw send began (`cli.cancelled-after-send`) |
 
 ## Compatibility
 

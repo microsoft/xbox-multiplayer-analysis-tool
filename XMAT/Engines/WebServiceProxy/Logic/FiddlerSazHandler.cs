@@ -81,6 +81,10 @@ namespace XMAT.WebServiceCapture
         // uninspectable, and header lines that the import itself leaves out always make the session uninspectable.
         private const string HeadersUninspectableFlag = "x-xmat-headers-uninspectable";
 
+        // Archives carry only a managed send ID and hop, never a route token.
+        // Invalid or conflicting values mean no hop.
+        private const string ManagedReplayFlag = "x-xmat-managed-replay";
+
         // "utf-8" when the export wrote that message's start line and headers as UTF-8 because Latin-1 can't hold one of
         // their characters; without the flag they are Latin-1. The flags describe the archive's bytes, which an XMAT import
         // reads back as the same text, not how a device sent the message.
@@ -363,6 +367,7 @@ namespace XMAT.WebServiceCapture
             headersLost |= skippedMalformedHeaderLines > 0;
             var provenanceFlags = new List<string>();
             var interventionFlags = new List<string>();
+            var managedReplayFlags = new List<string>();
             string exactHost = null;
             string exactPort = null;
             if (metadataText != null)
@@ -433,6 +438,10 @@ namespace XMAT.WebServiceCapture
                     else if (string.Equals(flagName, ResponseInterventionFlag, StringComparison.OrdinalIgnoreCase))
                     {
                         interventionFlags.Add((string)flag.Attribute("V"));
+                    }
+                    else if (string.Equals(flagName, ManagedReplayFlag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        managedReplayFlags.Add((string)flag.Attribute("V"));
                     }
                     else if (string.Equals(flagName, ResponseBodyOmittedFlag, StringComparison.OrdinalIgnoreCase))
                     {
@@ -527,6 +536,7 @@ namespace XMAT.WebServiceCapture
             model.SetHeaderProvenance(WebProxyCaptureSchema.Combine(
                 headersLost ? HeaderProvenance.Uninspectable : HeaderProvenance.NoKnownLoss,
                 ReadHeaderProvenance(provenanceFlags)));
+            model.SetManagedReplay(ReadManagedReplay(managedReplayFlags));
 
             return model;
         }
@@ -692,6 +702,14 @@ namespace XMAT.WebServiceCapture
             if (values.Count == 0 || values.Any(value => value != values[0]))
                 return ResponseIntervention.Unknown;
             return ResponseIntervention.ParseStoredValue(values[0]);
+        }
+
+        // Repeated flags must agree and use XMAT's exact stored form.
+        private static ManagedReplayProvenance? ReadManagedReplay(IReadOnlyList<string> values)
+        {
+            if (values.Count == 0 || values.Any(value => value != values[0]))
+                return null;
+            return ManagedReplayProvenance.TryParse(values[0], out ManagedReplayProvenance provenance) ? provenance : null;
         }
 
         // Fiddler's x-ProcessInfo holds "name:pid". A last ':' starts the id only when a positive number follows it, so a
@@ -1489,6 +1507,8 @@ namespace XMAT.WebServiceCapture
                 // Either archive carries the session's header history, so an import keeps it.
                 metadata.SessionFlags[HeadersUninspectableFlag] =
                     ((long)headerProvenance).ToString(CultureInfo.InvariantCulture);
+                // Managed replay provenance contains no route secret.
+                metadata.SetExact(ManagedReplayFlag, WebProxyCaptureSchema.ManagedReplayOf(values)?.ToStoredValue());
                 NetworkShapingMetadata shaping = _shaping?.Invoke(row);
                 if (shaping != null)
                 {

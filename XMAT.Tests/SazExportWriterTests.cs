@@ -34,6 +34,7 @@ namespace XMAT.Tests
         private const string TruncatedAtFlag = "x-xmat-response-body-truncated-at";
         private const string InterventionFlag = "x-xmat-response-intervention";
         private const string UninspectableFlag = "x-xmat-headers-uninspectable";
+        private const string ManagedReplayFlag = "x-xmat-managed-replay";
         private const string RequestEncodingFlag = "x-xmat-request-header-encoding";
         private const string ResponseEncodingFlag = "x-xmat-response-header-encoding";
         // Characters above U+00FF, one of them outside the Basic Multilingual Plane, as a device could send in UTF-8.
@@ -269,6 +270,54 @@ namespace XMAT.Tests
             Assert.Equal(intervention, imported.ResponseIntervention);
             Assert.False(imported.HasRecordedResponseTimestamp);
             Assert.True(string.IsNullOrEmpty(imported.Status));
+        }
+
+        // A session that no managed replay made, or a stored value in any other form, gets no flag.
+        [Fact]
+        public void Write_KeepsTheManagedReplayHopInBothArchives_AndAnImportRestoresIt()
+        {
+            var hop = new ManagedReplayProvenance(Guid.NewGuid(), 2);
+            RawExportRow row = Row(8, 8, ProcessCaptures.Device, change: values =>
+                values[WebProxyCaptureSchema.ManagedReplay] = hop.ToStoredValue());
+
+            foreach (bool sanitized in new[] { false, true })
+            {
+                string path = Write(sanitized, row).Path;
+                Assert.Equal(hop.ToStoredValue(), Flags(path).GetValueOrDefault(ManagedReplayFlag));
+                Assert.Equal(hop, Assert.Single(FiddlerSazHandler.ImportSazFile(path, CancellationToken.None)).ManagedReplay);
+            }
+
+            Assert.False(Flags(Write(false, Row(8, 8, ProcessCaptures.Device)).Path).ContainsKey(ManagedReplayFlag));
+            RawExportRow altered = Row(8, 8, ProcessCaptures.Device, change: values =>
+                values[WebProxyCaptureSchema.ManagedReplay] = hop.ToStoredValue().ToUpperInvariant());
+            Assert.False(Flags(Write(true, altered).Path).ContainsKey(ManagedReplayFlag));
+        }
+
+        // The flag comes from an untrusted file: only one exact value, or repeats of it, restores a hop.
+        [Theory]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:1", null, true)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:1", "send:0123456789abcdef0123456789abcdef;hop:1", true)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:1", "send:0123456789abcdef0123456789abcdef;hop:2", false)]
+        [InlineData("send:0123456789ABCDEF0123456789ABCDEF;hop:1", null, false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:01", null, false)]
+        [InlineData("send:00000000000000000000000000000000;hop:1", null, false)]
+        [InlineData("", null, false)]
+        public void Import_RestoresOnlyAnExactManagedReplayHop(string value, string repeat, bool restored)
+        {
+            var flags = new Dictionary<string, string>
+            {
+                ["x-clientip"] = ProcessCaptures.SazClientIp,
+                [ManagedReplayFlag] = value,
+            };
+            if (repeat != null)
+            {
+                flags["X-XMAT-Managed-Replay"] = repeat;
+            }
+
+            ProxyConnectionModel model = ProcessCaptures.ImportFrame(flags);
+
+            Assert.Equal(restored, model.ManagedReplay.HasValue);
+            Assert.Equal(restored ? value : null, model.ManagedReplay?.ToStoredValue());
         }
 
         // The flags come from an untrusted file: a malformed one leaves its field as a Fiddler import reads it.

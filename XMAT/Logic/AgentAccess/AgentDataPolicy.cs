@@ -110,6 +110,16 @@ namespace XMAT.AgentAccess
                         OmittedValues++;
                     continue;
                 }
+                // Preserve only valid send/hop provenance; redact every other stored value.
+                if (http && name == WebProxyCaptureSchema.ManagedReplay)
+                {
+                    output[index] = value is string replay &&
+                        (replay.Length == 0 || ManagedReplayProvenance.TryParse(replay, out _))
+                            ? replay : SazSanitizer.Redacted;
+                    if (!Equals(value, output[index]))
+                        RedactedValues++;
+                    continue;
+                }
                 if (value is byte[] bytes && bytes.Length > 0)
                 {
                     output[index] = Array.Empty<byte>();

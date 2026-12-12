@@ -28,7 +28,7 @@ namespace XMAT.Tests
                 BindingFlags.NonPublic).Invoke(method, null);
 
             IFieldDefinition[] fields = method.WebProxyConnectionsTable.Dataset.FieldDefs.ToArray();
-            Assert.Equal(24, fields.Length);
+            Assert.Equal(25, fields.Length);
             Assert.Collection(
                 fields.Skip(16),
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessName, FieldValueType.String),
@@ -38,7 +38,46 @@ namespace XMAT.Tests
                 field => AssertField(field, WebProxyCaptureSchema.ResponseTrailers, FieldValueType.String),
                 field => AssertField(field, WebProxyCaptureSchema.ResponseBodyTruncatedAt, FieldValueType.Integer),
                 field => AssertField(field, WebProxyCaptureSchema.ResponseInterventionField, FieldValueType.String),
-                field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer));
+                field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer),
+                field => AssertField(field, "ManagedReplay", FieldValueType.String));
+        }
+
+        // Any change by a file or a person, or a hop that a name or an empty send would make, reads as no hop.
+        [Theory]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:0", true)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:2147483647", true)]
+        [InlineData("send:0123456789ABCDEF0123456789ABCDEF;hop:0", false)]
+        [InlineData("send:01234567-89ab-cdef-0123-456789abcdef;hop:0", false)]
+        [InlineData("send:00000000000000000000000000000000;hop:0", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:01", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:-1", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:+1", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop: 1", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:2147483648", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef;hop:1;hop:2", false)]
+        [InlineData("send:0123456789abcdef0123456789abcdef", false)]
+        [InlineData(" send:0123456789abcdef0123456789abcdef;hop:0", false)]
+        [InlineData("SEND:0123456789abcdef0123456789abcdef;hop:0", false)]
+        [InlineData("", false)]
+        [InlineData(null, false)]
+        public void ManagedReplay_ReadsOnlyTheExactStoredForm(string value, bool valid)
+        {
+            Assert.Equal(valid, ManagedReplayProvenance.TryParse(value, out ManagedReplayProvenance provenance));
+            Assert.Equal(valid ? value : null, valid ? provenance.ToStoredValue() : null);
+            Assert.Equal(
+                valid ? provenance : (ManagedReplayProvenance?)null,
+                WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object> { ["ManagedReplay"] = value }));
+        }
+
+        [Fact]
+        public void ManagedReplay_NeedsASendAndAHopOfZeroOrMore()
+        {
+            Assert.Throws<ArgumentException>(() => new ManagedReplayProvenance(Guid.Empty, 0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new ManagedReplayProvenance(Guid.NewGuid(), -1));
+            Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object>()));
+            Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(null));
+            Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object> { ["ManagedReplay"] = 7L }));
         }
 
         [Theory]

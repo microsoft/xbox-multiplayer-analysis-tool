@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
@@ -12,26 +13,53 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Threading;
 using XMAT.AgentAccess;
+using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Logic.Replay
 {
+    internal sealed record ManagedReplayPeer(ProcessIdentity Process, ClientProcessInfo Client);
+
+    // User/elevation-scoped broker; grants bind process, control pipe, capture run, and route lifetime.
     internal sealed class ManagedReplayRouteBroker : IAsyncDisposable
     {
-        private const int MaximumConnections = 16;
+        internal const int MaximumControlConnections = 16;
+
+        // Excess streams are refused rather than queued behind relay/handshake capacity.
+        internal const int MaximumStreams = 16;
+        private const int MaximumPendingStreams = 4;
+
+        internal static readonly TimeSpan NoticeTimeout = TimeSpan.FromSeconds(1);
+
         private readonly Guid _instanceId;
-        private readonly Dispatcher _dispatcher;
-        private readonly XMAT.Models.CaptureAppModel _model;
+        private readonly Func<Task<ManagedReplayRouteDescriptor[]>> _listRoutes;
+        private readonly Func<Guid, Task<ManagedReplayRouteLease>> _acquireRoute;
+        private readonly Func<NamedPipeServerStream, ManagedReplayPeer> _identifyPeer;
         private readonly CancellationTokenSource _shutdown = new();
-        private readonly SemaphoreSlim _connections = new(MaximumConnections);
+        private readonly SemaphoreSlim _controlSlots = new(MaximumControlConnections);
+        private readonly SemaphoreSlim _dataSlots = new(MaximumStreams + MaximumPendingStreams);
         private readonly object _gate = new();
         private readonly HashSet<Task> _handlers = new();
-        private Task _acceptTask;
+        private readonly Dictionary<string, Grant> _grants = new(StringComparer.Ordinal);
+        private Task _controlAccept;
+        private Task _dataAccept;
+        private int _streams;
         private int _disposed;
 
         internal ManagedReplayRouteBroker(
             Guid instanceId, Dispatcher dispatcher, XMAT.Models.CaptureAppModel model = null)
+            : this(instanceId, ListOnUi(dispatcher, model), AcquireOnUi(dispatcher, model))
+        {
+        }
+
+        // Test seams.
+        internal ManagedReplayRouteBroker(
+            Guid instanceId,
+            Func<Task<ManagedReplayRouteDescriptor[]>> listRoutes,
+            Func<Guid, Task<ManagedReplayRouteLease>> acquireRoute,
+            Func<NamedPipeServerStream, ManagedReplayPeer> identifyPeer = null)
         {
             if (instanceId == Guid.Empty)
             {
@@ -39,221 +67,108 @@ namespace XMAT.Logic.Replay
             }
 
             _instanceId = instanceId;
-            _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
-            _model = model ?? XMAT.Models.CaptureAppModel.AppModel;
+            _listRoutes = listRoutes ?? throw new ArgumentNullException(nameof(listRoutes));
+            _acquireRoute = acquireRoute ?? throw new ArgumentNullException(nameof(acquireRoute));
+            _identifyPeer = identifyPeer ?? IdentifyPeer;
         }
 
-        internal static string PipeName(Guid instanceId) => ManagedReplayPipeProtocol.PipeName(instanceId);
+        internal TimeSpan HandshakeTimeout { get; init; } = ManagedReplayPipeProtocol.HandshakeTimeout;
+
+        // Control timeout matches the period in which the CLI still reads the answer.
+        internal TimeSpan ControlTimeout { get; init; } = ManagedReplayRouteClient.ControlTimeout;
+
+        // After response end, drain and discard holder writes only long enough for it to read the response.
+        internal TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+        internal TimeProvider RelayClock { get; init; } = TimeProvider.System;
+
+        internal int ActiveStreams => Volatile.Read(ref _streams);
 
         internal void Start()
         {
-            if (_acceptTask != null)
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
+            if (_controlAccept != null)
             {
                 throw new InvalidOperationException("The managed replay route broker has already started.");
             }
 
-            NamedPipeServerStream first = AgentLocalPipe.CreateNamedPipe(PipeName(_instanceId), MaximumConnections);
-            _acceptTask = AcceptAsync(first);
-        }
-
-        private async Task AcceptAsync(NamedPipeServerStream first)
-        {
-            NamedPipeServerStream next = first;
+            string controlName = ManagedReplayPipeProtocol.PipeName(_instanceId);
+            string dataName = ManagedReplayPipeProtocol.DataPipeName(_instanceId);
+            const int dataInstances = MaximumStreams + MaximumPendingStreams;
+            NamedPipeServerStream control = AgentLocalPipe.CreateNamedPipe(controlName, MaximumControlConnections);
+            NamedPipeServerStream data;
             try
             {
-                while (!_shutdown.IsCancellationRequested)
-                {
-                    await _connections.WaitAsync(_shutdown.Token).ConfigureAwait(false);
-                    NamedPipeServerStream pipe = next ?? AgentLocalPipe.CreateNamedPipe(PipeName(_instanceId), MaximumConnections);
-                    next = null;
-                    try
-                    {
-                        await pipe.WaitForConnectionAsync(_shutdown.Token).ConfigureAwait(false);
-                    }
-                    catch
-                    {
-                        pipe.Dispose();
-                        _connections.Release();
-                        throw;
-                    }
-
-                    Task handler = HandleAsync(pipe, _shutdown.Token);
-                    lock (_gate)
-                    {
-                        _handlers.Add(handler);
-                    }
-
-                    _ = RemoveHandlerAsync(handler);
-                }
-            }
-            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
-            {
-                // Shutdown ends the accept loop.
+                data = AgentLocalPipe.CreateNamedPipe(dataName, dataInstances);
             }
             catch
             {
-                next?.Dispose();
+                control.Dispose();
                 throw;
             }
 
-            next?.Dispose();
-        }
-
-        private async Task RemoveHandlerAsync(Task handler)
-        {
-            try
-            {
-                await handler.ConfigureAwait(false);
-            }
-            finally
-            {
-                lock (_gate)
-                {
-                    _handlers.Remove(handler);
-                }
-            }
+            _controlAccept = AcceptAsync(control, controlName, MaximumControlConnections, _controlSlots, ServeControlAsync);
+            _dataAccept = AcceptAsync(data, dataName, dataInstances, _dataSlots, ServeStreamAsync);
         }
 
         internal static ManagedReplayPipeResponse RoutesResponse(IEnumerable<ManagedReplayRouteDescriptor> routes) =>
-            new("routes", Routes: routes.Select(route => new ManagedReplayPipeRoute(
-                route.CaptureId, route.RunId, route.ProxyUrl, route.ListenAddress)).ToArray());
+            new(
+                ManagedReplayPipeProtocol.Version,
+                "routes",
+                Routes: routes.Select(route => new ManagedReplayPipeRoute(
+                    route.CaptureId, route.RunId, route.ProxyUrl, route.ListenAddress)).ToArray());
 
-        internal static ManagedReplayPipeResponse RouteResponse(ManagedReplayRouteLease lease) =>
-            new("route", lease.CaptureId, lease.RunId, lease.Proxy.ToString(),
-                ListenAddress: lease.ListenAddress.ToString());
+        internal static ManagedReplayPipeResponse RouteResponse(ManagedReplayRouteLease lease, string token) =>
+            new(
+                ManagedReplayPipeProtocol.Version,
+                "route",
+                lease.CaptureId,
+                lease.RunId,
+                lease.Proxy.ToString(),
+                ListenAddress: lease.ListenAddress.ToString(),
+                Token: token);
 
-        private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken cancellationToken)
+        // Accept only the same-user/elevation process instance that opened the pipe, not a reused PID.
+        internal static ManagedReplayPeer IdentifyPeer(NamedPipeServerStream pipe)
         {
-            using (pipe)
+            if (!AgentLocalPipe.TryGetClientProcessId(pipe, out int processId) ||
+                !ProcessIdentity.TryGet(processId, out ProcessIdentity process) ||
+                !AgentLocalPipe.IsAllowedClientAtSameElevation(pipe) ||
+                !ProcessIdentity.TryGet(processId, out ProcessIdentity confirmed) ||
+                confirmed != process)
             {
-                try
-                {
-                    if (!AgentLocalPipe.IsAllowedClientAtSameElevation(pipe))
-                    {
-                        return;
-                    }
-
-                    ManagedReplayPipeRequest request = await ManagedReplayPipeProtocol.ReadRequestAsync(
-                        pipe, cancellationToken).ConfigureAwait(false);
-                    if (request?.Operation == "list" && request.CaptureId == null)
-                    {
-                        ManagedReplayRouteDescriptor[] routes = await ListRoutesAsync().ConfigureAwait(false);
-                        await ManagedReplayPipeProtocol.WriteAsync(pipe, RoutesResponse(routes), cancellationToken)
-                            .ConfigureAwait(false);
-                        return;
-                    }
-
-                    if (request?.Operation != "acquire" || request.CaptureId is not Guid captureId ||
-                        captureId == Guid.Empty)
-                    {
-                        await ManagedReplayPipeProtocol.WriteAsync(
-                            pipe, new ManagedReplayPipeResponse("error", Code: "replay.route-broker-invalid-request"),
-                            cancellationToken).ConfigureAwait(false);
-                        return;
-                    }
-
-                    ManagedReplayRouteLease lease = await AcquireRouteAsync(captureId).ConfigureAwait(false);
-                    if (lease == null)
-                    {
-                        await ManagedReplayPipeProtocol.WriteAsync(
-                            pipe, new ManagedReplayPipeResponse("error", Code: "replay.managed-route-not-found"),
-                            cancellationToken).ConfigureAwait(false);
-                        return;
-                    }
-
-                    using (lease)
-                    {
-                        await ManagedReplayPipeProtocol.WriteAsync(pipe, RouteResponse(lease), cancellationToken)
-                            .ConfigureAwait(false);
-                        await HoldLeaseAsync(pipe, lease.CancellationToken, cancellationToken).ConfigureAwait(false);
-                    }
-                }
-                catch (Exception exception) when (exception is IOException or ObjectDisposedException or
-                    OperationCanceledException or JsonException or UnauthorizedAccessException)
-                {
-                    // The client left, was refused or sent a malformed request, or the broker stopped.
-                }
-                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
-                {
-                    if (pipe.IsConnected)
-                    {
-                        try
-                        {
-                            await ManagedReplayPipeProtocol.WriteAsync(
-                                pipe,
-                                new ManagedReplayPipeResponse("error", Code: "replay.route-broker-failed"),
-                                cancellationToken).ConfigureAwait(false);
-                        }
-                        catch (Exception writeException) when (writeException is IOException or ObjectDisposedException or
-                            OperationCanceledException)
-                        {
-                            // The client cannot be told; closing the pipe ends its request.
-                        }
-                    }
-                }
-                finally
-                {
-                    _connections.Release();
-                }
+                return null;
             }
+
+            ClientProcessInfo client = ManagedReplayClients.Resolve(
+                new WindowsProcessIdentityProvider(),
+                processId,
+                DateTimeOffset.FromFileTime(process.CreationTime).ToUniversalTime());
+            return client.Status == ClientProcessStatus.Local ? new ManagedReplayPeer(process, client) : null;
         }
 
-        private async Task HoldLeaseAsync(
-            NamedPipeServerStream pipe, CancellationToken routeInvalidated, CancellationToken serverStopping)
+        private static Func<Task<ManagedReplayRouteDescriptor[]>> ListOnUi(
+            Dispatcher dispatcher, XMAT.Models.CaptureAppModel model)
         {
-            using var disconnectCancellation = new CancellationTokenSource();
-            Task disconnected = ManagedReplayPipeProtocol.ReadRequestAsync(pipe, disconnectCancellation.Token);
-            Task invalidated = Task.Delay(Timeout.InfiniteTimeSpan, routeInvalidated);
-            Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, serverStopping);
-            Task completed = await Task.WhenAny(disconnected, invalidated, stopped).ConfigureAwait(false);
-            if (completed == disconnected)
-            {
-                try
-                {
-                    await disconnected.ConfigureAwait(false);
-                }
-                catch (Exception exception) when (exception is IOException or ObjectDisposedException or JsonException)
-                {
-                    // Any end of the client's stream releases the lease.
-                }
-            }
-            else if (completed == invalidated && !serverStopping.IsCancellationRequested && pipe.IsConnected)
-            {
-                await ManagedReplayPipeProtocol.WriteAsync(
-                    pipe, new ManagedReplayPipeResponse("invalidated"), CancellationToken.None).ConfigureAwait(false);
-            }
-
-            disconnectCancellation.Cancel();
-            try
-            {
-                await disconnected.ConfigureAwait(false);
-            }
-            catch (Exception exception) when (exception is IOException or ObjectDisposedException or
-                OperationCanceledException or JsonException)
-            {
-                // The disconnect read only needs to have ended; the lease is released either way.
-            }
-        }
-
-        private Task<ManagedReplayRouteDescriptor[]> ListRoutesAsync() =>
-            ApplicationDispatch.RunOnUiAsync(_dispatcher, () =>
-                Task.FromResult(_model.CaptureDeviceContexts
-                    .Where(context => !context.IsReadOnly)
-                    .Select(context => context.CaptureController)
-                    .OfType<WebServiceDeviceCaptureController>()
+            ArgumentNullException.ThrowIfNull(dispatcher);
+            model ??= XMAT.Models.CaptureAppModel.AppModel;
+            return () => ApplicationDispatch.RunOnUiAsync(dispatcher, () =>
+                Task.FromResult(Controllers(model)
                     .Select(controller => controller.TryGetManagedReplayRoute(out ManagedReplayRouteDescriptor route)
                         ? route : null)
                     .Where(route => route != null)
                     .Take(64)
                     .ToArray()));
+        }
 
-        private Task<ManagedReplayRouteLease> AcquireRouteAsync(Guid captureId) =>
-            ApplicationDispatch.RunOnUiAsync(_dispatcher, () =>
+        private static Func<Guid, Task<ManagedReplayRouteLease>> AcquireOnUi(
+            Dispatcher dispatcher, XMAT.Models.CaptureAppModel model)
+        {
+            ArgumentNullException.ThrowIfNull(dispatcher);
+            model ??= XMAT.Models.CaptureAppModel.AppModel;
+            return captureId => ApplicationDispatch.RunOnUiAsync(dispatcher, () =>
             {
-                foreach (var controller in _model.CaptureDeviceContexts
-                    .Where(context => !context.IsReadOnly)
-                    .Select(context => context.CaptureController)
-                    .OfType<WebServiceDeviceCaptureController>())
+                foreach (WebServiceDeviceCaptureController controller in Controllers(model))
                 {
                     ManagedReplayRouteLease lease = controller.AcquireManagedReplayRoute();
                     if (lease == null)
@@ -271,6 +186,607 @@ namespace XMAT.Logic.Replay
 
                 return Task.FromResult<ManagedReplayRouteLease>(null);
             });
+        }
+
+        private static IEnumerable<WebServiceDeviceCaptureController> Controllers(XMAT.Models.CaptureAppModel model) =>
+            model.CaptureDeviceContexts
+                .Where(context => !context.IsReadOnly)
+                .Select(context => context.CaptureController)
+                .OfType<WebServiceDeviceCaptureController>();
+
+        private async Task AcceptAsync(
+            NamedPipeServerStream first, string pipeName, int instances, SemaphoreSlim slots,
+            Func<NamedPipeServerStream, Task> handle)
+        {
+            NamedPipeServerStream next = first;
+            try
+            {
+                while (true)
+                {
+                    await slots.WaitAsync(_shutdown.Token).ConfigureAwait(false);
+                    NamedPipeServerStream pipe = next;
+                    next = null;
+                    try
+                    {
+                        pipe ??= AgentLocalPipe.CreateNamedPipe(pipeName, instances);
+                    }
+                    catch
+                    {
+                        slots.Release();
+                        throw;
+                    }
+
+                    try
+                    {
+                        await pipe.WaitForConnectionAsync(_shutdown.Token).ConfigureAwait(false);
+                    }
+                    catch (IOException) when (!_shutdown.IsCancellationRequested)
+                    {
+                        pipe.Dispose();
+                        slots.Release();
+                        continue;
+                    }
+                    catch
+                    {
+                        pipe.Dispose();
+                        slots.Release();
+                        throw;
+                    }
+
+                    Track(Task.Run(() => HandleAsync(pipe, slots, handle)));
+                }
+            }
+            catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
+            {
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                PublicUtilities.AppLog(
+                    LogLevel.ERROR, $"The managed replay route broker stopped serving {pipeName}: {exception.Message}");
+            }
+            finally
+            {
+                next?.Dispose();
+            }
+        }
+
+        private static async Task HandleAsync(
+            NamedPipeServerStream pipe, SemaphoreSlim slots, Func<NamedPipeServerStream, Task> handle)
+        {
+            try
+            {
+                await handle(pipe).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (
+                exception is IOException or ObjectDisposedException or OperationCanceledException)
+            {
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                PublicUtilities.AppLog(LogLevel.ERROR, $"A managed replay route broker connection failed: {exception}");
+            }
+            finally
+            {
+                pipe.Dispose();
+                slots.Release();
+            }
+        }
+
+        private void Track(Task handler)
+        {
+            lock (_gate)
+            {
+                _handlers.Add(handler);
+            }
+
+            _ = ForgetAsync(handler);
+        }
+
+        private async Task ForgetAsync(Task handler)
+        {
+            try
+            {
+                await handler.ConfigureAwait(false);
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    _handlers.Remove(handler);
+                }
+            }
+        }
+
+        // An acquired route remains held only while its silent control pipe and route both live.
+        private async Task ServeControlAsync(NamedPipeServerStream pipe)
+        {
+            ManagedReplayPeer peer = _identifyPeer(pipe);
+            if (peer == null)
+            {
+                return;
+            }
+
+            ManagedReplayPipeRequest request;
+            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token))
+            {
+                handshake.CancelAfter(HandshakeTimeout);
+                try
+                {
+                    request = await ManagedReplayPipeProtocol.ReadAsync<ManagedReplayPipeRequest>(pipe, handshake.Token)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is JsonException or ManagedReplayProtocolException)
+                {
+                    await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
+                    return;
+                }
+            }
+
+            if (request == null)
+            {
+                await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Version != ManagedReplayPipeProtocol.Version)
+            {
+                await RefuseAsync(pipe, ManagedReplayRouteClient.IncompatibleCode).ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Operation == ManagedReplayPipeProtocol.ListOperation && request.CaptureId == null)
+            {
+                using CancellationTokenSource exchange = ControlExchange();
+                ManagedReplayRouteDescriptor[] routes;
+                try
+                {
+                    routes = await AnswerAsync(_listRoutes(), exchange.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)
+                {
+                    await RefuseAsync(pipe, ManagedReplayRouteClient.UnavailableCode).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception exception) when (IsUnexpected(exception))
+                {
+                    await FailAsync(pipe, "list the routes", exception).ConfigureAwait(false);
+                    return;
+                }
+
+                await ManagedReplayPipeProtocol.WriteAsync(pipe, RoutesResponse(routes ?? []), exchange.Token)
+                    .ConfigureAwait(false);
+                return;
+            }
+
+            if (request.Operation != ManagedReplayPipeProtocol.AcquireOperation ||
+                request.CaptureId is not Guid captureId || captureId == Guid.Empty)
+            {
+                await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
+                return;
+            }
+
+            ManagedReplayRouteLease lease = null;
+            string token = ManagedReplayPipeProtocol.NewToken();
+            string key = ManagedReplayPipeProtocol.TokenKey(token);
+            bool granted = false;
+            try
+            {
+                using (CancellationTokenSource exchange = ControlExchange())
+                {
+                    try
+                    {
+                        lease = await AnswerAsync(_acquireRoute(captureId), exchange.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)
+                    {
+                        await RefuseAsync(pipe, ManagedReplayRouteClient.UnavailableCode).ConfigureAwait(false);
+                        return;
+                    }
+                    catch (Exception exception) when (IsUnexpected(exception))
+                    {
+                        await FailAsync(pipe, "acquire a route", exception).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (lease == null)
+                    {
+                        await RefuseAsync(pipe, ManagedReplayRouteClient.NotFoundCode).ConfigureAwait(false);
+                        return;
+                    }
+
+                    lock (_gate)
+                    {
+                        _grants.Add(key, new Grant(lease, peer.Process));
+                        granted = true;
+                    }
+
+                    await ManagedReplayPipeProtocol.WriteAsync(pipe, RouteResponse(lease, token), exchange.Token)
+                        .ConfigureAwait(false);
+                }
+
+                await HoldAsync(pipe, lease.CancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (granted)
+                {
+                    lock (_gate)
+                    {
+                        _grants.Remove(key);
+                    }
+                }
+
+                lease?.Dispose();
+            }
+        }
+
+        // List/acquire share the CLI's read deadline; holding an acquired route has no such deadline.
+        private CancellationTokenSource ControlExchange()
+        {
+            var exchange = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+            exchange.CancelAfter(ControlTimeout);
+            return exchange;
+        }
+
+        // Late answers become unavailable; any late lease is released and late failure observed.
+        internal static async Task<T> AnswerAsync<T>(Task<T> answer, CancellationToken exchange) where T : class
+        {
+            try
+            {
+                return await answer.WaitAsync(exchange).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                _ = answer.ContinueWith(
+                    static dropped =>
+                    {
+                        if (dropped.IsCompletedSuccessfully)
+                        {
+                            (dropped.Result as IDisposable)?.Dispose();
+                        }
+                        else
+                        {
+                            _ = dropped.Exception;
+                        }
+                    },
+                    CancellationToken.None,
+                    TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                throw;
+            }
+        }
+
+        // Route end is reported; broker stop simply closes the control pipe.
+        private async Task HoldAsync(Stream pipe, CancellationToken routeEnded)
+        {
+            using (var hold = CancellationTokenSource.CreateLinkedTokenSource(routeEnded, _shutdown.Token))
+            {
+                try
+                {
+                    _ = await ManagedReplayPipeProtocol.ReadAsync<ManagedReplayPipeRequest>(pipe, hold.Token)
+                        .ConfigureAwait(false);
+                    return;
+                }
+                catch (OperationCanceledException) when (hold.IsCancellationRequested)
+                {
+                }
+                catch (Exception exception) when (exception is IOException or ObjectDisposedException or JsonException)
+                {
+                    return;
+                }
+            }
+
+            if (!_shutdown.IsCancellationRequested)
+            {
+                using var notice = new CancellationTokenSource(NoticeTimeout);
+                await ManagedReplayPipeProtocol.WriteAsync(
+                    pipe, new ManagedReplayPipeResponse(ManagedReplayPipeProtocol.Version, "invalidated"), notice.Token)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        private async Task ServeStreamAsync(NamedPipeServerStream pipe)
+        {
+            ManagedReplayPeer peer = _identifyPeer(pipe);
+            if (peer == null)
+            {
+                return;
+            }
+
+            ManagedReplayStream stream = null;
+            bool admitted = false;
+            try
+            {
+                ManagedReplayRouteLease lease;
+                using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token))
+                {
+                    handshake.CancelAfter(HandshakeTimeout);
+                    ManagedReplayStreamRequest request;
+                    try
+                    {
+                        request = await ManagedReplayPipeProtocol.ReadAsync<ManagedReplayStreamRequest>(
+                            pipe, handshake.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is JsonException or ManagedReplayProtocolException)
+                    {
+                        await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
+                        return;
+                    }
+
+                    string refusal = Admit(request, peer, out lease, out ManagedReplayHop hop);
+                    if (refusal != null)
+                    {
+                        await RefuseAsync(pipe, refusal).ConfigureAwait(false);
+                        return;
+                    }
+
+                    admitted = true;
+                    try
+                    {
+                        stream = await lease.OpenStreamAsync(hop, peer.Client, handshake.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (handshake.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    catch (ManagedReplayRouteException exception)
+                    {
+                        await RefuseAsync(pipe, exception.Code).ConfigureAwait(false);
+                        return;
+                    }
+                    catch (Exception exception) when (IsUnexpected(exception))
+                    {
+                        await FailAsync(pipe, "open a connection", exception).ConfigureAwait(false);
+                        return;
+                    }
+
+                    await ManagedReplayPipeProtocol.WriteAsync(
+                        pipe,
+                        new ManagedReplayPipeResponse(ManagedReplayPipeProtocol.Version, ManagedReplayPipeProtocol.StreamOperation),
+                        handshake.Token).ConfigureAwait(false);
+                }
+
+                await RelayAsync(pipe, stream, lease.CancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                stream?.Dispose();
+                if (admitted)
+                {
+                    Interlocked.Decrement(ref _streams);
+                }
+            }
+        }
+
+        // Authorize token, process instance, capture run, hop shape, and stream capacity together.
+        private string Admit(
+            ManagedReplayStreamRequest request, ManagedReplayPeer peer, out ManagedReplayRouteLease lease,
+            out ManagedReplayHop hop)
+        {
+            lease = null;
+            hop = null;
+            if (request == null)
+            {
+                return ManagedReplayRouteClient.InvalidRequestCode;
+            }
+
+            if (request.Version != ManagedReplayPipeProtocol.Version)
+            {
+                return ManagedReplayRouteClient.IncompatibleCode;
+            }
+
+            if (request.Operation != ManagedReplayPipeProtocol.StreamOperation ||
+                !ManagedReplayPipeProtocol.IsToken(request.Token) ||
+                !TryReadHop(request, out hop))
+            {
+                return ManagedReplayRouteClient.InvalidRequestCode;
+            }
+
+            string key = ManagedReplayPipeProtocol.TokenKey(request.Token);
+            Grant grant;
+            lock (_gate)
+            {
+                _ = _grants.TryGetValue(key, out grant);
+            }
+
+            if (grant == null || grant.Process != peer.Process ||
+                grant.Lease.CaptureId != request.CaptureId || grant.Lease.RunId != request.RunId)
+            {
+                hop = null;
+                return ReplayOperation.ManagedRouteClosedCode;
+            }
+
+            if (Interlocked.Increment(ref _streams) > MaximumStreams)
+            {
+                Interlocked.Decrement(ref _streams);
+                hop = null;
+                return ReplayOperation.ManagedRouteBusyCode;
+            }
+
+            lease = grant.Lease;
+            return null;
+        }
+
+        private static bool TryReadHop(ManagedReplayStreamRequest request, out ManagedReplayHop hop)
+        {
+            hop = null;
+            if (request.Method == null || !Uri.TryCreate(request.Origin, UriKind.Absolute, out Uri origin))
+            {
+                return false;
+            }
+
+            ManagedReplayHop candidate;
+            try
+            {
+                candidate = new ManagedReplayHop(request.Method, origin, request.SendId, request.Hop);
+            }
+            catch (ArgumentException)
+            {
+                return false;
+            }
+
+            if (!string.Equals(candidate.Origin.ToString(), request.Origin, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            hop = candidate;
+            return true;
+        }
+
+        // Route-end notice and response-end drain use independent fixed deadlines; the first expiry ends the relay.
+        private async Task RelayAsync(Stream pipe, ManagedReplayStream stream, CancellationToken routeEnded)
+        {
+            using var notice = new CancellationTokenSource(Timeout.InfiniteTimeSpan, RelayClock);
+            using var drain = new CancellationTokenSource(Timeout.InfiniteTimeSpan, RelayClock);
+            using var relay = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token, notice.Token, drain.Token);
+            using CancellationTokenRegistration ended = routeEnded.UnsafeRegister(
+                static state => ((CancellationTokenSource)state).CancelAfter(NoticeTimeout), notice);
+            Task requests = PumpRequestsAsync(pipe, stream, relay);
+            try
+            {
+                await PumpResponsesAsync(pipe, stream, routeEnded, relay.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                drain.CancelAfter(DrainTimeout);
+                await requests.ConfigureAwait(false);
+            }
+        }
+
+        // After capture stops reading, discard holder bytes so its write side cannot block.
+        private static async Task PumpRequestsAsync(Stream pipe, ManagedReplayStream stream, CancellationTokenSource relay)
+        {
+            byte[] buffer = new byte[ManagedReplayPipeProtocol.MaximumDataBytes];
+            bool forwarding = true;
+            try
+            {
+                while (true)
+                {
+                    int read = await pipe.ReadAsync(buffer, relay.Token).ConfigureAwait(false);
+                    if (read == 0)
+                    {
+                        return;
+                    }
+
+                    if (!forwarding)
+                    {
+                        continue;
+                    }
+
+                    try
+                    {
+                        await stream.WriteAsync(buffer.AsMemory(0, read), relay.Token).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (exception is IOException or ObjectDisposedException)
+                    {
+                        forwarding = false;
+                    }
+                }
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+            }
+            finally
+            {
+                relay.Cancel();
+            }
+        }
+
+        // Frame refusal before bytes and termination last; any failed frame ends output.
+        private async Task PumpResponsesAsync(
+            Stream pipe, ManagedReplayStream stream, CancellationToken routeEnded, CancellationToken relay)
+        {
+            byte[] frame = new byte[ManagedReplayPipeProtocol.FrameHeaderBytes + ManagedReplayPipeProtocol.MaximumDataBytes];
+            bool refused = false;
+            try
+            {
+                while (true)
+                {
+                    int read;
+                    try
+                    {
+                        read = await stream.ReadAsync(frame.AsMemory(ManagedReplayPipeProtocol.FrameHeaderBytes), relay)
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                    {
+                        if (!_shutdown.IsCancellationRequested && relay.IsCancellationRequested)
+                        {
+                            return;
+                        }
+
+                        if (_shutdown.IsCancellationRequested)
+                        {
+                            using var notice = new CancellationTokenSource(NoticeTimeout);
+                            await FinishAsync(pipe, stream, refused, ManagedReplayPipeProtocol.ClosedFrame, notice.Token)
+                                .ConfigureAwait(false);
+                            return;
+                        }
+
+                        byte end = routeEnded.IsCancellationRequested
+                            ? ManagedReplayPipeProtocol.ClosedFrame
+                            : ManagedReplayPipeProtocol.AbortedFrame;
+                        await FinishAsync(pipe, stream, refused, end, relay).ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (read == 0)
+                    {
+                        await FinishAsync(pipe, stream, refused, ManagedReplayPipeProtocol.EndFrame, relay)
+                            .ConfigureAwait(false);
+                        return;
+                    }
+
+                    if (!refused && stream.Refusal is ManagedReplayRefusal refusal)
+                    {
+                        await pipe.WriteAsync(ManagedReplayPipeProtocol.OutcomeFrameOf(refusal), relay).ConfigureAwait(false);
+                        refused = true;
+                    }
+
+                    frame[0] = ManagedReplayPipeProtocol.DataFrame;
+                    BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(1), read);
+                    await pipe.WriteAsync(frame.AsMemory(0, ManagedReplayPipeProtocol.FrameHeaderBytes + read), relay)
+                        .ConfigureAwait(false);
+                }
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+            }
+        }
+
+        private static async Task FinishAsync(
+            Stream pipe, ManagedReplayStream stream, bool refused, byte end, CancellationToken cancellationToken)
+        {
+            if (!refused && stream.Refusal is ManagedReplayRefusal refusal)
+            {
+                await pipe.WriteAsync(ManagedReplayPipeProtocol.OutcomeFrameOf(refusal), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            await pipe.WriteAsync(ManagedReplayPipeProtocol.Frame(end, default), cancellationToken).ConfigureAwait(false);
+        }
+
+        private async Task RefuseAsync(Stream pipe, string code)
+        {
+            using var notice = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token);
+            notice.CancelAfter(NoticeTimeout);
+            await ManagedReplayPipeProtocol.WriteAsync(
+                pipe, new ManagedReplayPipeResponse(ManagedReplayPipeProtocol.Version, "error", Code: code), notice.Token)
+                .ConfigureAwait(false);
+        }
+
+        private Task FailAsync(Stream pipe, string operation, Exception exception)
+        {
+            PublicUtilities.AppLog(
+                LogLevel.ERROR, $"The managed replay route broker could not {operation}: {exception}");
+            return RefuseAsync(pipe, ManagedReplayRouteClient.FailedCode);
+        }
+
+        private bool IsUnexpected(Exception exception) =>
+            !ExceptionUtilities.IsFatal(exception) &&
+            exception is not (IOException or ObjectDisposedException) &&
+            !(exception is OperationCanceledException && _shutdown.IsCancellationRequested);
 
         public async ValueTask DisposeAsync()
         {
@@ -280,20 +796,26 @@ namespace XMAT.Logic.Replay
             }
 
             _shutdown.Cancel();
-            if (_acceptTask != null)
+            try
             {
-                await _acceptTask.ConfigureAwait(false);
+                await Task.WhenAll(new[] { _controlAccept, _dataAccept }.Where(task => task != null))
+                    .ConfigureAwait(false);
             }
-
-            Task[] handlers;
-            lock (_gate)
+            finally
             {
-                handlers = _handlers.ToArray();
-            }
+                Task[] handlers;
+                lock (_gate)
+                {
+                    handlers = _handlers.ToArray();
+                }
 
-            await Task.WhenAll(handlers).ConfigureAwait(false);
-            _connections.Dispose();
-            _shutdown.Dispose();
+                await Task.WhenAll(handlers).ConfigureAwait(false);
+                _controlSlots.Dispose();
+                _dataSlots.Dispose();
+                _shutdown.Dispose();
+            }
         }
+
+        private sealed record Grant(ManagedReplayRouteLease Lease, ProcessIdentity Process);
     }
 }

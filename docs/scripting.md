@@ -87,8 +87,9 @@ If the deadline expires, XMAT logs an error and drops that transaction without
 sending a response. Stopping capture while a script runs also cancels the wait and
 drops the transaction, but is not logged as a deadline error. A CONNECT request
 does not open its HTTPS tunnel in either case. A streamed response already reached the
-device, so neither drops it: its capture is still recorded, and stopping capture gives
-its Web Response script up to 10 seconds.
+device, so neither drops it: its capture is still recorded, and when you stop capture
+its Web Response script shares the 5 seconds that the proxy has to stop, after which a
+script that is still running is cancelled and one that hasn't started doesn't run.
 
 The deadline applies to one invocation, not the total time seen by the client.
 Clients may retry dropped requests, and every retry runs the script again.

@@ -817,6 +817,57 @@ be used together, since the proxy chooses where it connects.
   proxy. **Copy as cURL** and **Save as cURL script** are not available with it, since
   curl would send the request directly.
 
+### Send through a running capture from the command line
+
+The composer sends directly, or through the proxy that you enter in **Upstream proxy**. To
+send a request through a capture that XMAT is running, so that the capture's scripts,
+rules, recording, and shaping apply to it, use `xmat replay` or `xmat compose` with
+`--managed-proxy` (see [the command line](cli.md#analyze-and-export)).
+
+**Managed replay** (`--managed-proxy ID --allow-managed-proxy`) selects an already-running
+XMAT capture listed by `xmat replay-routes`. It currently supports parsed HTTP/1.1 requests
+to literal loopback-IP HTTP origins only; `auto` uses HTTP/1.1. The CLI-to-capture
+connection uses an authenticated local pipe, and in-process replay uses a private
+in-memory connection. Neither connects to the capture's advertised TCP listener. The
+capture can still contact the permitted origin over TCP.
+
+The capture's current scripts, rules, recording and shaping apply. Supplied headers and
+bodies, including explicit credentials, are visible to that capture. Managed forwarding
+rejects changes to the approved origin, authority or method. Capture scripts remain
+trusted code, not sandboxed code. Stop, rebind, shutdown or lease loss cancels the managed
+route without direct or legacy-TCP fallback; this cannot undo requests already received by
+the origin. The binding authenticates the XMAT capture, not the HTTP origin: use fixtures
+you control.
+
+- **Which captures.** `xmat replay-routes` lists a capture while its proxy runs on a
+  writable Web Proxy device and listens on a loopback or wildcard address. Read-only
+  captures, the **XMAT Replays** tab, and network traces are never listed, and listing
+  never starts a capture, configures a device, or installs trust.
+- **In the capture.** Each request of a managed send, the first and each redirect
+  followed, is a session of the capture, attributed to the process that sent it (the
+  `xmat` command line), and recorded with the send and its place in it. Breakpoints
+  pause it like any other request. A script that changes its method, its origin, or its
+  `Host` makes the capture refuse it with XMAT's own `403 Managed Replay Refused` instead
+  of forwarding it, and a request that targets the capture's own listener gets `508 Loop
+  Detected`. A request that the capture refuses before its scripts run, such as a
+  CONNECT or an upgrade, gets no session. Exported archives, sanitized ones included,
+  flag each such session `x-xmat-managed-replay`.
+- **Not yet supported:** sending through a running capture from the composer; pausing a
+  composed or reissued request once to edit it before it is sent (Fiddler's
+  Shift+Execute and Reissue and Edit); sending or releasing requests through Agent
+  Access; HTTPS; HTTP/2 and HTTP/3; CONNECT and protocol upgrades such as WebSocket; Raw
+  mode; **Connect to another endpoint**; client certificates; and Windows
+  authentication. Agent Access exposes observation, not stream-opening, sending or
+  release authority.
+
+**Generic `--proxy URL --allow-proxy` is different.** It connects to a network proxy over
+TCP and provides no XMAT capture/run binding. Pointing it at XMAT does not turn it into
+managed replay. It still does not fall back to direct on failure. For HTTPS, an
+intercepting proxy controls the subsequent origin connection; XMAT's live proxy currently
+accepts origin certificates without validation. Direct replay's TLS assurances therefore
+do not apply end-to-end through that interception. The composer's **Upstream proxy**
+works the same way.
+
 ### Send a client certificate
 
 **Client certificate** offers a certificate from your Personal certificate store, for
@@ -1503,8 +1554,12 @@ For a streamed response:
 - The device gets the end of the response, and its connection can carry the next
   request, before XMAT records that end and runs the script.
 - **Stop Capture** ends a response that is still streaming. Its row keeps the body that
-  arrived, up to the capture limit, and the time the stream ended, and its Web Response
-  script still runs; XMAT cancels scripts that are still running after 10 seconds.
+  arrived, up to the capture limit, and the time the stream ended. Its Web Response
+  script shares the 5 seconds that the proxy has to stop: when they run out, XMAT cancels
+  the scripts that are still running and starts no others, and waits 1 more second for the
+  responses still being recorded. If one is still being recorded after that, **Stop
+  Capture** fails and you can retry it. A cancelled script's code can keep running,
+  because XMAT can't terminate it.
 
 XMAT ends any response when the server sends nothing for 100 seconds.
 

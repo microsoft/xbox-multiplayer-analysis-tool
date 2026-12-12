@@ -167,6 +167,12 @@ namespace XMAT.Operations.Replay
         // The origin that the request inherits: its captured origin, or else the origin that it was sent to.
         internal Uri ProvenanceOrigin { get; init; }
 
+        // Managed send correlation; null for other transports.
+        internal Guid? ManagedSendId { get; init; }
+
+        // Fixed managed refusal code; refusal response bytes are never retained.
+        internal string ManagedRefusal { get; init; }
+
         // The send's verification differences, set once by ReplayOperation before the sink sees the exchange when the run
         // asked for them (ReplayOptions.VerifyDiff) and the send was verified; null otherwise. They can hold captured
         // content, so they travel with the exchange to the sink and never into ReplayResult.

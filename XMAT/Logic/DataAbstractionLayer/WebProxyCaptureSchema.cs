@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
@@ -42,6 +43,9 @@ namespace XMAT.DataAbstractionLayer
 
         // The desktop could no longer show the capture's pauses, so XMAT closed the request without a response.
         BreakpointRevoked = 9,
+
+        // Managed replay policy refused forwarding and answered locally.
+        ManagedReplayRefused = 10,
     }
 
     internal readonly record struct ResponseIntervention(
@@ -53,6 +57,7 @@ namespace XMAT.DataAbstractionLayer
         internal static ResponseIntervention ProxyGenerated => new(ResponseInterventionKind.ProxyGenerated);
         internal static ResponseIntervention AutoResponderMiss => new(ResponseInterventionKind.AutoResponderMiss);
         internal static ResponseIntervention BreakpointRevoked => new(ResponseInterventionKind.BreakpointRevoked);
+        internal static ResponseIntervention ManagedReplayRefused => new(ResponseInterventionKind.ManagedReplayRefused);
 
         internal static ResponseIntervention ForAutoResponder(Guid ruleId) =>
             ruleId == Guid.Empty
@@ -79,6 +84,7 @@ namespace XMAT.DataAbstractionLayer
             ResponseInterventionKind.BreakpointExpired => "breakpoint-expired",
             ResponseInterventionKind.BreakpointLimit => "breakpoint-limit",
             ResponseInterventionKind.BreakpointRevoked => "breakpoint-revoked",
+            ResponseInterventionKind.ManagedReplayRefused => "managed-replay-refused",
             ResponseInterventionKind.AutoResponder when RuleId is Guid ruleId && ruleId != Guid.Empty =>
                 $"auto-responder:{ruleId:D}",
             ResponseInterventionKind.AutoResponderDrop when RuleId is Guid dropRuleId && dropRuleId != Guid.Empty =>
@@ -100,6 +106,7 @@ namespace XMAT.DataAbstractionLayer
             if (value == "breakpoint-expired") return new(ResponseInterventionKind.BreakpointExpired);
             if (value == "breakpoint-limit") return new(ResponseInterventionKind.BreakpointLimit);
             if (value == "breakpoint-revoked") return BreakpointRevoked;
+            if (value == "managed-replay-refused") return ManagedReplayRefused;
             const string AutoResponderPrefix = "auto-responder:";
             if (value != null &&
                 value.StartsWith(AutoResponderPrefix, StringComparison.Ordinal) &&
@@ -122,6 +129,64 @@ namespace XMAT.DataAbstractionLayer
         }
     }
 
+    // Non-authoritative send/hop correlation; it carries no route token or permission.
+    internal readonly record struct ManagedReplayProvenance
+    {
+        private const string SendPrefix = "send:";
+        private const string HopPrefix = ";hop:";
+
+        internal ManagedReplayProvenance(Guid sendId, int hop)
+        {
+            if (sendId == Guid.Empty)
+            {
+                throw new ArgumentException("A managed replay send has an identity.", nameof(sendId));
+            }
+
+            ArgumentOutOfRangeException.ThrowIfNegative(hop);
+            SendId = sendId;
+            Hop = hop;
+        }
+
+        internal Guid SendId { get; }
+
+        internal int Hop { get; }
+
+        internal const int MaximumStoredLength = 5 + 32 + 5 + 10;
+
+        internal string ToStoredValue() =>
+            string.Create(CultureInfo.InvariantCulture, $"{SendPrefix}{SendId:N}{HopPrefix}{Hop}");
+
+        // Only ToStoredValue's exact canonical form is accepted.
+        internal static bool TryParse(string value, out ManagedReplayProvenance provenance)
+        {
+            provenance = default;
+            if (value == null || value.Length > MaximumStoredLength ||
+                !value.StartsWith(SendPrefix, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            int hopAt = value.IndexOf(HopPrefix, SendPrefix.Length, StringComparison.Ordinal);
+            if (hopAt < 0 ||
+                !Guid.TryParseExact(value.AsSpan(SendPrefix.Length, hopAt - SendPrefix.Length), "N", out Guid sendId) ||
+                sendId == Guid.Empty ||
+                !int.TryParse(
+                    value.AsSpan(hopAt + HopPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out int hop))
+            {
+                return false;
+            }
+
+            var candidate = new ManagedReplayProvenance(sendId, hop);
+            if (!string.Equals(candidate.ToStoredValue(), value, StringComparison.Ordinal))
+            {
+                return false;
+            }
+
+            provenance = candidate;
+            return true;
+        }
+    }
+
     internal static class WebProxyCaptureSchema
     {
         internal const string ClientProcessName = "ClientProcessName";
@@ -132,6 +197,7 @@ namespace XMAT.DataAbstractionLayer
         internal const string ResponseBodyTruncatedAt = "ResponseBodyTruncatedAt";
         internal const string ResponseInterventionField = "ResponseIntervention";
         internal const string HeadersUninspectable = "HeadersUninspectable";
+        internal const string ManagedReplay = "ManagedReplay";
 
         internal static IReadOnlyList<IField> Fields { get; } =
             Array.AsReadOnly<IField>(
@@ -161,6 +227,7 @@ namespace XMAT.DataAbstractionLayer
                     new Field<long>(ResponseBodyTruncatedAt),
                     new Field<string>(ResponseInterventionField),
                     new Field<long>(HeadersUninspectable),
+                    new Field<string>(ManagedReplay),
                 });
 
         internal static IField[] CreateFields() => Fields.ToArray();
@@ -183,6 +250,21 @@ namespace XMAT.DataAbstractionLayer
                 optional.TryReadString(ResponseInterventionField, out string intervention)
                 ? ResponseIntervention.ParseStoredValue(intervention)
                 : ResponseIntervention.Unknown;
+
+        // Missing, legacy, or noncanonical values have no hop.
+        internal static ManagedReplayProvenance? ReadManagedReplay(IDataRecord record) =>
+            record is IOptionalTypedDataRecord optional &&
+                optional.TryReadString(ManagedReplay, out string value) &&
+                ManagedReplayProvenance.TryParse(value, out ManagedReplayProvenance provenance)
+                ? provenance
+                : null;
+
+        internal static ManagedReplayProvenance? ManagedReplayOf(IReadOnlyDictionary<string, object> values) =>
+            values != null &&
+                values.TryGetValue(ManagedReplay, out object value) &&
+                ManagedReplayProvenance.TryParse(value as string, out ManagedReplayProvenance provenance)
+                ? provenance
+                : null;
 
         // The stored HeadersUninspectable value: -1, 0 or 1 (HeaderProvenance). A capture saved before the column existed,
         // or a row without the field, has an unknown history. NULL or any other stored value can't be trusted, so it

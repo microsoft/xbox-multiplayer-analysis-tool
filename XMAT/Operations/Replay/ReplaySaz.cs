@@ -23,7 +23,8 @@ namespace XMAT.Operations.Replay
     //   without a complete response (Failed, TimedOut) has no response.
     // - The session's Id is the send's id, and its flags name the send: Flag* below, in that order, each value in the
     //   alphabet [0-9A-Za-z._:-] and at most 64 characters long, which ToSession checks. TransportFlag names a send that
-    //   was not direct ("connect-to" or "proxy"), never its endpoint or proxy; a direct send has none.
+    //   was not direct ("connect-to", "managed" or "proxy"), never its endpoint, proxy, or capture.
+    //   Managed flags correlate send/refusal without route identity or token.
     //   ClientCertificateFlag ("true") marks a send that could offer a client certificate, never which one, nor whether a
     //   server received it; a send without one has none. WindowsAuthFlag ("true") marks a send that could answer its
     //   origin's challenges with Windows credentials, never whether it did, as whom, nor with which package; a send without
@@ -42,6 +43,8 @@ namespace XMAT.Operations.Replay
         internal const string CodeFlag = "x-xmat-replay-code";
         internal const string RedirectsFlag = "x-xmat-replay-redirects";
         internal const string TransportFlag = "x-xmat-replay-transport";
+        internal const string ManagedSendFlag = "x-xmat-replay-managed-send";
+        internal const string ManagedRefusalFlag = "x-xmat-replay-managed-refusal";
         internal const string ClientCertificateFlag = "x-xmat-replay-client-certificate-configured";
         internal const string WindowsAuthFlag = "x-xmat-replay-windows-auth-configured";
         internal const string RawFlag = "x-xmat-replay-raw";
@@ -145,6 +148,16 @@ namespace XMAT.Operations.Replay
             if (result.Transport != ReplayTransportOptions.DirectName)
             {
                 flags.Add(new(TransportFlag, result.Transport));
+            }
+
+            if (result.ManagedSendId is Guid managedSend)
+            {
+                flags.Add(new(ManagedSendFlag, managedSend.ToString("N")));
+            }
+
+            if (result.ManagedRefusal != null)
+            {
+                flags.Add(new(ManagedRefusalFlag, result.ManagedRefusal));
             }
 
             if (result.ClientCertificateConfigured)

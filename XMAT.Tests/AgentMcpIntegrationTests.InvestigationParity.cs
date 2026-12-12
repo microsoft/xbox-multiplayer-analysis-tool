@@ -35,6 +35,7 @@ namespace XMAT.Tests
                     ("auto-responder-miss", "AutoResponderMiss"), ("proxy-generated", "ProxyGenerated"),
                     ("breakpoint-aborted", "BreakpointAborted"), ("breakpoint-expired", "BreakpointExpired"),
                     ("breakpoint-limit", "BreakpointLimit"), ("breakpoint-revoked", "BreakpointRevoked"),
+                    ("managed-replay-refused", "ManagedReplayRefused"),
                     (CaptureInvestigationTestData.Secret, "Unknown"),
                     (new string('x', 8192), "Unknown"), ("", "Unknown")
                 ];
@@ -57,6 +58,53 @@ namespace XMAT.Tests
                     Assert.Equal(cases.Select(sample => sample.Expected), page.GetProperty("rows").EnumerateArray()
                         .Select(row => row.GetProperty("responseIntervention").GetString()));
                     Assert.DoesNotContain(ruleId, page.GetRawText());
+                    Assert.DoesNotContain(CaptureInvestigationTestData.Secret, page.GetRawText());
+                });
+            });
+        }
+
+        // Any other stored text reports neither and never appears.
+        [Fact]
+        public void WebSummaryReportsManagedReplayHopsOnlyFromTheFormXmatRecords()
+        {
+            _application.Run(_ =>
+            {
+                using var database = new SqLtDatabase();
+                database.Initialize();
+                var table = database.CreateTable(Web.TableName, WebProxyCaptureSchema.CreateFields());
+                Guid send = Guid.NewGuid();
+                string id = send.ToString("N");
+                (string Stored, string SendId, int? Hop)[] cases =
+                [
+                    (new ManagedReplayProvenance(send, 0).ToStoredValue(), id, 0),
+                    (new ManagedReplayProvenance(send, 3).ToStoredValue(), id, 3),
+                    (new ManagedReplayProvenance(send, 1).ToStoredValue().ToUpperInvariant(), null, null),
+                    ("send:" + CaptureInvestigationTestData.Secret + ";hop:1", null, null),
+                    (CaptureInvestigationTestData.Secret, null, null),
+                    (new string('x', 8192), null, null), ("", null, null)
+                ];
+                foreach (var sample in cases)
+                {
+                    var values = new Dictionary<string, object>
+                    {
+                        [Web.FieldKey_RequestTimestamp] = "2026-01-01T00:00:00Z",
+                        [Web.FieldKey_RequestHost] = "127.0.0.1",
+                        [Web.FieldKey_RequestMethod] = "GET",
+                        [Web.FieldKey_RequestStatus] = "200",
+                        [WebProxyCaptureSchema.ManagedReplay] = sample.Stored,
+                    };
+                    table.AddRow(WebProxyCaptureSchema.Project(values, ClientProcessInfo.NotRecorded));
+                }
+                WithConfirmationClient(new CaptureAppModel { ActiveDatabase = database }, (host, owner, client, _) =>
+                {
+                    var source = Complete(host.GetSourcesAsync()).Single().Id;
+                    var result = RunData(client, host, owner, source, "WebProxy", false, "inspect-managed-replay");
+                    var page = DataPage(client, result);
+                    Assert.Equal(
+                        cases.Select(sample => (sample.SendId, sample.Hop)),
+                        page.GetProperty("rows").EnumerateArray().Select(row => (
+                            row.TryGetProperty("managedSendId", out var sent) ? sent.GetString() : null,
+                            row.TryGetProperty("managedHop", out var hop) ? hop.GetInt32() : (int?)null)));
                     Assert.DoesNotContain(CaptureInvestigationTestData.Secret, page.GetRawText());
                 });
             });

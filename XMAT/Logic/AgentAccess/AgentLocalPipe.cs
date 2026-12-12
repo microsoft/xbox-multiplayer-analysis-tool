@@ -65,6 +65,19 @@ namespace XMAT.AgentAccess
             GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var processId) &&
             AgentProcessIdentity.Read(processId) == AgentProcessIdentity.Current();
 
+        internal static bool TryGetClientProcessId(NamedPipeServerStream pipe, out int processId)
+        {
+            ArgumentNullException.ThrowIfNull(pipe);
+            if (GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var id) && id is > 0 and <= int.MaxValue)
+            {
+                processId = (int)id;
+                return true;
+            }
+
+            processId = 0;
+            return false;
+        }
+
         internal static bool IsAllowedServer(
             NamedPipeClientStream pipe, AgentInstanceRecord instance, AgentInstanceDirectory instances) =>
             GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId) &&

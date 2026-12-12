@@ -592,6 +592,10 @@ namespace XMAT.Cli
                 }
 
                 writer.WriteString("responseFraming", item.ResponseFraming);
+
+                // Managed send identity and the fixed refusal reason for its last hop; null for other sends.
+                writer.WriteString("managedSendId", item.ManagedSendId?.ToString("N"));
+                writer.WriteString("managedRefusal", item.ManagedRefusal);
                 writer.WriteString("code", item.Code);
                 if (item.Verification == null)
                 {
