@@ -53,6 +53,20 @@ namespace XMAT.ApplicationServices
                 target, running, progress, cancellationToken));
         }
 
+        // Starts TARGET as INTENT asks. A start that cannot arm the breakpoints it asks for fails before it listens.
+        internal Task<CaptureOperationResult> SetRunningAsync(
+            ICaptureDeviceContext target,
+            CaptureStartIntent intent,
+            CancellationToken cancellationToken = default)
+        {
+            if (!Enum.IsDefined(intent))
+            {
+                throw new ArgumentOutOfRangeException(nameof(intent));
+            }
+            return InvokeAsync(() => SetRunningCoreAsync(
+                target, running: true, progress: null, cancellationToken, intent: intent));
+        }
+
         internal Task<CaptureOperationResult> StopForCloseAsync(ICaptureDeviceContext target) =>
             InvokeAsync(() => SetRunningCoreAsync(
                 target, running: false, progress: null, cancellationToken: CancellationToken.None, stoppingForClose: true));
@@ -80,10 +94,11 @@ namespace XMAT.ApplicationServices
             bool running,
             IProgress<WebProxyStopProgress> progress,
             CancellationToken cancellationToken,
-            bool stoppingForClose = false)
+            bool stoppingForClose = false,
+            CaptureStartIntent intent = CaptureStartIntent.Unarmed)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var failure = GetAvailability(target, running, out var adapter, stoppingForClose);
+            var failure = GetAvailability(target, running, out var adapter, stoppingForClose, intent);
             if (failure != CaptureOperationFailure.None)
             {
                 return new(false, target?.CaptureController?.IsRunning == true, failure);
@@ -122,7 +137,7 @@ namespace XMAT.ApplicationServices
                 {
                     if (running)
                     {
-                        await adapter.StartAsync();
+                        await adapter.StartAsync(intent);
                     }
                     else
                     {
@@ -149,7 +164,8 @@ namespace XMAT.ApplicationServices
             ICaptureDeviceContext target,
             bool running,
             out ICaptureLifecycleAdapter adapter,
-            bool stoppingForClose = false)
+            bool stoppingForClose = false,
+            CaptureStartIntent intent = CaptureStartIntent.Unarmed)
         {
             adapter = null;
             if (target?.CaptureController == null ||
@@ -168,7 +184,13 @@ namespace XMAT.ApplicationServices
                 return CaptureOperationFailure.UnsupportedCapture;
             }
 
-            var failure = adapter.GetAvailability(running);
+            // A headless host has nobody to show a pause to.
+            if (running && intent == CaptureStartIntent.ArmBreakpoints && _model.IsHeadless)
+            {
+                return CaptureOperationFailure.BreakpointsUnavailable;
+            }
+
+            var failure = adapter.GetAvailability(running, intent);
             if (failure != CaptureOperationFailure.None)
             {
                 return failure;
@@ -208,7 +230,7 @@ namespace XMAT.ApplicationServices
         {
             public bool StopRequiresDataOperation => true;
 
-            public CaptureOperationFailure GetAvailability(bool running)
+            public CaptureOperationFailure GetAvailability(bool running, CaptureStartIntent intent)
             {
                 if (controller.IsTransitioning)
                 {
@@ -225,6 +247,11 @@ namespace XMAT.ApplicationServices
                 {
                     return CaptureOperationFailure.GdkRequired;
                 }
+                if (running && intent == CaptureStartIntent.ArmBreakpoints &&
+                    (!controller.CanArmBreakpoints || (controller.IsRunning && !controller.Breakpoints.IsArmed)))
+                {
+                    return CaptureOperationFailure.BreakpointsUnavailable;
+                }
                 return CaptureOperationFailure.None;
             }
 
@@ -232,9 +259,9 @@ namespace XMAT.ApplicationServices
                 ? controller.BeginTransition()
                 : controller.BeginStopTransition();
 
-            public async Task StartAsync()
+            public async Task StartAsync(CaptureStartIntent intent)
             {
-                await controller.StartProxyAsync(false);
+                await controller.StartProxyAsync(false, intent);
                 if (target.DeviceType == DeviceType.LocalPC)
                 {
                     await controller.EnableDeviceProxyingOrRollBackAsync(async () =>
@@ -266,14 +293,18 @@ namespace XMAT.ApplicationServices
         {
             public bool StopRequiresDataOperation => false;
 
-            public CaptureOperationFailure GetAvailability(bool running)
+            public CaptureOperationFailure GetAvailability(bool running, CaptureStartIntent intent)
             {
+                if (running && intent == CaptureStartIntent.ArmBreakpoints)
+                {
+                    return CaptureOperationFailure.BreakpointsUnavailable;
+                }
                 return controller.GetAvailability(running);
             }
 
             public IDisposable BeginTransition(bool running) => controller.BeginOperation();
 
-            public async Task StartAsync()
+            public async Task StartAsync(CaptureStartIntent intent)
             {
                 await controller.StartCapture(target);
             }
@@ -286,9 +317,9 @@ namespace XMAT.ApplicationServices
     internal interface ICaptureLifecycleAdapter
     {
         bool StopRequiresDataOperation { get; }
-        CaptureOperationFailure GetAvailability(bool running);
+        CaptureOperationFailure GetAvailability(bool running, CaptureStartIntent intent);
         IDisposable BeginTransition(bool running);
-        Task StartAsync();
+        Task StartAsync(CaptureStartIntent intent);
         Task StopAsync(IProgress<WebProxyStopProgress> progress);
     }
 }

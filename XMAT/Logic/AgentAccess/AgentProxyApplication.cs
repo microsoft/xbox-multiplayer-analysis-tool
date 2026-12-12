@@ -28,7 +28,10 @@ namespace XMAT.AgentAccess
             if (addressOffset < 0)
                 throw new AgentAccessException(AgentAccessError.InvalidRequest);
             var addresses = await TranslateAsync(() => operations.GetSourceAddressesAsync(captureId, cancellationToken));
-            var capture = await catalog.WithTargetAsync(captureId, null, (_, snapshot) => Task.FromResult(snapshot));
+            // A local test capture listens on 127.0.0.1 only, so other devices cannot use it.
+            var (capture, localTestCapture) = await catalog.WithTargetAsync(captureId, null, (target, snapshot) =>
+                Task.FromResult((snapshot, target.CaptureController is WebServiceDeviceCaptureController proxy &&
+                    proxy.Breakpoints.Configuration.LocalTestCapture)));
             var limit = runtime.GetResponseLimits(session).ResponseRows;
             var page = addresses.Skip(addressOffset).Take(limit).ToArray();
             DemandAccepting();
@@ -41,6 +44,7 @@ namespace XMAT.AgentAccess
                 nextAddressOffset = addressOffset + page.Length < addresses.Count ? (int?)(addressOffset + page.Length) : null,
                 addressFingerprint = AgentOperationDescriptor.Hash(addresses),
                 manualSetup = capture.DeviceType == DeviceType.GenericProxyDevice,
+                localTestCapture,
                 canConfigure = runtime.Policy?.Settings.Allows(
                     new AgentPermission(AgentCapability.DeviceConfiguration, AgentScope.Capture(captureId))) ??
                     runtime.GetSession(session).Permissions.Contains(

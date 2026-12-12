@@ -7,13 +7,15 @@ using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using XMAT.Operations;
+using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Cli
 {
     internal static class CliBreakpointOperator
     {
-        internal static async Task RunAsync(BreakpointCoordinator queue, CliConsole console, CancellationTokenSource lifetime)
+        internal static async Task RunAsync(BreakpointOperator target, CliConsole console, CancellationTokenSource lifetime)
         {
             CancellationToken token = lifetime.Token;
             Task notices = ShowPausesAsync();
@@ -28,7 +30,9 @@ namespace XMAT.Cli
                     if ((resume || command.StartsWith("abort ", StringComparison.Ordinal)) &&
                         Guid.TryParseExact(command.AsSpan(space + 1), "N", out var id))
                     {
-                        console.Error.WriteLine(queue.TryDecide(id, resume) ? "xmat: decision accepted." : "xmat: no such pending pause.");
+                        OperationResult<BreakpointDecisionStatus> decision = await new BreakpointDecisionOperation().ExecuteAsync(
+                            new(target, target.Generation, id, resume), OperationContext.None, token).ConfigureAwait(false);
+                        console.Error.WriteLine(decision.Succeeded ? "xmat: decision accepted." : "xmat: no such pending pause.");
                     }
                     else console.Error.WriteLine("xmat: type resume ID or abort ID.");
                     console.Error.Flush();
@@ -46,9 +50,9 @@ namespace XMAT.Cli
             {
                 try
                 {
-                    while (await queue.ReadNextAsync(token).ConfigureAwait(false) is { } pause)
+                    while (await target.ReadNextAsync(token).ConfigureAwait(false) is { } pause)
                     {
-                        string stage = queue.Stage switch
+                        string stage = target.Stage switch
                         {
                             BreakpointStage.MockResponse => "mock response to request",
                             BreakpointStage.OriginResponse => "origin response to already forwarded request",

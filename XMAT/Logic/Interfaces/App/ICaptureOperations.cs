@@ -21,8 +21,12 @@ namespace XMAT.SharedInterfaces
         ElevationRequired,
         RecoveryRequired,
         NotInitialized,
-        ProxyTrustRequired
+        ProxyTrustRequired,
+        BreakpointsUnavailable
     }
+
+    // Breakpoints arm only for an explicitly requesting start.
+    internal enum CaptureStartIntent { Unarmed, ArmBreakpoints }
 
     public sealed class CapturePrerequisiteException(CaptureOperationFailure failure)
         : InvalidOperationException(failure.ToString())

@@ -437,6 +437,50 @@ namespace XMAT.Tests
             Assert.Empty(runtime.GetOwnedResources());
         }
 
+        [Fact]
+        public async Task BreakpointsReachASessionOnlyForTheCaptureItAskedAboutAndWhileItsGrantLasts()
+        {
+            await using var runtime = new AgentRuntime();
+            runtime.Enable();
+            var owner = runtime.Connect("breakpoints");
+            var investigation = new Investigation();
+            var application = new AgentDataApplication(runtime, investigation, () => true);
+            var sourceId = investigation.SourceId;
+            var captureId = Guid.NewGuid();
+            static CaptureBreakpointState State(Guid source, Guid capture) => new(source, capture, 1,
+                CaptureBreakpointAvailability.NotConfigured, null, false, null, null, null, null, null, []);
+            await Grant(runtime, owner, sourceId, raw: false);
+
+            // The grant ends while the capture is read, so what was read does not reach the session.
+            var reading = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var read = new TaskCompletionSource<CaptureBreakpointState>(TaskCreationOptions.RunContinuationsAsynchronously);
+            investigation.Breakpoints = (_, _) =>
+            {
+                reading.TrySetResult();
+                return read.Task;
+            };
+            var revoked = application.GetBreakpointsAsync(owner, sourceId, captureId, default);
+            await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await runtime.SetPermissionsAsync(owner, [Summary(Guid.NewGuid())]);
+            read.TrySetResult(State(sourceId, captureId));
+            Assert.Equal(AgentAccessError.PermissionDenied,
+                (await Assert.ThrowsAsync<AgentAccessException>(() => revoked)).Error);
+
+            // The state of another source or capture, or none, never stands for the capture asked about.
+            await Grant(runtime, owner, sourceId, raw: false);
+            foreach (var other in new[] { State(Guid.NewGuid(), captureId), State(sourceId, Guid.NewGuid()), null })
+            {
+                investigation.Breakpoints = (_, _) => Task.FromResult(other);
+                Assert.Equal(AgentAccessError.SourceChanged, (await Assert.ThrowsAsync<AgentAccessException>(() =>
+                    application.GetBreakpointsAsync(owner, sourceId, captureId, default))).Error);
+            }
+
+            investigation.Breakpoints = (source, capture) => Task.FromResult(State(source, capture));
+            var state = await application.GetBreakpointsAsync(owner, sourceId, captureId, default);
+            Assert.Equal(captureId, state.GetProperty("captureId").GetGuid());
+            Assert.Equal("NotConfigured", state.GetProperty("availability").GetString());
+        }
+
         private static AgentPermission Summary(Guid source) => new(AgentCapability.SummaryRead, AgentScope.Source(source));
         private static AgentPermission Raw(Guid source) => new(AgentCapability.RawDataRead, AgentScope.Source(source));
         private static Task Grant(AgentRuntime runtime, AgentSession owner, Guid source, bool raw, AgentLimits limits = null) =>
@@ -466,6 +510,9 @@ namespace XMAT.Tests
             internal bool BlockReads { get; set; }
             internal ICaptureReportFiles Files { get; set; }
             internal List<Details> Instances { get; } = new();
+            internal Func<Guid, Guid, Task<CaptureBreakpointState>> Breakpoints { get; set; }
+            public Task<CaptureBreakpointState> GetBreakpointsAsync(
+                Guid sourceId, Guid captureId, CancellationToken cancellationToken = default) => Breakpoints(sourceId, captureId);
             public Task<IReadOnlyList<CaptureAnalyzerDescriptor>> GetAnalyzersAsync(CancellationToken cancellationToken = default) =>
                 Task.FromResult<IReadOnlyList<CaptureAnalyzerDescriptor>>([]);
             public Task<CaptureDataResult> SearchAsync(

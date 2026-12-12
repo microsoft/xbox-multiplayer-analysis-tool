@@ -135,5 +135,75 @@ namespace XMAT.Tests
                 "The dispatcher queue thread did not stop.");
             Assert.Null(dispatcherException);
         }
+
+        [Fact]
+        public void AnActionAcceptedOnAShutDownDispatcherIsDiscardedAtOnce()
+        {
+            Exception dispatcherException = null;
+            var events = new List<string>();
+            var dispatcherThread = new Thread(() =>
+            {
+                try
+                {
+                    var dispatcher = Dispatcher.CurrentDispatcher;
+                    var queue = new BatchedDispatcherQueue(dispatcher, 2, _ => events.Add("error"));
+                    queue.StartAccepting();
+                    dispatcher.InvokeShutdown();
+
+                    Assert.True(queue.TryEnqueue(() => events.Add("ran"), () => events.Add("discarded")));
+                    Assert.False(queue.TryEnqueue(() => events.Add("late ran"), () => events.Add("late discarded")));
+                    Assert.ThrowsAny<Exception>(() => queue.CompleteAndDrainAsync().GetAwaiter().GetResult());
+                }
+                catch (Exception ex)
+                {
+                    dispatcherException = ex;
+                }
+            }) { IsBackground = true };
+            dispatcherThread.SetApartmentState(ApartmentState.STA);
+            dispatcherThread.Start();
+
+            Assert.True(
+                dispatcherThread.Join(TimeSpan.FromSeconds(10)),
+                "The dispatcher queue thread did not stop.");
+            Assert.Null(dispatcherException);
+            Assert.Equal(["discarded"], events);
+        }
+
+        [Fact]
+        public void ShutdownDiscardsEveryAcceptedActionThatHadNotRun()
+        {
+            Exception dispatcherException = null;
+            var events = new List<string>();
+            var dispatcherThread = new Thread(() =>
+            {
+                try
+                {
+                    var dispatcher = Dispatcher.CurrentDispatcher;
+                    var queue = new BatchedDispatcherQueue(dispatcher, 1, _ => events.Add("error"));
+                    queue.StartAccepting();
+                    Assert.True(queue.TryEnqueue(() => events.Add("first ran"), () => events.Add("first discarded")));
+                    Assert.True(queue.TryEnqueue(() => events.Add("second ran")));
+                    Assert.True(queue.TryEnqueue(() => events.Add("third ran"), () => throw new InvalidOperationException()));
+                    Assert.True(queue.TryEnqueue(() => events.Add("fourth ran"), () => events.Add("fourth discarded")));
+
+                    // The shutdown runs before the queued batch and aborts it.
+                    dispatcher.BeginInvokeShutdown(DispatcherPriority.Send);
+                    Dispatcher.Run();
+                    Assert.False(queue.TryEnqueue(() => events.Add("late ran"), () => events.Add("late discarded")));
+                }
+                catch (Exception ex)
+                {
+                    dispatcherException = ex;
+                }
+            }) { IsBackground = true };
+            dispatcherThread.SetApartmentState(ApartmentState.STA);
+            dispatcherThread.Start();
+
+            Assert.True(
+                dispatcherThread.Join(TimeSpan.FromSeconds(10)),
+                "The dispatcher queue thread did not stop.");
+            Assert.Null(dispatcherException);
+            Assert.Equal(["first discarded", "error", "fourth discarded"], events);
+        }
     }
 }

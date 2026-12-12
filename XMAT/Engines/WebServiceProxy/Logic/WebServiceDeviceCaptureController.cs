@@ -32,7 +32,7 @@ using static XboxClient.XboxClientConnection;
 
 namespace XMAT.WebServiceCapture
 {
-    public class WebServiceDeviceCaptureController : INotifyPropertyChanged, IDeviceCaptureController
+    public partial class WebServiceDeviceCaptureController : INotifyPropertyChanged, IDeviceCaptureController
     {
         private enum CaptureDataSource
         {
@@ -1664,12 +1664,22 @@ namespace XMAT.WebServiceCapture
         public void ShowGenericProxyDetails()
         {
             // TODO: Support machine with multiple local IPs
-            IEnumerable<IPAddress> arrIPAddrs = PublicUtilities.GetMyIp4Addresses();
-            MessageWindow.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", arrIPAddrs.First().ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
+            IPAddress address = Breakpoints.Configuration.LocalTestCapture
+                ? IPAddress.Loopback
+                : PublicUtilities.GetMyIp4Addresses().First();
+            MessageWindow.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", address.ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        internal async Task StartProxyAsync(bool bShowProxyInformation)
+        internal Task StartProxyAsync(bool bShowProxyInformation) =>
+            StartProxyAsync(bShowProxyInformation, CaptureStartIntent.Unarmed);
+
+        // Breakpoint arming is explicit and fails before listener startup.
+        internal async Task StartProxyAsync(bool bShowProxyInformation, CaptureStartIntent intent)
         {
+            if (!Enum.IsDefined(intent))
+            {
+                throw new ArgumentOutOfRangeException(nameof(intent));
+            }
             if (_readOnly || HasPendingPort)
             {
                 throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_PORT_PENDING_START"));
@@ -1682,7 +1692,7 @@ namespace XMAT.WebServiceCapture
             {
                 throw new InvalidOperationException(PortStatus);
             }
-            await StartProxyCoreAsync(bShowProxyInformation, Port);
+            await StartProxyCoreAsync(bShowProxyInformation, Port, intent);
         }
 
         // Callers hold the lifecycle-owned lease until replay ends; stop or rebind cancels it.
@@ -1762,21 +1772,58 @@ namespace XMAT.WebServiceCapture
             route?.Invalidate();
         }
 
-        private async Task StartProxyCoreAsync(bool bShowProxyInformation, UInt16 port)
+        private async Task StartProxyCoreAsync(
+            bool bShowProxyInformation, UInt16 port, CaptureStartIntent intent = CaptureStartIntent.Unarmed)
+        {
+            // The breakpoint configuration stays as this start read it until the start ends.
+            _startingProxy = true;
+            try
+            {
+                await StartListeningAsync(port, intent);
+            }
+            finally
+            {
+                _startingProxy = false;
+            }
+
+            if (bShowProxyInformation)
+            {
+                ShowGenericProxyDetails();
+            }
+        }
+
+        private async Task StartListeningAsync(UInt16 port, CaptureStartIntent intent)
         {
             if (_failedStartCleanupPending)
             {
                 // The last start failed while its proxy was still stopping; finish that cleanup first.
                 await StopProxyAsync();
             }
+            if (_breakpointRun != null)
+            {
+                // The last stop has not finished ending its breakpoint run.
+                throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
+            }
+
+            BreakpointConfiguration breakpoints = Breakpoints.Configuration;
+            bool arm = intent == CaptureStartIntent.ArmBreakpoints;
+            if (arm && !(SupportsBreakpoints && breakpoints.CanArm))
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
+            }
 
             InitializeProxy();
+            if (arm && _webProxy is not WebServiceProxy)
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
+            }
             var options = new WebServiceProxyOptions
             {
                 LogFilePath = $"{DeviceName.Replace(" ", "")}-wspe.log",
                 Port = port,
                 Shaping = Shaping,
                 BodyTimeoutSeconds = BodyTimeoutSeconds,
+                ListenAddress = breakpoints.LocalTestCapture ? IPAddress.Loopback : null,
             };
 
             _captureCallbacks.StartAccepting();
@@ -1791,6 +1838,13 @@ namespace XMAT.WebServiceCapture
             }
             _captureCallbackCancellationTokenSource?.Dispose();
             _captureCallbackCancellationTokenSource = new CancellationTokenSource();
+            BreakpointRun run = null;
+            if (arm)
+            {
+                run = _breakpointRun = new BreakpointRun(breakpoints.Target, RevokeAsync);
+                options.RequestBreakpoints = run.Queue;
+                options.BreakpointCaptureEnding = run.Ending.Token;
+            }
             try
             {
                 await _webProxy.StartProxyAsync(
@@ -1803,12 +1857,12 @@ namespace XMAT.WebServiceCapture
                 throw;
             }
 
-            IsRunning = true;
+            // Publish before announcing start so an observer-triggered stop can withdraw it.
             PublishManagedReplayRoute();
-
-            if (bShowProxyInformation)
+            IsRunning = true;
+            if (run != null)
             {
-                ShowGenericProxyDetails();
+                ArmBreakpointRun(run, port);
             }
         }
 
@@ -1820,6 +1874,8 @@ namespace XMAT.WebServiceCapture
         // start runs first) finishes the cleanup.
         private async Task CleanUpAfterFailedStartAsync()
         {
+            // First, so an armed run takes no pause or decision while its proxy stops.
+            await RevokeBreakpointRunAsync();
             if (await TryStopProxyAfterFailedStartAsync())
             {
                 var callbacksDrained = _captureCallbacks.StopAcceptingAndWaitAsync();
@@ -1831,6 +1887,7 @@ namespace XMAT.WebServiceCapture
                     "drain capture callbacks");
                 await TryCleanupStepAsync(() => _uiUpdateQueue.CompleteAndDrainAsync(), "drain the UI queue");
                 DisposeCaptureCallbackCancellation();
+                await FinishBreakpointRunAsync();
             }
             else
             {
@@ -2055,8 +2112,10 @@ namespace XMAT.WebServiceCapture
             IProgress<WebProxyStopProgress> progress = null)
         {
             InvalidateManagedReplayRoute();
+            await RevokeBreakpointRunAsync();
             if (_webProxy == null)
             {
+                await FinishBreakpointRunAsync();
                 IsRunning = false;
                 return;
             }
@@ -2164,6 +2223,7 @@ namespace XMAT.WebServiceCapture
                 $"Capture UI updates drained in {uiDrainStopwatch.Elapsed}.");
 
             DisposeCaptureCallbackCancellation();
+            await FinishBreakpointRunAsync();
             _failedStartCleanupPending = false;
             IsRunning = false;
             if (resolver != null && runId != Guid.Empty)

@@ -261,6 +261,44 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void BreakpointsAreReadOnlyForACaptureThatStillBelongsToTheSourceOnceTheSourcesAreRead()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                using var other = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("breakpoint device");
+                model.CaptureDeviceContexts.Add(context);
+                var queries = new HeldQueries(model.CaptureQueries);
+                var service = new CaptureInvestigation(model, Dispatcher.CurrentDispatcher, queries);
+                var source = Complete(model.CaptureQueries.GetSourcesAsync()).Single().Id;
+                var captureId = model.CaptureCatalog.DescribeTarget(context).Id;
+                Assert.Equal(CaptureBreakpointAvailability.NotConfigured,
+                    Complete(service.GetBreakpointsAsync(source, captureId)).Availability);
+
+                // Bound to another source while the sources were read, it is no longer this source's capture.
+                var held = queries.Hold();
+                var read = service.GetBreakpointsAsync(source, captureId);
+                Complete(held);
+                model.NotifyCaptureDataRebound(context, other);
+                Assert.Equal(captureId, model.CaptureCatalog.DescribeTarget(context).Id);
+                queries.Continue();
+                Assert.Equal(CaptureDataError.DetailNotFound, Assert.Throws<CaptureDataException>(() => Complete(read)).Error);
+
+                // Bound to the source again it reads, until it is removed while the sources are read.
+                model.NotifyCaptureDataRebound(context, database);
+                Assert.Equal(captureId, Complete(service.GetBreakpointsAsync(source, captureId)).CaptureId);
+                held = queries.Hold();
+                read = service.GetBreakpointsAsync(source, captureId);
+                Complete(held);
+                model.CaptureDeviceContexts.Remove(context);
+                queries.Continue();
+                Assert.Equal(CaptureDataError.DetailNotFound, Assert.Throws<CaptureDataException>(() => Complete(read)).Error);
+            });
+        }
+
         private sealed class DelayedQueries : ICaptureQueries
         {
             public Task<IReadOnlyList<QuerySourceDescriptor>> GetSourcesAsync(CancellationToken cancellationToken = default) =>
@@ -272,6 +310,38 @@ namespace XMAT.Tests
                 await Task.Delay(Timeout.Infinite, cancellationToken);
                 throw new InvalidOperationException("The delay should be cancelled.");
             }
+        }
+
+        // Reads the sources, then waits after a call to Hold until Continue, so the test can change the captures meanwhile.
+        private sealed class HeldQueries(ICaptureQueries queries) : ICaptureQueries
+        {
+            private TaskCompletionSource<bool> _held;
+            private TaskCompletionSource _continue;
+
+            internal Task<bool> Hold()
+            {
+                _held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _continue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                return _held.Task;
+            }
+
+            internal void Continue() => _continue.TrySetResult();
+
+            public async Task<IReadOnlyList<QuerySourceDescriptor>> GetSourcesAsync(CancellationToken cancellationToken = default)
+            {
+                var sources = await queries.GetSourcesAsync(cancellationToken);
+                if (_held is { Task.IsCompleted: false } held)
+                {
+                    held.TrySetResult(true);
+                    await _continue.Task.WaitAsync(cancellationToken);
+                }
+                return sources;
+            }
+
+            public Task<IReadOnlyList<QueryTable>> GetSchemaAsync(Guid sourceId, CancellationToken cancellationToken = default) =>
+                queries.GetSchemaAsync(sourceId, cancellationToken);
+            public Task<IQuerySession> CreateSessionAsync(Guid sourceId, CancellationToken cancellationToken = default) =>
+                queries.CreateSessionAsync(sourceId, cancellationToken);
         }
 
         private static QueryExecutionOptions Options() => new(TimeSpan.FromSeconds(10), 2 * 1024 * 1024);

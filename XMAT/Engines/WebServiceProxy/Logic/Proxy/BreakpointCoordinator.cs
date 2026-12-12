@@ -9,6 +9,7 @@ using System.Net.Http;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -28,9 +29,18 @@ namespace XMAT.WebServiceCapture.Proxy
             };
     }
 
-    // The operator uses the ID to address a decision. Read-only observers do not receive it.
-    internal sealed record BreakpointPause(Guid Id, int RequestNumber, int BodyBytes);
-    internal readonly record struct BreakpointPauseSummary(int RequestNumber, int BodyBytes, BreakpointStage Stage = BreakpointStage.Request);
+    // Operator IDs are never exposed to read-only observers.
+    // Ended completes after queue and byte reservations are released.
+    internal sealed record BreakpointPause(
+        Guid Id, int RequestNumber, int BodyBytes, BreakpointStage Stage, string Method, CaptureRowKey Row, long Started,
+        Task<BreakpointWaitStatus> Ended);
+
+    // Observer expiry uses the coordinator clock and rounds up to whole seconds.
+    internal readonly record struct BreakpointPauseSummary(
+        int RequestNumber, int BodyBytes, BreakpointStage Stage, int ExpiresInSeconds);
+
+    // The pending pauses in the order they were admitted, read together with the version of the queue they belong to.
+    internal sealed record BreakpointQueueSnapshot(long Version, IReadOnlyList<BreakpointPause> Pending);
 
     internal sealed class BreakpointCoordinator : IAsyncDisposable
     {
@@ -38,10 +48,15 @@ namespace XMAT.WebServiceCapture.Proxy
         internal const long MaximumRetainedBytes = 32L * 1024 * 1024;
         internal static readonly TimeSpan MaximumPauseDuration = TimeSpan.FromSeconds(30);
 
-        private sealed record Entry(BreakpointPause Pause, long Started, CancellationToken Cancellation)
+        private sealed class Entry(BreakpointPause pause, long sequence,
+            TaskCompletionSource<BreakpointWaitStatus> ended, CancellationToken cancellation)
         {
+            internal BreakpointPause Pause { get; } = pause;
+            internal long Sequence { get; } = sequence;
+            internal CancellationToken Cancellation { get; } = cancellation;
             internal TaskCompletionSource<BreakpointWaitStatus> Decision { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
+            internal TaskCompletionSource<BreakpointWaitStatus> Ended { get; } = ended;
             internal bool Delivered { get; set; }
         }
 
@@ -55,19 +70,26 @@ namespace XMAT.WebServiceCapture.Proxy
         private TaskCompletionSource _changed;
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private long _reserved;
+        private long _version;
+        private long _admitted;
         private bool _accepting = true;
         private bool _claimed;
         private CancellationToken _captureEnding;
+        private CancellationTokenRegistration _captureEndingRegistration;
 
         internal BreakpointCoordinator(
             string exactUrl, int capacity = MaximumQueueCapacity, TimeSpan? maximumPause = null,
             long byteLimit = MaximumRetainedBytes, TimeProvider clock = null, BreakpointStage stage = BreakpointStage.Request)
+            : this(BreakpointTarget.Create(exactUrl, stage, nameof(exactUrl)), capacity, maximumPause, byteLimit, clock)
         {
-            _matcher = new AutoResponderMatcher(exactUrl, "*", AutoResponderMatchMode.Exact);
-            var uri = new Uri(_matcher.Pattern);
-            if (!IPAddress.TryParse(uri.IdnHost, out var address) || !IPAddress.IsLoopback(address) ||
-                !string.IsNullOrEmpty(uri.Query))
-                throw new ArgumentException("Use an exact loopback IP URL without a query.", nameof(exactUrl));
+        }
+
+        internal BreakpointCoordinator(
+            BreakpointTarget target, int capacity = MaximumQueueCapacity, TimeSpan? maximumPause = null,
+            long byteLimit = MaximumRetainedBytes, TimeProvider clock = null)
+        {
+            Target = target ?? throw new ArgumentNullException(nameof(target));
+            _matcher = new AutoResponderMatcher(target.Url, "*", AutoResponderMatchMode.Exact);
             if (capacity is < 1 or > MaximumQueueCapacity)
                 throw new ArgumentOutOfRangeException(nameof(capacity));
             if (byteLimit is < 1 or > MaximumRetainedBytes)
@@ -78,10 +100,13 @@ namespace XMAT.WebServiceCapture.Proxy
             _capacity = capacity;
             _byteLimit = byteLimit;
             _clock = clock ?? TimeProvider.System;
-            Stage = stage;
         }
 
-        internal BreakpointStage Stage { get; }
+        internal BreakpointTarget Target { get; }
+        internal BreakpointStage Stage => Target.Stage;
+        internal int Capacity => _capacity;
+        internal long ByteLimit => _byteLimit;
+        internal TimeSpan MaximumPause => _maximumPause;
 
         internal bool Matches(string method, Uri uri, BreakpointStage stage = BreakpointStage.Request) =>
             Stage == stage && !string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
@@ -115,25 +140,65 @@ namespace XMAT.WebServiceCapture.Proxy
                     throw new InvalidOperationException("The breakpoint operator already belongs to a capture.");
                 _captureEnding = captureEnding;
                 _claimed = true;
+
+                // An already-ended token runs here while this thread holds the gate.
+                _captureEndingRegistration = captureEnding.UnsafeRegister(
+                    static state => ((BreakpointCoordinator)state).CaptureEnded(), this);
             }
         }
 
         internal int ActiveCount { get { lock (_gate) return _active.Count; } }
 
+        // Version changes cover every operator-visible queue transition.
+        internal long Version { get { lock (_gate) return _version; } }
+
         internal IReadOnlyList<BreakpointPauseSummary> SnapshotPending()
         {
             lock (_gate)
             {
-                if (!_accepting || _captureEnding.IsCancellationRequested || _active.Count == 0)
-                    return Array.Empty<BreakpointPauseSummary>();
-
-                var snapshot = new List<BreakpointPauseSummary>(_active.Count);
-                foreach (Entry entry in _active.Values)
+                List<Entry> pending = PendingInAdmissionOrder();
+                var snapshot = new BreakpointPauseSummary[pending.Count];
+                for (int index = 0; index < snapshot.Length; index++)
                 {
-                    if (IsPending(entry))
-                        snapshot.Add(new(entry.Pause.RequestNumber, entry.Pause.BodyBytes, Stage));
+                    BreakpointPause pause = pending[index].Pause;
+                    snapshot[index] = new(pause.RequestNumber, pause.BodyBytes, Stage,
+                        (int)Math.Ceiling(Remaining(pause).TotalSeconds));
                 }
-                return snapshot.AsReadOnly();
+                return Array.AsReadOnly(snapshot);
+            }
+        }
+
+        internal BreakpointQueueSnapshot SnapshotForOperator()
+        {
+            lock (_gate)
+            {
+                List<Entry> pending = PendingInAdmissionOrder();
+                var pauses = new BreakpointPause[pending.Count];
+                for (int index = 0; index < pauses.Length; index++)
+                    pauses[index] = pending[index].Pause;
+                return new(_version, Array.AsReadOnly(pauses));
+            }
+        }
+
+        internal TimeSpan Remaining(BreakpointPause pause)
+        {
+            ArgumentNullException.ThrowIfNull(pause);
+            TimeSpan remaining = _maximumPause - _clock.GetElapsedTime(pause.Started);
+            return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+
+        internal async ValueTask<long> WaitForChangeAsync(long seen, CancellationToken cancellation)
+        {
+            while (true)
+            {
+                Task changed;
+                lock (_gate)
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (_version != seen) return _version;
+                    changed = (_changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                }
+                await changed.WaitAsync(cancellation).ConfigureAwait(false);
             }
         }
 
@@ -146,7 +211,8 @@ namespace XMAT.WebServiceCapture.Proxy
             if (response != null)
                 charge += MessageCharge(response) + HeaderCharge(response.Trailers) +
                     2L * (Length(response.Status) + Length(response.StatusDescription));
-            return WaitAsync(request.RequestNumber, (response?.BodyBytes ?? request.BodyBytes)?.Length ?? 0, charge, cancellation);
+            return WaitAsync(request.RequestNumber, (response?.BodyBytes ?? request.BodyBytes)?.Length ?? 0, request.Method,
+                request.RowKey, charge, cancellation);
 
             static long Length(string text) => text?.Length ?? 0;
             static long MessageCharge(BaseRequestResponse message) =>
@@ -165,7 +231,8 @@ namespace XMAT.WebServiceCapture.Proxy
             }
         }
 
-        private async Task<BreakpointWaitStatus> WaitAsync(int number, int body, long charge, CancellationToken cancellation)
+        private async Task<BreakpointWaitStatus> WaitAsync(int number, int body, string method, CaptureRowKey row, long charge,
+            CancellationToken cancellation)
         {
             Entry entry;
             lock (_gate)
@@ -173,19 +240,23 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (!_accepting || _captureEnding.IsCancellationRequested) return BreakpointWaitStatus.Stopped;
                 if (cancellation.IsCancellationRequested) return BreakpointWaitStatus.Cancelled;
                 if (_active.Count >= _capacity || charge > _byteLimit - _reserved) return BreakpointWaitStatus.QueueFull;
-                entry = new(new(Guid.NewGuid(), number, body), _clock.GetTimestamp(), cancellation);
+                var ended = new TaskCompletionSource<BreakpointWaitStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+                entry = new(new(Guid.NewGuid(), number, body, Stage, method, row, _clock.GetTimestamp(), ended.Task),
+                    ++_admitted, ended, cancellation);
                 _active.Add(entry.Pause.Id, entry);
                 _reserved += charge;
-                WakeReader();
+                Changed();
             }
+            var status = BreakpointWaitStatus.Cancelled;
             try
             {
                 try
                 {
-                    return await entry.Decision.Task.WaitAsync(_maximumPause, _clock, cancellation).ConfigureAwait(false);
+                    status = await entry.Decision.Task.WaitAsync(_maximumPause, _clock, cancellation).ConfigureAwait(false);
                 }
-                catch (TimeoutException) { return BreakpointWaitStatus.TimedOut; }
-                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { return BreakpointWaitStatus.Cancelled; }
+                catch (TimeoutException) { status = BreakpointWaitStatus.TimedOut; }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { status = BreakpointWaitStatus.Cancelled; }
+                return status;
             }
             finally
             {
@@ -193,21 +264,47 @@ namespace XMAT.WebServiceCapture.Proxy
                 {
                     _active.Remove(entry.Pause.Id);
                     _reserved -= charge;
+
+                    // Ended completes before the version moves, so removal and outcome are observed together.
+                    entry.Ended.TrySetResult(status);
+                    Changed();
                     if (!_accepting && _active.Count == 0) _drained.TrySetResult();
                 }
             }
         }
 
-        internal bool TryDecide(Guid id, bool resume)
+        // Decision and run-end checks are atomic under the gate.
+        internal BreakpointDecisionStatus Decide(Guid id, bool resume)
         {
             lock (_gate)
-                return _accepting && _active.TryGetValue(id, out Entry entry) && IsPending(entry) &&
-                    entry.Decision.TrySetResult(resume ? BreakpointWaitStatus.Resumed : BreakpointWaitStatus.Aborted);
+            {
+                if (!_accepting || _captureEnding.IsCancellationRequested)
+                    return BreakpointDecisionStatus.RunEnded;
+                if (!_active.TryGetValue(id, out Entry entry) || !IsPending(entry) ||
+                    !entry.Decision.TrySetResult(resume ? BreakpointWaitStatus.Resumed : BreakpointWaitStatus.Aborted))
+                    return BreakpointDecisionStatus.NotPending;
+                Changed();
+                return BreakpointDecisionStatus.Accepted;
+            }
         }
 
         private bool IsPending(Entry entry) => !_captureEnding.IsCancellationRequested &&
             !entry.Decision.Task.IsCompleted && !entry.Cancellation.IsCancellationRequested &&
-            _clock.GetElapsedTime(entry.Started) < _maximumPause;
+            _clock.GetElapsedTime(entry.Pause.Started) < _maximumPause;
+
+        private List<Entry> PendingInAdmissionOrder()
+        {
+            var pending = new List<Entry>(_active.Count);
+            if (_accepting && !_captureEnding.IsCancellationRequested)
+            {
+                foreach (Entry entry in _active.Values)
+                {
+                    if (IsPending(entry)) pending.Add(entry);
+                }
+                pending.Sort(static (left, right) => left.Sequence.CompareTo(right.Sequence));
+            }
+            return pending;
+        }
 
         internal async ValueTask<BreakpointPause> ReadNextAsync(CancellationToken cancellation)
         {
@@ -218,11 +315,16 @@ namespace XMAT.WebServiceCapture.Proxy
                 {
                     cancellation.ThrowIfCancellationRequested();
                     if (!_accepting) return null;
+                    Entry next = null;
                     foreach (Entry entry in _active.Values)
                     {
-                        if (entry.Delivered || !IsPending(entry)) continue;
-                        entry.Delivered = true;
-                        return entry.Pause;
+                        if (!entry.Delivered && IsPending(entry) && (next == null || entry.Sequence < next.Sequence))
+                            next = entry;
+                    }
+                    if (next != null)
+                    {
+                        next.Delivered = true;
+                        return next.Pause;
                     }
                     changed = (_changed ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
                 }
@@ -230,8 +332,15 @@ namespace XMAT.WebServiceCapture.Proxy
             }
         }
 
-        private void WakeReader()
+        private void CaptureEnded()
         {
+            lock (_gate) Changed();
+        }
+
+        // Wake readers asynchronously; never run them on the transport thread under the gate.
+        private void Changed()
+        {
+            _version++;
             _changed?.TrySetResult();
             _changed = null;
         }
@@ -243,7 +352,8 @@ namespace XMAT.WebServiceCapture.Proxy
                 _accepting = false;
                 foreach (Entry entry in _active.Values)
                     entry.Decision.TrySetResult(BreakpointWaitStatus.Cancelled);
-                WakeReader();
+                Changed();
+                _captureEndingRegistration.Unregister();
                 if (_active.Count == 0) _drained.TrySetResult();
                 return _drained.Task.WaitAsync(cancellationToken);
             }

@@ -214,15 +214,15 @@ namespace XMAT.Operations.Capabilities
             Capability.Supported(
                 "capture.break-mock-response", "Pause an exact loopback mock response in a local terminal", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL",
-                operation: "XMAT.Operations.Captures.CaptureProxyOperation"),
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation"),
             Capability.Supported(
                 "capture.break-origin-response", "Pause an exact loopback buffered origin response in a local terminal", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --break-origin-response URL",
-                operation: "XMAT.Operations.Captures.CaptureProxyOperation"),
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation"),
             Capability.Supported(
                 "capture.break-request", "Pause an exact loopback request in a local terminal", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --break-request URL",
-                operation: "XMAT.Operations.Captures.CaptureProxyOperation"),
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation"),
             Capability.Supported(
                 "capture.generic", "Capture an explicit-proxy (generic) device", "S5",
                 cli: CaptureProxyRoute,

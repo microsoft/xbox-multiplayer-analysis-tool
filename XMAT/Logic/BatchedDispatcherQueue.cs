@@ -49,7 +49,11 @@ namespace XMAT
             }
         }
 
-        internal bool TryEnqueue(Action action)
+        internal bool TryEnqueue(Action action) => TryEnqueue(action, null);
+
+        // After TryEnqueue accepts an item, DISCARDED replaces ACTION if shutdown or batch abort later drops it.
+        // It may run immediately on any thread, never under the queue lock.
+        internal bool TryEnqueue(Action action, Action discarded)
         {
             ArgumentNullException.ThrowIfNull(action);
 
@@ -61,7 +65,7 @@ namespace XMAT
                     return false;
                 }
 
-                _pendingActions.Enqueue(action);
+                _pendingActions.Enqueue(new(action, discarded));
                 if (!_isDrainScheduled)
                 {
                     _isDrainScheduled = true;
@@ -121,7 +125,7 @@ namespace XMAT
         {
             for (var index = 0; index < _batchSize; index++)
             {
-                Action action;
+                PendingAction pending;
                 lock (_syncRoot)
                 {
                     if (_pendingActions.Count == 0)
@@ -131,12 +135,12 @@ namespace XMAT
                         return;
                     }
 
-                    action = _pendingActions.Dequeue();
+                    pending = _pendingActions.Dequeue();
                 }
 
                 try
                 {
-                    action();
+                    pending.Action();
                 }
                 catch (Exception ex)
                 {
@@ -169,20 +173,40 @@ namespace XMAT
 
         private void FailDrain(Exception exception)
         {
+            PendingAction[] dropped;
             lock (_syncRoot)
             {
                 _isAccepting = false;
                 _isDrainScheduled = false;
+                dropped = _pendingActions.ToArray();
                 _pendingActions.Clear();
                 _drained?.TrySetException(exception);
             }
+
+            foreach (PendingAction pending in dropped)
+            {
+                if (pending.Discarded == null)
+                {
+                    continue;
+                }
+                try
+                {
+                    pending.Discarded();
+                }
+                catch (Exception ex)
+                {
+                    _errorHandler?.Invoke(ex);
+                }
+            }
         }
+
+        private readonly record struct PendingAction(Action Action, Action Discarded);
 
         private readonly object _syncRoot = new();
         private readonly Dispatcher _dispatcher;
         private readonly int _batchSize;
         private readonly Action<Exception> _errorHandler;
-        private readonly Queue<Action> _pendingActions = new();
+        private readonly Queue<PendingAction> _pendingActions = new();
         private bool _isAccepting;
         private bool _isDrainScheduled;
         private TaskCompletionSource _drained;

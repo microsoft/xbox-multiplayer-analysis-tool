@@ -29,11 +29,13 @@ namespace XMAT.Tests.Proxy
             SqLtDatabase database,
             IDataTable table,
             WebServiceDeviceCaptureController controller,
+            WebServiceProxy proxy,
             ushort port)
         {
             _database = database;
             _table = table;
             Controller = controller;
+            Proxy = proxy;
             Port = port;
             Controller.LogObserver = (level, message) =>
             {
@@ -45,10 +47,29 @@ namespace XMAT.Tests.Proxy
         }
 
         internal WebServiceDeviceCaptureController Controller { get; }
+        internal WebServiceProxy Proxy { get; }
         internal ushort Port { get; }
         internal IReadOnlyCollection<string> Warnings => _warnings;
 
         internal static async Task<LiveProxyCapture> StartAsync(
+            X509Certificate2 certificate,
+            Func<HttpMessageHandler> upstream = null)
+        {
+            LiveProxyCapture capture = Create(certificate, upstream);
+            try
+            {
+                await capture.Controller.StartProxyAsync(false);
+            }
+            catch
+            {
+                await capture.DisposeAsync();
+                throw;
+            }
+            return capture;
+        }
+
+        // The capture tab before its first start.
+        internal static LiveProxyCapture Create(
             X509Certificate2 certificate,
             Func<HttpMessageHandler> upstream = null)
         {
@@ -76,9 +97,7 @@ namespace XMAT.Tests.Proxy
             typeof(WebServiceDeviceCaptureController)
                 .GetField("_dataTable", BindingFlags.Instance | BindingFlags.NonPublic)
                 .SetValue(controller, table);
-            var capture = new LiveProxyCapture(database, table, controller, controller.Port);
-            await controller.StartProxyAsync(false);
-            return capture;
+            return new LiveProxyCapture(database, table, controller, proxy, controller.Port);
         }
 
         internal async Task EnableResponseScriptAsync(string script)

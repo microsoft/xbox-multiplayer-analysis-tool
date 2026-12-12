@@ -23,6 +23,7 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Proxy;
 using XMAT.XboxLiveCaptureAnalysis;
 using Web = XMAT.WebServiceCapture.WebServiceCaptureMethod;
 
@@ -111,6 +112,71 @@ namespace XMAT.ApplicationServices
                 cancellationToken.ThrowIfCancellationRequested();
                 return Task.FromResult(_model.GetDesktopInvestigationReports());
             });
+
+        // Metadata/queue read takes no database lease and does not require stopped capture.
+        public Task<CaptureBreakpointState> GetBreakpointsAsync(
+            Guid sourceId, Guid captureId, CancellationToken cancellationToken = default) =>
+            InvokeAsync(async () =>
+            {
+                var source = (await _queries.GetSourcesAsync(cancellationToken)).SingleOrDefault(source => source.Id == sourceId)
+                    ?? throw new CaptureDataException(CaptureDataError.SourceChanged);
+                cancellationToken.ThrowIfCancellationRequested();
+                // Checked after the wait: the capture must still be registered with this active source.
+                var context = source.Kind != QuerySourceKind.Active ? null : _model.CaptureDeviceContexts.FirstOrDefault(
+                    context => _model.CaptureCatalog.DescribeTarget(context).Id == captureId &&
+                        _model.HasInvestigationSource(context, sourceId));
+                if (context == null)
+                    throw new CaptureDataException(CaptureDataError.DetailNotFound);
+                return DescribeBreakpoints(sourceId, _model.CaptureCatalog.DescribeTarget(context), context, _model.IsHeadless);
+            });
+
+        private static CaptureBreakpointState DescribeBreakpoints(
+            Guid sourceId, CaptureDescriptor target, ICaptureDeviceContext context, bool headless)
+        {
+            var proxy = context.CaptureController as WebServiceDeviceCaptureController;
+            var settings = proxy?.Breakpoints.Snapshot();
+            bool localTestCapture = settings?.Configuration.LocalTestCapture == true;
+            CaptureBreakpointUnsupportedReason? reason =
+                proxy == null ? CaptureBreakpointUnsupportedReason.UnsupportedCapture :
+                context.IsReadOnly ? CaptureBreakpointUnsupportedReason.ReadOnlyCapture :
+                context.DeviceType != DeviceType.GenericProxyDevice ? CaptureBreakpointUnsupportedReason.UnsupportedDevice :
+                headless ? CaptureBreakpointUnsupportedReason.NoOperator :
+                null;
+            if (reason != null)
+                return State(CaptureBreakpointAvailability.Unsupported, null, null, null, null, null, []);
+
+            if (settings.Operator is BreakpointOperator run)
+            {
+                // Revoked snapshots expose no decidable pauses.
+                IReadOnlyList<BreakpointPauseSummary> pending = settings.IsRevoked ? [] : run.Summaries();
+                return State(settings.IsRevoked ? CaptureBreakpointAvailability.Revoked : CaptureBreakpointAvailability.Armed,
+                    Stage(run.Stage), settings.ListeningEndpoint, run.Capacity, run.ByteLimit,
+                    (int)Math.Ceiling(run.MaximumPause.TotalSeconds),
+                    pending.Select(pause => new CaptureBreakpointPause(pause.RequestNumber, pause.BodyBytes, pause.ExpiresInSeconds))
+                        .ToArray());
+            }
+
+            string endpoint = proxy.IsRunning && localTestCapture ? $"127.0.0.1:{proxy.Port}" : null;
+            return settings.Configuration.CanArm
+                ? State(CaptureBreakpointAvailability.Configured, Stage(settings.Configuration.Target.Stage), endpoint,
+                    BreakpointCoordinator.MaximumQueueCapacity, BreakpointCoordinator.MaximumRetainedBytes,
+                    (int)Math.Ceiling(BreakpointCoordinator.MaximumPauseDuration.TotalSeconds), [])
+                : State(CaptureBreakpointAvailability.NotConfigured, null, endpoint, null, null, null, []);
+
+            CaptureBreakpointState State(
+                CaptureBreakpointAvailability availability, CaptureBreakpointStage? stage, string listeningEndpoint,
+                int? capacity, long? byteLimit, int? maximumPauseSeconds, IReadOnlyList<CaptureBreakpointPause> pauses) =>
+                new(sourceId, target.Id, target.CaptureEpoch, availability, reason, localTestCapture, stage, listeningEndpoint,
+                    capacity, byteLimit, maximumPauseSeconds, pauses);
+        }
+
+        private static CaptureBreakpointStage Stage(BreakpointStage stage) => stage switch
+        {
+            BreakpointStage.Request => CaptureBreakpointStage.Request,
+            BreakpointStage.MockResponse => CaptureBreakpointStage.MockResponse,
+            BreakpointStage.OriginResponse => CaptureBreakpointStage.OriginResponse,
+            _ => throw new ArgumentOutOfRangeException(nameof(stage)),
+        };
 
         public Task<CaptureDataResult> OpenCompletedReportAsync(Guid reportId, CancellationToken cancellationToken = default) =>
             InvokeAsync(() =>

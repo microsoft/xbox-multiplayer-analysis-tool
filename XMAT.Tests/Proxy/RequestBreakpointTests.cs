@@ -7,6 +7,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Collections.Concurrent;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.Proxy.ResponseStreamingTests;
@@ -62,7 +63,7 @@ namespace XMAT.Tests.Proxy
                     limit.Token);
                 var pause = await queue.ReadNextAsync(limit.Token);
                 Assert.Equal(2, origin.Requests.Count);
-                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(pause.Id, resume: true));
                 using var resumed = await waiting;
                 Assert.Equal("origin-ok", await resumed.Content.ReadAsStringAsync(limit.Token));
             }
@@ -112,7 +113,7 @@ namespace XMAT.Tests.Proxy
                 var pause = await queue.ReadNextAsync(limit.Token);
                 Assert.Equal(0, pause.BodyBytes);
                 Assert.Single(origin.Requests);
-                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(pause.Id, resume: true));
 
                 using (var response = await waiting)
                 {
@@ -164,15 +165,15 @@ namespace XMAT.Tests.Proxy
                 using (var response = await client.SendAsync(saturated, limit.Token))
                     Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
                 Assert.Single(origin.Requests);
-                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(pause.Id, resume: true));
                 using (var response = await waiting) Assert.Equal(HttpStatusCode.OK, response.StatusCode);
-                Assert.False(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.NotPending, queue.Decide(pause.Id, resume: true));
                 Assert.Equal("synthetic-body"u8.ToArray(), origin.Requests.Last().Body);
 
                 using var denied = NewRequest(HttpMethod.Post, url, version);
                 var rejected = client.SendAsync(denied, limit.Token);
                 var next = await queue.ReadNextAsync(limit.Token);
-                Assert.True(queue.TryDecide(next.Id, resume: false));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(next.Id, resume: false));
                 using (var response = await rejected) Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
                 proxy.AutoResponder.Add(new AutoResponderRule(url, "*", 401, "", "", 0));
                 using (var mock = NewRequest(HttpMethod.Get, url, version))
@@ -228,7 +229,7 @@ namespace XMAT.Tests.Proxy
                     Assert.Equal(HttpStatusCode.ServiceUnavailable, saturated.StatusCode);
                 Assert.False(waiting.IsCompleted);
                 Assert.DoesNotContain(committed, entry => entry.Request == pause.RequestNumber);
-                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(pause.Id, resume: true));
                 using var resumed = await waiting;
                 Assert.Equal(HttpStatusCode.Created, resumed.StatusCode);
                 Assert.Equal(body, await resumed.Content.ReadAsStringAsync(limit.Token));
@@ -237,7 +238,7 @@ namespace XMAT.Tests.Proxy
                 using var second = NewRequest(HttpMethod.Post, url, version);
                 var rejected = client.SendAsync(second, limit.Token);
                 var next = await queue.ReadNextAsync(limit.Token);
-                Assert.True(queue.TryDecide(next.Id, resume: false));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(next.Id, resume: false));
                 using var aborted = await rejected;
                 Assert.Equal(HttpStatusCode.Forbidden, aborted.StatusCode);
                 Assert.False(aborted.Headers.Contains("X-Sample"));
@@ -249,7 +250,7 @@ namespace XMAT.Tests.Proxy
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
                 await DroppedRequests.AssertClosedWithoutReplyAsync(stopping, version, proxyStopping: true);
-                Assert.False(queue.TryDecide(stale.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.RunEnded, queue.Decide(stale.Id, resume: true));
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(3, committed.Count);
                 Assert.Equal(ResponseIntervention.ForAutoResponder(rule.Id),
@@ -312,14 +313,14 @@ namespace XMAT.Tests.Proxy
                     Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
                 Assert.False(waiting.IsCompleted);
                 Assert.Empty(written);
-                Assert.True(queue.TryDecide(pause.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(pause.Id, resume: true));
                 using (var response = await waiting)
                     Assert.Equal("after-policy", await response.Content.ReadAsStringAsync(limit.Token));
 
                 using var second = NewRequest(HttpMethod.Post, url, version);
                 var rejecting = client.SendAsync(second, limit.Token);
                 var rejected = await queue.ReadNextAsync(limit.Token);
-                Assert.True(queue.TryDecide(rejected.Id, resume: false));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, queue.Decide(rejected.Id, resume: false));
                 using (var response = await rejecting)
                 {
                     Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
@@ -338,7 +339,7 @@ namespace XMAT.Tests.Proxy
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
                 await DroppedRequests.AssertClosedWithoutReplyAsync(stopping, version, proxyStopping: true);
-                Assert.False(queue.TryDecide(stale.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.RunEnded, queue.Decide(stale.Id, resume: true));
                 Assert.Equal(0, queue.ActiveCount);
                 Assert.Equal(6, origin.Requests.Count);
                 Assert.Equal(5, policy.Count);
@@ -419,21 +420,21 @@ namespace XMAT.Tests.Proxy
                     disconnected.Close();
                     using var disconnectLimit = new CancellationTokenSource(TimeSpan.FromSeconds(1));
                     while (queue.ActiveCount != 0) await Task.Delay(10, disconnectLimit.Token);
-                    Assert.False(queue.TryDecide(lost.Id, resume: true));
+                    Assert.Equal(BreakpointDecisionStatus.NotPending, queue.Decide(lost.Id, resume: true));
                 }
                 var stopping = client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token);
                 var stale = await queue.ReadNextAsync(limit.Token);
                 await proxy.StopProxyAsync().WaitAsync(limit.Token);
                 await DroppedRequests.AssertClosedWithoutReplyAsync(stopping);
-                Assert.False(queue.TryDecide(stale.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.RunEnded, queue.Decide(stale.Id, resume: true));
                 Assert.Equal(originResponse ? 3 : 0, origin.Requests.Count);
 
                 await using var fresh = new BreakpointCoordinator(url, stage: stage);
                 await proxy.StartProxyAsync(Options(port, fresh, log), limit.Token);
                 var secondRun = client.PostAsync(url, null, limit.Token);
                 var current = await fresh.ReadNextAsync(limit.Token);
-                Assert.False(fresh.TryDecide(stale.Id, resume: true));
-                Assert.True(fresh.TryDecide(current.Id, resume: false));
+                Assert.Equal(BreakpointDecisionStatus.NotPending, fresh.Decide(stale.Id, resume: true));
+                Assert.Equal(BreakpointDecisionStatus.Accepted, fresh.Decide(current.Id, resume: false));
                 using var aborted = await secondRun;
                 Assert.Equal(HttpStatusCode.Forbidden, aborted.StatusCode);
                 Assert.Equal(originResponse ? 4 : 0, origin.Requests.Count);

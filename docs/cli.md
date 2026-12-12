@@ -173,7 +173,9 @@ budget it returns a local 503 rather than silently forwarding. The capture recor
 `breakpoint-aborted`, `breakpoint-expired` or `breakpoint-limit`. Other URLs still follow normal capture policy.
 EOF (Ctrl+Z or Ctrl+D), Ctrl+C, or failure to write a required terminal notice cancels capture and publishes
 nothing. Normal duration expiry saves the capture but immediately invalidates pending decisions; it does not
-release pending requests. Redirected input or standard error is refused before listening.
+release pending requests. When the capture ends, XMAT closes each paused request without a reply and forwards none
+of them. Some clients resend such a request by themselves, usually one without a body, so treat a resend as a new
+request. Redirected input or standard error is refused before listening.
 This command does not edit traffic or expose an agent control endpoint.
 
 To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` in place
@@ -186,7 +188,8 @@ Use `--break-origin-response URL` to pause a **buffered origin reply** after res
 before XMAT writes its final headers. **The origin already received the request; abort does not undo it.**
 Resume writes the accepted reply; abort replaces it with an empty local 403. Timeout and saturation send the
 same local errors as request breakpoints. XMAT records the reply after a successful local write, not proof of
-receipt by the client. Stopping while paused leaves the request incomplete. Streams (including bodies over
+receipt by the client. Stopping while paused closes the request without a reply although the origin already
+received it; a client that resends it can make the origin receive it again. Streams (including bodies over
 the capture limit), mocks, opaque tunnels, WebSockets and native HTTP/3 are not paused. Choose one breakpoint mode.
 
 Capture failures use stable codes and never echo paths or values:

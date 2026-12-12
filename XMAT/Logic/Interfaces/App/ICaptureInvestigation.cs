@@ -15,6 +15,9 @@ namespace XMAT.SharedInterfaces
         Task<IReadOnlyList<CaptureWebSocketAvailability>> GetWebSocketsAsync(
             Guid sourceId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<CaptureWebSocketAvailability>>(Array.Empty<CaptureWebSocketAvailability>());
+        Task<CaptureBreakpointState> GetBreakpointsAsync(
+            Guid sourceId, Guid captureId, CancellationToken cancellationToken = default) =>
+            Task.FromException<CaptureBreakpointState>(new CaptureDataException(CaptureDataError.UnsupportedData));
         Task<IReadOnlyList<CaptureCompletedReportDescriptor>> GetCompletedReportsAsync(
             CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<CaptureCompletedReportDescriptor>>(Array.Empty<CaptureCompletedReportDescriptor>());

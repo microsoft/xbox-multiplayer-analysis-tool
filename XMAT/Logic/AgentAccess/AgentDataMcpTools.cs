@@ -33,6 +33,8 @@ namespace XMAT.AgentAccess
                 "xmat_get_finding_evidence", "AGENT_TOOL_FINDING_EVIDENCE", true),
             AgentMcpTools.Tool((Func<Guid, string, CancellationToken, Task<CallToolResult>>)WebSocketsAsync,
                 "xmat_list_websocket_captures", "DATA_TOOL_WEBSOCKETS", true),
+            AgentMcpTools.Tool((Func<Guid, Guid, CancellationToken, Task<CallToolResult>>)BreakpointsAsync,
+                "xmat_get_breakpoints", "DATA_TOOL_BREAKPOINTS", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDetailKind, long, string, CancellationToken, Task<CallToolResult>>)DetailsAsync,
                 "xmat_get_data_details", "DATA_TOOL_DETAILS", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDetailKind, long, long, int, long, int, CancellationToken, Task<CallToolResult>>)DetailValueAsync,
@@ -88,6 +90,9 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> WebSocketsAsync(Guid sourceId, string cursor = null, CancellationToken cancellationToken = default) =>
             wrap(() => application.ListWebSocketsAsync(session, sourceId, cursor, cancellationToken));
+
+        private Task<CallToolResult> BreakpointsAsync(Guid sourceId, Guid captureId, CancellationToken cancellationToken = default) =>
+            wrap(() => application.GetBreakpointsAsync(session, sourceId, captureId, cancellationToken));
 
         private Task<CallToolResult> DetailsAsync(
             Guid resultId, CaptureDetailKind kind, long itemId, string cursor = null, CancellationToken cancellationToken = default) =>

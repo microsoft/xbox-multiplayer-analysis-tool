@@ -288,19 +288,19 @@ namespace XMAT.Cli
                         $"{option} requires a local interactive terminal for both input and standard error.");
                     return report;
                 }
-                BreakpointCoordinator queue;
-                try { queue = new BreakpointCoordinator(request.BreakpointUrl, stage: request.BreakpointStage); }
-                catch (ArgumentException)
+                if (!BreakpointTarget.TryCreate(request.BreakpointUrl, request.BreakpointStage, out BreakpointTarget breakpoint))
                 {
                     report.Fail(CliExitCodes.Usage, "cli.usage.invalid-value",
                         $"{option} requires an exact HTTP(S) loopback IP URL without credentials, query or fragment.");
                     return report;
                 }
+                var queue = new BreakpointCoordinator(breakpoint);
                 await using (queue)
                 using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
+                    await using var target = new BreakpointOperator(queue);
                     var context = new OperationContext(progress: new ReadyProgress(console.Error, lifetime));
-                    Task terminal = CliBreakpointOperator.RunAsync(queue, console, lifetime);
+                    Task terminal = CliBreakpointOperator.RunAsync(target, console, lifetime);
                     try
                     {
                         result = await new CaptureProxyOperation(queue).ExecuteAsync(capture, context, lifetime.Token).ConfigureAwait(false);

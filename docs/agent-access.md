@@ -251,6 +251,21 @@ On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `
 `BreakpointLimit`, `AutoResponderDrop`, or `AutoResponderReset`. `Unknown` means missing or unrecognized metadata, not an origin response.
 The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
 
+`xmat_get_breakpoints` reads one capture's breakpoints with exact-source SummaryRead: whether it is a
+local test capture that listens on 127.0.0.1 only, whether pausing is `NotConfigured`, `Configured`,
+`Armed` or `Revoked`, the queue limits and the pending pauses as request number, body bytes and seconds
+until they expire. Request numbers count from 1 in each start of the capture. It never returns pause IDs,
+URLs, methods, headers or bodies, and no tool resumes or aborts a pause: the person at the desktop decides.
+A capture that cannot pause reports `Unsupported` with a reason: `UnsupportedCapture` for a capture that is
+not a Web Proxy capture, `ReadOnlyCapture` for an imported one, `UnsupportedDevice` for a device other
+than a generic device, and `NoOperator` on a headless host, which shows no pauses. `count` is the full number
+of pending pauses, and `truncated` says the response row or byte limit cut the list. `Revoked` means the
+desktop could no longer show the pauses: until the capture stops, paused requests and later matches at the
+paused stage are closed without a response. Request and mock-response pauses never reach the origin, but at
+the `OriginResponse` stage the origin has already received each matching request, and revocation does not
+undo its effects. For a local test capture, `xmat_get_proxy_options` reports `localTestCapture` and offers
+only `127.0.0.1` as its source address.
+
 ## Tool categories, paging and ownership
 
 After connecting, call `xmat_get_session` and discover the server's live schemas. The MCP schema is
@@ -263,6 +278,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Discover captures and schema | `xmat_list_sources`, `xmat_list_captures`, `xmat_describe_schema`, `xmat_list_resources` |
 | Search and analyze evidence | `xmat_search_captures`, `xmat_get_data_page`, `xmat_get_data_details`, `xmat_run_analysis`, `xmat_get_finding_evidence` |
 | Preview AutoResponder match order and action offline | `xmat_preview_autoresponder` |
+| Inspect the breakpoint pauses of a local test capture | `xmat_get_breakpoints` |
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
 | Open, save or import capture data | `xmat_open_capture`, `xmat_load_capture`, `xmat_save_capture`, `xmat_import_saz`, `xmat_import_etl`, `xmat_clear_capture` |
