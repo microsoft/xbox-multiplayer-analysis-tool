@@ -167,7 +167,7 @@ namespace XMAT.Tests.Operations.Export
             string source = directory.PathOf("source.saz");
             string native = directory.PathOf("saved.xmatcap");
             string sanitized = directory.PathOf("sanitized.saz");
-            string[] reasons = ["breakpoint-aborted", "breakpoint-expired", "breakpoint-limit"];
+            string[] reasons = ["breakpoint-aborted", "breakpoint-expired", "breakpoint-limit", "breakpoint-revoked"];
             var records = reasons.Select((reason, index) =>
             {
                 var row = ProcessCaptures.ExportRecord(index + 1);

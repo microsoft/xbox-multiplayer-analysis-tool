@@ -44,6 +44,8 @@ namespace XMAT.Operations.Captures
 
         internal bool IsLost => Volatile.Read(ref _isLost) != 0;
 
+        internal bool IsRevoked => _queue.IsRevoked;
+
         internal BreakpointOperatorView Snapshot()
         {
             BreakpointQueueSnapshot snapshot = _queue.SnapshotForOperator();

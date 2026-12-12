@@ -8,9 +8,7 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
-    // What a breakpoint pauses: one exact HTTP(S) URL on a loopback IP address, without a query, at one stage. The
-    // terminal, the desktop's configuration and the coordinator all validate through here, so each holds the same
-    // canonical URL.
+    // Canonical exact loopback HTTP(S) target and stage, without credentials, query, or fragment.
     internal sealed record BreakpointTarget
     {
         private BreakpointTarget(string url, BreakpointStage stage)
@@ -51,6 +49,7 @@ namespace XMAT.WebServiceCapture.Proxy
         internal static BreakpointTarget Create(string url, BreakpointStage stage, string parameterName) =>
             TryCreate(url, stage, out BreakpointTarget target)
                 ? target
-                : throw new ArgumentException("Use an exact loopback IP URL without a query.", parameterName);
+                : throw new ArgumentException(
+                    "Use an exact loopback IP URL without credentials, a query or a fragment.", parameterName);
     }
 }

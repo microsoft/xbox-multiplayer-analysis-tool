@@ -117,10 +117,11 @@ namespace XMAT.Tests.Proxy
             ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
         });
 
-        internal IDataRecord RowFor(string path) => Assert.Single(
-            _table.Dataset.DataRecords,
-            record => record.Str(WebServiceCaptureMethod.FieldKey_RequestPath)
-                .EndsWith(path, StringComparison.Ordinal));
+        internal IDataRecord RowFor(string path) => Assert.Single(RowsFor(path));
+
+        internal IReadOnlyList<IDataRecord> RowsFor(string path) => _table.Dataset.DataRecords
+            .Where(record => record.Str(WebServiceCaptureMethod.FieldKey_RequestPath).EndsWith(path, StringComparison.Ordinal))
+            .ToList();
 
         // Best effort: a failed test still stops its proxy, and the cleanup never hides the test's own failure: a stop that
         // fails is only traced. The database is disposed last, whatever happened.

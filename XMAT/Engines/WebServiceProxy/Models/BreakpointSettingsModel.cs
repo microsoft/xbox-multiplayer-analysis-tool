@@ -19,9 +19,10 @@ namespace XMAT.WebServiceCapture.Models
         internal bool CanArm => PauseEnabled && LocalTestCapture && Target != null;
     }
 
-    // A capture's breakpoints as one reading.
+    // Atomic breakpoint configuration and latest armed-run view.
     internal sealed record BreakpointSettingsSnapshot(
-        BreakpointConfiguration Configuration, BreakpointOperator Operator, string ListeningEndpoint, bool IsRevoked)
+        BreakpointConfiguration Configuration, BreakpointOperator Operator, string ListeningEndpoint, bool IsRevoked,
+        BreakpointOperatorView View)
     {
         internal bool IsArmed => Operator != null && !IsRevoked;
     }
@@ -52,7 +53,7 @@ namespace XMAT.WebServiceCapture.Models
 
         internal BreakpointSettingsSnapshot Snapshot()
         {
-            lock (_gate) return new(_configuration, _operator, _listeningEndpoint, _revoked);
+            lock (_gate) return new(_configuration, _operator, _listeningEndpoint, _revoked, _view);
         }
 
         internal bool SetConfiguration(BreakpointConfiguration configuration)

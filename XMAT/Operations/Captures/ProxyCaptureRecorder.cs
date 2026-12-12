@@ -69,7 +69,7 @@ namespace XMAT.Operations.Captures
             // As in the GUI, web requests are attributed to the capture device so analysis counts them as one console.
             proxy.ReceivedWebRequest += (_, args) =>
                 args.AcceptRequest &= RecordRequest(args.Request, args.Timestamp, args.ConnectionID, DeviceName);
-            proxy.AutoResponderIntervention += (_, args) =>
+            proxy.RequestIntervention += (_, args) =>
                 args.CaptureSucceeded &= RecordRequestIntervention(args.Request, args.Intervention);
             // Terminal events also complete streams during shutdown; progress snapshots would double-charge prefixes.
             proxy.ReceivedWebResponse += (_, args) =>
@@ -130,14 +130,14 @@ namespace XMAT.Operations.Captures
         {
             string value = intervention.ToStoredValue();
             if (string.IsNullOrEmpty(value))
-                throw new InvalidOperationException("AutoResponder action provenance is invalid.");
+                throw new InvalidOperationException("The reason XMAT ended the request is invalid.");
             using var command = _connection.CreateCommand();
             command.CommandText = $"UPDATE {WebServiceCaptureMethod.TableName} SET " +
                 $"\"{WebProxyCaptureSchema.ResponseInterventionField}\"=$intervention WHERE id=$id";
             command.Parameters.AddWithValue("$intervention", value);
             command.Parameters.AddWithValue("$id", request.RequestNumber);
             if (command.ExecuteNonQuery() != 1)
-                throw new InvalidOperationException("AutoResponder request row is missing.");
+                throw new InvalidOperationException("The ended request's row is missing.");
         });
 
         private bool RecordRequest(ClientRequest request, DateTime timestamp, int connection, string clientIp) => Guard(() =>

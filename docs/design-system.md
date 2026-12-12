@@ -283,10 +283,11 @@ files of their own as they are worked on.
 
 ## The design system app
 
-The design system app, `XMAT.DesignSystem`, has a page for each foundation and component, listed under their sections:
-**Foundations**, such as color, read from the files that define them, and **Components**, with what each is for, the
-files that define it, and examples of it in the states it can be set to, such as disabled, checked or running. Each
-page ends with its rules. Hover, press and keyboard focus show live. The search above the list finds pages and their
+The design system app, `XMAT.DesignSystem`, has a page for each foundation, component and pattern, listed under their
+sections: **Foundations**, such as color, read from the files that define them; **Components**, with what each is for,
+the files that define it, and examples of it in the states it can be set to, such as disabled, checked or running; and
+**Patterns**, such as paused requests, which show one of XMAT's views in each of its states. Pages end with their rules,
+when they have any. Hover, press and keyboard focus show live. The search above the list finds pages and their
 sections by name, style or rule; Ctrl+F moves to it. The settings above a page preview it in Light or Dark, in a
 Windows contrast theme, and with Comfort view on or off. The app runs from source and isn't part of XMAT's release
 build. Run it from the repository root:
@@ -308,7 +309,8 @@ Pages are XAML files in [`XMAT.DesignSystem/Stories`](../XMAT.DesignSystem/Stori
    `ds:StoryExample` for each state, with a `Caption`. Build examples the way views do, so a page shows how to use
    the component. XMAT's controls are in `clr-namespace:XMAT;assembly=XboxMultiplayerAnalysisTool`. A foundation
    page builds its examples from the files that define the foundation, as the Color page reads the themes, so it
-   can't fall behind them.
+   can't fall behind them. A pattern page shows the real view, built from made-up data with nothing live, such as a
+   running proxy or the real clock, so its pictures are the same on every run.
 4. End with a `ds:StoryRules` holding the page's rules, as [Rules](#rules) describes.
 5. Take the new look's resources with `DynamicResource`. A page loads before it joins the window that holds them, so
    a `StaticResource` wouldn't find them.

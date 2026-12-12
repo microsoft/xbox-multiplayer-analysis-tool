@@ -1,0 +1,108 @@
+<UserControl x:Class="XMAT.WebServiceCapture.BreakpointsView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:app="clr-namespace:XMAT"
+             x:Name="Control"
+             Loaded="View_Loaded" Unloaded="View_Unloaded">
+  <UserControl.Resources>
+    <BooleanToVisibilityConverter x:Key="visibleWhen"/>
+
+    <!-- Original-light uses body text because its warning orange is too faint on white. -->
+    <Style x:Key="OriginNoteStyle" TargetType="TextBlock">
+      <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsNewLook, Source={x:Static app:LookState.Current}}" Value="True">
+          <Setter Property="Foreground" Value="{DynamicResource WarningTextBrush}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </UserControl.Resources>
+  <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
+    <StackPanel Margin="{app:Look NewToken=PanelPadding, Original=8}">
+      <TextBlock x:Name="SetupHeading" Style="{DynamicResource SectionTitleStyle}" TextWrapping="Wrap"
+                 Margin="{app:Look NewToken=HeadingDescriptionGap, Original='0,0,0,4'}"/>
+      <TextBlock x:Name="UnsupportedText" TextWrapping="Wrap" Text="{Binding Presenter.UnsupportedText, ElementName=Control}"
+                 Visibility="{Binding Presenter.IsUnsupported, ElementName=Control, Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}"
+                 Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+      <CheckBox x:Name="LocalTestBox" IsChecked="{Binding Presenter.DraftLocalTest, ElementName=Control, Mode=TwoWay}"
+                IsEnabled="{Binding Presenter.CanEditLocalTest, ElementName=Control, FallbackValue=False}">
+        <TextBlock x:Name="LocalTestLabel" TextWrapping="Wrap"/>
+      </CheckBox>
+      <CheckBox x:Name="PauseBox" IsChecked="{Binding Presenter.DraftPause, ElementName=Control, Mode=TwoWay}"
+                IsEnabled="{Binding Presenter.IsSetupEnabled, ElementName=Control, FallbackValue=False}"
+                Margin="{app:Look NewToken='0,SpaceXS,0,SpaceS', Original='0,4,0,6'}">
+        <TextBlock x:Name="PauseLabel" TextWrapping="Wrap"/>
+      </CheckBox>
+      <TextBlock x:Name="StageLabel"/>
+      <ComboBox x:Name="StageBox" SelectedIndex="{Binding Presenter.DraftStageIndex, ElementName=Control, Mode=TwoWay}"
+                IsEnabled="{Binding Presenter.IsSetupEnabled, ElementName=Control, FallbackValue=False}"
+                AutomationProperties.LabeledBy="{Binding ElementName=StageLabel}"
+                Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}">
+        <ComboBox.ItemTemplate>
+          <DataTemplate>
+            <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+          </DataTemplate>
+        </ComboBox.ItemTemplate>
+      </ComboBox>
+      <TextBlock x:Name="UrlLabel"/>
+      <TextBox x:Name="UrlBox" Text="{Binding Presenter.DraftUrl, ElementName=Control, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+               IsEnabled="{Binding Presenter.IsSetupEnabled, ElementName=Control, FallbackValue=False}"
+               AutomationProperties.LabeledBy="{Binding ElementName=UrlLabel}"
+               Margin="{app:Look NewToken=HeadingDescriptionGap, Original='0,0,0,4'}"/>
+      <TextBlock x:Name="UrlHint" TextWrapping="Wrap" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+      <WrapPanel>
+        <Button x:Name="ApplyButton" Click="Apply_Click"
+                IsEnabled="{Binding Presenter.CanApply, ElementName=Control, FallbackValue=False}"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="RevertButton" Click="Revert_Click"
+                IsEnabled="{Binding Presenter.CanRevert, ElementName=Control, FallbackValue=False}"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+      </WrapPanel>
+      <TextBlock x:Name="DraftStateText" TextWrapping="Wrap" Text="{Binding Presenter.DraftStateText, ElementName=Control}"
+                 Visibility="{Binding Presenter.CanApply, ElementName=Control, Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}"/>
+      <TextBlock x:Name="CommittedText" TextWrapping="Wrap" Text="{Binding Presenter.CommittedText, ElementName=Control}"
+                 Visibility="{Binding Presenter.IsSupported, ElementName=Control, Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}"
+                 Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+
+      <!-- Status announces run changes; the toolbar announces pause counts. -->
+      <TextBlock x:Name="QueueHeading" Style="{DynamicResource SectionTitleStyle}" TextWrapping="Wrap"
+                 Margin="{app:Look NewToken='0,SpaceL,0,SpaceXS', Original='0,12,0,4'}"/>
+      <TextBlock x:Name="StatusText" TextWrapping="Wrap" Text="{Binding Presenter.StatusText, ElementName=Control}"
+                 app:LiveRegion.Mode="Polite"/>
+      <TextBlock x:Name="QueueText" TextWrapping="Wrap" Text="{Binding Presenter.QueueText, ElementName=Control}"
+                 Visibility="{Binding Presenter.IsArmed, ElementName=Control, Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}"
+                 Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+      <TextBlock x:Name="OriginNote" TextWrapping="Wrap" Text="{Binding Presenter.OriginNoteText, ElementName=Control}"
+                 Style="{StaticResource OriginNoteStyle}"
+                 Visibility="{Binding Presenter.HasOriginNote, ElementName=Control, Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}"
+                 Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+      <DataGrid x:Name="PauseGrid" ItemsSource="{Binding Presenter.Rows, ElementName=Control}"
+                AutoGenerateColumns="False" IsReadOnly="True" GridLinesVisibility="None" HeadersVisibility="Column"
+                SelectionMode="Single" SelectionUnit="FullRow" CanUserSortColumns="False" CanUserAddRows="False"
+                CanUserDeleteRows="False" CanUserReorderColumns="False" MinHeight="120"
+                ColumnHeaderStyle="{DynamicResource MessageGridHeaderStyle}"
+                SelectionChanged="PauseGrid_SelectionChanged" LoadingRow="PauseGrid_LoadingRow"
+                PreviewMouseWheel="PauseGrid_PreviewMouseWheel"
+                Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}">
+        <!-- Horizontal scrolling preserves intrinsically sized columns. -->
+        <DataGrid.Columns>
+          <DataGridTextColumn x:Name="NumberColumn" Binding="{Binding RequestNumber}" Width="Auto"/>
+          <DataGridTextColumn x:Name="StageColumn" Binding="{Binding StageText}" Width="Auto"/>
+          <DataGridTextColumn x:Name="MethodColumn" Binding="{Binding Method}" Width="Auto"/>
+          <DataGridTextColumn x:Name="BodyColumn" Binding="{Binding BodySizeText}" Width="Auto"/>
+          <DataGridTextColumn x:Name="TimeLeftColumn" Binding="{Binding TimeLeftText}" Width="Auto"/>
+        </DataGrid.Columns>
+      </DataGrid>
+      <WrapPanel Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}">
+        <Button x:Name="ResumeButton" Click="Resume_Click" ToolTipService.ShowOnDisabled="True"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="AbortButton" Click="Abort_Click" ToolTipService.ShowOnDisabled="True"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="ShowRequestButton" Click="ShowRequest_Click" ToolTipService.ShowOnDisabled="True"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+      </WrapPanel>
+      <TextBlock x:Name="NoticeText" TextWrapping="Wrap" FontWeight="SemiBold" app:LiveRegion.Mode="Polite"
+                 Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}"/>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

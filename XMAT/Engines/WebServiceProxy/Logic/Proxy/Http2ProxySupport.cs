@@ -524,7 +524,7 @@ namespace XMAT.WebServiceCapture.Proxy
                             AutoResponderAction.Reset => ResponseIntervention.ForAutoResponderReset(failureRule.Id),
                             _ => throw new InvalidOperationException("The AutoResponder failure action is invalid."),
                         };
-                        if (!_proxy.RaiseAutoResponderIntervention(
+                        if (!_proxy.RaiseRequestIntervention(
                                 tunnel.ConnectionId, clientRequest, intervention, tunnel.ProcessContext, cancellationToken))
                         {
                             context.Abort();
@@ -544,7 +544,8 @@ namespace XMAT.WebServiceCapture.Proxy
                     {
                         var disposition = await _breakpoints.PauseAsync(clientRequest, uri, cancellationToken, mock).ConfigureAwait(false);
                         cancellationToken.ThrowIfCancellationRequested();
-                        if (disposition is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped)
+                        if (_proxy.EndsWithoutResponse(
+                                disposition, tunnel.ConnectionId, clientRequest, tunnel.ProcessContext, cancellationToken))
                         {
                             context.Abort();
                             return;
@@ -596,7 +597,8 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 var decision = await _breakpoints.PauseAsync(clientRequest, uri, cancellationToken).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (decision is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped)
+                if (_proxy.EndsWithoutResponse(
+                        decision, tunnel.ConnectionId, clientRequest, tunnel.ProcessContext, cancellationToken))
                 {
                     context.Abort();
                     return;
@@ -790,7 +792,12 @@ namespace XMAT.WebServiceCapture.Proxy
                     await CommitProxyResponseAsync(context, tunnel, request, rejection.Status, rejection.Reason,
                         rejection.Intervention).ConfigureAwait(false);
                 }
-                else context.Abort();
+                else
+                {
+                    // Refusal or shutdown ends only this stream without a response.
+                    _ = _proxy.EndsWithoutResponse(decision, tunnel.ConnectionId, request, tunnel.ProcessContext, ct);
+                    context.Abort();
+                }
                 return;
             }
             await WriteResponseAsync(context, tunnel.ConnectionId, response, declaredLength, ct).ConfigureAwait(false);

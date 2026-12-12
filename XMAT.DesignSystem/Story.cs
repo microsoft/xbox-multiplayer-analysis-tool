@@ -10,11 +10,8 @@ using System.Windows.Controls;
 
 namespace XMAT.DesignSystem
 {
-    // A page of the design system: a foundation of the new look, such as its colors, or one of its components, with the
-    // files that define it and examples of it. Pages are XAML files in XMAT.DesignSystem/Stories, so their examples read
-    // like the views that use them; hover, press and keyboard focus show live. StoryCatalog lists the pages. A page
-    // follows one outline, leaving out the parts that don't apply: when to use it (StoryUsage), its variants and states
-    // (StorySection), then its rules (StoryRules) with examples of following and breaking each.
+    // A design-system page: a foundation, component or pattern, its files and live examples. Pages follow one outline:
+    // usage (StoryUsage), variants and states (StorySection), then rules (StoryRules) with examples of each.
     public class Story : UserControl
     {
         // The sections of the design system, in the order the window lists them. Every page is in one.

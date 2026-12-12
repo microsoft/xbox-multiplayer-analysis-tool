@@ -14,7 +14,8 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
-    internal enum BreakpointWaitStatus { Resumed, Aborted, TimedOut, Cancelled, QueueFull, Stopped, AbortedByPolicy }
+    // Revoked means observers disappeared while capture continued; Stopped/Cancelled identify the ending owner.
+    internal enum BreakpointWaitStatus { Resumed, Aborted, TimedOut, Cancelled, QueueFull, Stopped, AbortedByPolicy, Revoked }
     internal enum BreakpointStage { Request, MockResponse, OriginResponse }
 
     internal static class BreakpointRejection
@@ -73,6 +74,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private long _version;
         private long _admitted;
         private bool _accepting = true;
+        private bool _revoked;
         private bool _claimed;
         private CancellationToken _captureEnding;
         private CancellationTokenRegistration _captureEndingRegistration;
@@ -107,6 +109,8 @@ namespace XMAT.WebServiceCapture.Proxy
         internal int Capacity => _capacity;
         internal long ByteLimit => _byteLimit;
         internal TimeSpan MaximumPause => _maximumPause;
+
+        internal bool IsRevoked { get { lock (_gate) return _revoked; } }
 
         internal bool Matches(string method, Uri uri, BreakpointStage stage = BreakpointStage.Request) =>
             Stage == stage && !string.Equals(method, "CONNECT", StringComparison.OrdinalIgnoreCase) &&
@@ -237,7 +241,10 @@ namespace XMAT.WebServiceCapture.Proxy
             Entry entry;
             lock (_gate)
             {
-                if (!_accepting || _captureEnding.IsCancellationRequested) return BreakpointWaitStatus.Stopped;
+                if (!_accepting || _captureEnding.IsCancellationRequested)
+                    return _revoked && !_captureEnding.IsCancellationRequested
+                        ? BreakpointWaitStatus.Revoked
+                        : BreakpointWaitStatus.Stopped;
                 if (cancellation.IsCancellationRequested) return BreakpointWaitStatus.Cancelled;
                 if (_active.Count >= _capacity || charge > _byteLimit - _reserved) return BreakpointWaitStatus.QueueFull;
                 var ended = new TaskCompletionSource<BreakpointWaitStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -345,17 +352,26 @@ namespace XMAT.WebServiceCapture.Proxy
             _changed = null;
         }
 
-        internal Task StopAcceptingAndDrainAsync(CancellationToken cancellationToken = default)
+        internal Task StopAcceptingAndDrainAsync(CancellationToken cancellationToken = default) =>
+            Close(revoke: false).WaitAsync(cancellationToken);
+
+        // Revocation drains pending pauses and rejects later waits until capture ends;
+        // an earlier stop remains authoritative.
+        internal Task RevokeAndDrainAsync() => Close(revoke: true);
+
+        private Task Close(bool revoke)
         {
             lock (_gate)
             {
+                bool revoking = revoke && _accepting && !_captureEnding.IsCancellationRequested;
+                _revoked |= revoking;
                 _accepting = false;
                 foreach (Entry entry in _active.Values)
-                    entry.Decision.TrySetResult(BreakpointWaitStatus.Cancelled);
+                    entry.Decision.TrySetResult(revoking ? BreakpointWaitStatus.Revoked : BreakpointWaitStatus.Cancelled);
                 Changed();
                 _captureEndingRegistration.Unregister();
                 if (_active.Count == 0) _drained.TrySetResult();
-                return _drained.Task.WaitAsync(cancellationToken);
+                return _drained.Task;
             }
         }
 

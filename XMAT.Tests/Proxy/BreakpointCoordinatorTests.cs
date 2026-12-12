@@ -100,7 +100,7 @@ namespace XMAT.Tests.Proxy
         }
 
         // Moves only when the test moves it; its one-shot timers fire only when the test fires them.
-        private sealed class ManualClock : TimeProvider
+        internal sealed class ManualClock : TimeProvider
         {
             private readonly object _gate = new();
             private readonly List<ManualTimer> _timers = [];
@@ -256,6 +256,57 @@ namespace XMAT.Tests.Proxy
                 await coordinator.PauseAsync(new ClientRequest(), Target, timeout.Token));
             Assert.Null(await coordinator.ReadNextAsync(timeout.Token));
             await coordinator.DisposeAsync();
+        }
+
+        [Fact]
+        public async Task ARevocationEndsPausesAsRevokedAndRefusesLaterWaitsAsRevokedUntilTheCaptureEnds()
+        {
+            await using var coordinator = new BreakpointCoordinator(Url);
+            using var ending = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            coordinator.ClaimForRun(System.Net.IPAddress.Loopback, ending.Token);
+            Task<BreakpointWaitStatus> waiting = coordinator.PauseAsync(new ClientRequest(), Target, limit.Token);
+            BreakpointPause pause = await coordinator.ReadNextAsync(limit.Token);
+
+            await coordinator.RevokeAndDrainAsync().WaitAsync(limit.Token);
+
+            Assert.Equal(BreakpointWaitStatus.Revoked, await waiting);
+            Assert.Equal(BreakpointWaitStatus.Revoked, await pause.Ended);
+            Assert.Equal(BreakpointDecisionStatus.RunEnded, coordinator.Decide(pause.Id, resume: true));
+            Assert.Equal(BreakpointWaitStatus.Revoked, await coordinator.PauseAsync(new ClientRequest(), Target, limit.Token));
+
+            // Closing the queue again changes nothing while the capture goes on; once it ends, later waits read as stopped.
+            await coordinator.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Revoked, await coordinator.PauseAsync(new ClientRequest(), Target, limit.Token));
+            ending.Cancel();
+            Assert.Equal(BreakpointWaitStatus.Stopped, await coordinator.PauseAsync(new ClientRequest(), Target, limit.Token));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ARevocationAfterAStopOrTheEndOfTheCaptureChangesNothing(bool captureEnded)
+        {
+            await using var coordinator = new BreakpointCoordinator(Url);
+            using var ending = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            coordinator.ClaimForRun(System.Net.IPAddress.Loopback, ending.Token);
+            Task<BreakpointWaitStatus> waiting = coordinator.PauseAsync(new ClientRequest(), Target, limit.Token);
+            BreakpointPause pause = await coordinator.ReadNextAsync(limit.Token);
+            if (captureEnded)
+            {
+                ending.Cancel();
+            }
+            else
+            {
+                await coordinator.StopAcceptingAndDrainAsync(limit.Token);
+            }
+
+            await coordinator.RevokeAndDrainAsync().WaitAsync(limit.Token);
+
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await pause.Ended);
+            Assert.Equal(BreakpointWaitStatus.Stopped, await coordinator.PauseAsync(new ClientRequest(), Target, limit.Token));
         }
 
         [Fact]

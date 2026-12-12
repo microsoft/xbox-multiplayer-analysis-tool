@@ -466,7 +466,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 AutoResponderAction.Reset => ResponseIntervention.ForAutoResponderReset(rule.Id),
                 _ => throw new InvalidOperationException("The AutoResponder failure action is invalid."),
             };
-            if (!_proxy.RaiseAutoResponderIntervention(
+            if (!_proxy.RaiseRequestIntervention(
                     connectionID, request, intervention, processContext, cancellationToken))
             {
                 connection.Abort(new ConnectionAbortedException("AutoResponder action provenance could not be recorded."));
@@ -510,7 +510,7 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 var decision = await _breakpoints.PauseAsync(clientRequest, uri, ct).ConfigureAwait(false);
                 ct.ThrowIfCancellationRequested();
-                if (decision is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped) return;
+                if (_proxy.EndsWithoutResponse(decision, connectionID, clientRequest, processContext, ct)) return;
                 if (decision != BreakpointWaitStatus.Resumed)
                 {
                     var rejection = BreakpointRejection.From(decision);
@@ -780,6 +780,10 @@ namespace XMAT.WebServiceCapture.Proxy
                 var rejection = BreakpointRejection.From(decision);
                 await WriteProxyErrorAsync(connectionID, clientStream, request, rejection.Status, rejection.Reason,
                     processContext, true, ct, rejection.Intervention).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = _proxy.EndsWithoutResponse(decision, connectionID, request, processContext, ct);
             }
             return false;
         }
@@ -1126,7 +1130,7 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 var disposition = await _breakpoints.PauseAsync(request, uri, cancellationToken, response).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
-                if (disposition is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped) return;
+                if (_proxy.EndsWithoutResponse(disposition, connectionId, request, processContext, cancellationToken)) return;
                 if (disposition != BreakpointWaitStatus.Resumed)
                 {
                     var rejection = BreakpointRejection.From(disposition);

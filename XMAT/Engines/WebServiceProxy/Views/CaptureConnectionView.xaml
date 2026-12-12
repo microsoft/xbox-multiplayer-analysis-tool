@@ -21,6 +21,7 @@
         <local:ProcessDisplayConverter x:Key="processDisplayConverter" />
         <local:ResponseCaptureNoticeConverter x:Key="responseCaptureNoticeConverter" />
         <local:AutoResponderTabHeaderConverter x:Key="autoResponderTabHeaderConverter" />
+        <local:CaptureStartLabelConverter x:Key="captureStartLabelConverter" />
         <!-- Filled for the right-clicked or focused row when it opens. -->
         <ContextMenu x:Key="HostListRowMenu"
                      Background="{DynamicResource MenuBackgroundBrush}"
@@ -66,13 +67,11 @@
             <ColumnDefinition Width="*"/>
         </Grid.ColumnDefinitions>
 
-        <!-- The toolbar's row. In the new look it spans both panes: the toolbar's actions, then the capture's network
-             shaping in the width they leave, so the status trims rather than covers them. The original look's toolbar spans
-             the traffic pane, with the status above the inspector (InspectorShapingStatus). -->
+        <!-- Status text yields to toolbar actions; original-look shaping remains above the inspector. -->
         <Grid Grid.Row="0" Grid.ColumnSpan="{app:Look New=3, Original=2}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="{app:Look New=Auto, Original=*}"/>
-                <ColumnDefinition Width="{app:Look New=*, Original=0}"/>
+                <ColumnDefinition Width="{app:Look New=*, Original=Auto}"/>
             </Grid.ColumnDefinitions>
             <!-- The new look's order: Start Capture, then the device's setup actions and a port change's, where they apply,
                  then the capture's settings and analysis. A divider shows only between two actions that show (LookToolbar),
@@ -82,7 +81,14 @@
                      KeyboardNavigation.TabNavigation="Continue">
                 <app:ActionToggleButton x:Name="StartButton" IsChecked="{Binding CaptureController.IsRunning, Mode=OneWay}" Command="{x:Static local:WebServiceProxyCommands.StartStopCapture}"
                               Style="{DynamicResource CaptureStartStopButtonStyle}"
-                              CommandParameter="{Binding IsChecked,RelativeSource={RelativeSource Self}}" CommandTarget="{Binding ElementName=CaptureConnectionControl}"/>
+                              CommandParameter="{Binding IsChecked,RelativeSource={RelativeSource Self}}" CommandTarget="{Binding ElementName=CaptureConnectionControl}">
+                    <app:ActionToggleButton.Content>
+                        <MultiBinding Converter="{StaticResource captureStartLabelConverter}" Mode="OneWay">
+                            <Binding Path="IsChecked" RelativeSource="{RelativeSource Self}" Mode="OneWay"/>
+                            <Binding Path="Breakpoints.ArmsNextStart" ElementName="CaptureConnectionControl" Mode="OneWay" FallbackValue="False"/>
+                        </MultiBinding>
+                    </app:ActionToggleButton.Content>
+                </app:ActionToggleButton>
                 <Separator/>
                 <Button x:Name="EnableButton" Command="{x:Static local:WebServiceProxyCommands.EnableDevice}" CommandTarget="{Binding ElementName=CaptureConnectionControl}"
                         Style="{DynamicResource CaptureToolbarButtonStyle}"
@@ -126,15 +132,24 @@
                     <CheckBox x:Name="ToolbarAutoScrollButton" Content="Auto Scroll" IsChecked="{Binding AutoScroll, ElementName=CaptureConnectionControl}"/>
                 </Grid>
             </ToolBar>
-            <TextBlock x:Name="ShapingStatus" Grid.Column="1" Style="{DynamicResource ToolbarStatusTextStyle}"
-                       Visibility="{app:Look New=Visible, Original=Collapsed}"
+            <!-- The live indicator announces pauses from every tab. -->
+            <DockPanel Grid.Column="1">
+                <TextBlock x:Name="BreakpointStatus" DockPanel.Dock="Right" Style="{DynamicResource ToolbarStatusTextStyle}"
+                           app:LiveRegion.Mode="Polite"
+                           Text="{Binding Breakpoints.IndicatorText, ElementName=CaptureConnectionControl, Mode=OneWay}"
+                           ToolTip="{Binding Breakpoints.IndicatorToolTip, ElementName=CaptureConnectionControl, Mode=OneWay}"
+                           Visibility="{Binding Breakpoints.HasIndicator, ElementName=CaptureConnectionControl, Mode=OneWay, Converter={StaticResource booleanToVisibilityConverter}, FallbackValue=Collapsed}"/>
+                <TextBlock x:Name="ShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"
+                           Visibility="{app:Look New=Visible, Original=Collapsed}"
+                           Text="{Binding CaptureController.ShapingStatusText}"
+                           ToolTip="{Binding CaptureController.ShapingStatusText}"/>
+            </DockPanel>
+        </Grid>
+        <DockPanel Grid.Row="0" Grid.Column="2" Visibility="{app:Look New=Collapsed, Original=Visible}">
+            <TextBlock x:Name="InspectorShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"
                        Text="{Binding CaptureController.ShapingStatusText}"
                        ToolTip="{Binding CaptureController.ShapingStatusText}"/>
-        </Grid>
-        <TextBlock x:Name="InspectorShapingStatus" Grid.Row="0" Grid.Column="2" Style="{DynamicResource ToolbarStatusTextStyle}"
-                   Visibility="{app:Look New=Collapsed, Original=Visible}"
-                   Text="{Binding CaptureController.ShapingStatusText}"
-                   ToolTip="{Binding CaptureController.ShapingStatusText}"/>
+        </DockPanel>
 
         <!-- The new look's search box starts the filter row. When the traffic pane is too narrow for the filters, the new
              look folds them into a Filters button that lists them in a popup, and the search box stays. The original
@@ -500,6 +515,15 @@
                                          IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}"
                                          Rules="{Binding CaptureController.AutoResponder}"
                                          SelectedCapture="{Binding SelectedItem, ElementName=ConnectionList}"/>
+            </TabItem>
+            <!-- The accessible tab header reports armed state and pause count. -->
+            <TabItem x:Name="BreakpointsTab" Style="{DynamicResource InspectorTabItemStyle}"
+                     Header="{Binding Breakpoints.HeaderText, ElementName=CaptureConnectionControl, Mode=OneWay, FallbackValue={x:Static local:CaptureConnectionView.BreakpointsTitleText}}"
+                     AutomationProperties.Name="{Binding Header, RelativeSource={RelativeSource Self}, Mode=OneWay}"
+                     IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}">
+                <local:BreakpointsView x:Name="BreakpointsEditor"
+                                       IsEnabled="{Binding IsReadOnly, Converter={StaticResource invertBooleanConverter}}"
+                                       Presenter="{Binding Breakpoints, ElementName=CaptureConnectionControl, Mode=OneWay}"/>
             </TabItem>
             <TabItem x:Name="BypassListTab" Header="Bypass List" Style="{DynamicResource InspectorTabItemStyle}">
                 <local:BypassListView BypassList="{Binding CaptureController.BypassList}"/>

@@ -248,7 +248,7 @@ Raw detail-byte reads are unavailable under redaction; use protected SQL values 
 
 On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `None`,
 `AutoResponder`, `AutoResponderMiss`, `ProxyGenerated`, `BreakpointAborted`, `BreakpointExpired`,
-`BreakpointLimit`, `AutoResponderDrop`, or `AutoResponderReset`. `Unknown` means missing or unrecognized metadata, not an origin response.
+`BreakpointLimit`, `BreakpointRevoked`, `AutoResponderDrop`, or `AutoResponderReset`. `Unknown` means missing or unrecognized metadata, not an origin response.
 The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
 
 `xmat_get_breakpoints` reads one capture's breakpoints with exact-source SummaryRead: whether it is a
@@ -256,15 +256,18 @@ local test capture that listens on 127.0.0.1 only, whether pausing is `NotConfig
 `Armed` or `Revoked`, the queue limits and the pending pauses as request number, body bytes and seconds
 until they expire. Request numbers count from 1 in each start of the capture. It never returns pause IDs,
 URLs, methods, headers or bodies, and no tool resumes or aborts a pause: the person at the desktop decides.
+Agent Access observes breakpoints but never arms them: `xmat_set_capture_running` starts a capture without
+breakpoints even when its applied setup pauses traffic, and only the toolbar Start at the desktop arms it.
 A capture that cannot pause reports `Unsupported` with a reason: `UnsupportedCapture` for a capture that is
 not a Web Proxy capture, `ReadOnlyCapture` for an imported one, `UnsupportedDevice` for a device other
 than a generic device, and `NoOperator` on a headless host, which shows no pauses. `count` is the full number
 of pending pauses, and `truncated` says the response row or byte limit cut the list. `Revoked` means the
 desktop could no longer show the pauses: until the capture stops, paused requests and later matches at the
-paused stage are closed without a response. Request and mock-response pauses never reach the origin, but at
-the `OriginResponse` stage the origin has already received each matching request, and revocation does not
-undo its effects. For a local test capture, `xmat_get_proxy_options` reports `localTestCapture` and offers
-only `127.0.0.1` as its source address.
+paused stage are closed without a response, and each of their records reports `BreakpointRevoked`. A stop
+or a client that disconnects also closes a paused request without a response but records no intervention.
+Request and mock-response pauses never reach the origin, but at the `OriginResponse` stage the origin has
+already received each matching request, and revocation does not undo its effects. For a local test capture,
+`xmat_get_proxy_options` reports `localTestCapture` and offers only `127.0.0.1` as its source address.
 
 ## Tool categories, paging and ownership
 

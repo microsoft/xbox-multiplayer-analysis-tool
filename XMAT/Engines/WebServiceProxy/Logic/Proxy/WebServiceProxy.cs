@@ -45,7 +45,7 @@ namespace XMAT.WebServiceCapture.Proxy
         public event EventHandler<ConnectionFailureEventArgs> FailedSslConnectionRequest;
         public event EventHandler<HttpRequestEventArgs> ReceivedWebRequest;
         public event EventHandler<HttpResponseEventArgs> ReceivedWebResponse;
-        internal event EventHandler<AutoResponderInterventionEventArgs> AutoResponderIntervention;
+        internal event EventHandler<RequestInterventionEventArgs> RequestIntervention;
         internal event EventHandler<HttpResponseEventArgs> BufferedOriginResponseWritten;
         public event EventHandler<WebSocketOpenedEventArgs> WebSocketOpened;
         public event EventHandler<WebSocketMessageEventArgs> WebSocketMessage;
@@ -1271,7 +1271,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 !cancellationToken.IsCancellationRequested;
         }
 
-        internal bool RaiseAutoResponderIntervention(
+        internal bool RaiseRequestIntervention(
             int connectionID,
             ClientRequest request,
             ResponseIntervention intervention,
@@ -1281,7 +1281,7 @@ namespace XMAT.WebServiceCapture.Proxy
             if (cancellationToken.IsCancellationRequested || _cts?.IsCancellationRequested == true)
                 return false;
 
-            var args = new AutoResponderInterventionEventArgs
+            var args = new RequestInterventionEventArgs
             {
                 ConnectionID = connectionID,
                 Timestamp = DateTime.Now,
@@ -1289,10 +1289,10 @@ namespace XMAT.WebServiceCapture.Proxy
                 Intervention = intervention,
                 ProcessContext = processContext,
             };
-            EventHandler<AutoResponderInterventionEventArgs> handlers = AutoResponderIntervention;
+            EventHandler<RequestInterventionEventArgs> handlers = RequestIntervention;
             if (handlers != null)
             {
-                foreach (EventHandler<AutoResponderInterventionEventArgs> handler in handlers.GetInvocationList())
+                foreach (EventHandler<RequestInterventionEventArgs> handler in handlers.GetInvocationList())
                 {
                     try
                     {
@@ -1301,13 +1301,30 @@ namespace XMAT.WebServiceCapture.Proxy
                     catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                     {
                         args.CaptureSucceeded = false;
-                        _logger.Log(connectionID, LogLevel.ERROR, "Failed to record AutoResponder action provenance.");
+                        _logger.Log(connectionID, LogLevel.ERROR, "Failed to record why the request was ended.");
                     }
                     if (!args.CaptureSucceeded)
                         return false;
                 }
             }
             return !cancellationToken.IsCancellationRequested && _cts?.IsCancellationRequested != true;
+        }
+
+        // Revocation is recorded before closing the request, distinguishing it from stop or client loss.
+        internal bool EndsWithoutResponse(
+            BreakpointWaitStatus decision,
+            int connectionID,
+            ClientRequest request,
+            ClientProcessContext processContext,
+            CancellationToken cancellationToken)
+        {
+            if (decision != BreakpointWaitStatus.Revoked)
+                return decision is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped;
+            _logger.Log(connectionID, LogLevel.INFO, "Revoked breakpoints closed the request without a response.");
+            if (!RaiseRequestIntervention(
+                    connectionID, request, ResponseIntervention.BreakpointRevoked, processContext, cancellationToken))
+                _logger.Log(connectionID, LogLevel.WARN, "The revoked breakpoint could not be recorded in the capture.");
+            return true;
         }
 
         internal async Task<bool> RaiseReceivedWebResponseAsync(

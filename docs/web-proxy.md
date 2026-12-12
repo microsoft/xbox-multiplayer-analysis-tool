@@ -233,17 +233,62 @@ The [foreground CLI command and timed JSON schedules](cli.md#foreground-proxy-ca
 without changing system settings or requiring a driver.
 Developers extending this feature can use the [maintainer guide](network-shaping-design.md).
 
-## Pause a loopback request in the terminal
+## Breakpoints
 
-For a local test service, [`xmat capture --break-request URL`](cli.md) pauses a matching request **before** it
-reaches the service, but only if policy and AutoResponder would otherwise forward it. A human in the capture
-terminal can resume it unchanged or abort it. Timeouts and queue limits return local errors; stopping the capture
-never resumes a pause. To pause an AutoResponder reply instead, use `--break-mock-response URL` with
-`--autoresponder RULES_FILE`. It waits before sending the mock, and never pauses a passthrough request.
-Use `--break-origin-response URL` for an origin reply that XMAT has fully buffered: it pauses after response
-policy and before the client write. The service has **already received the request**; abort replaces only its
-reply. Streams keep flowing and mocks are not paused. All three are foreground terminal actions, not a desktop
-editor or an agent release operation.
+Breakpoints pause traffic to one URL of a local test service until you let it continue or answer it yourself.
+Breakpoints currently pause unchanged local-test traffic. General matching, non-loopback targets, response-status
+filters, request/response editing, chained pauses and bulk decisions are deferred. Streaming responses, opaque
+tunnels, WebSockets and native HTTP/3 are excluded.
+
+Only live captures of a generic proxy device can pause traffic. Set them up on the capture's **Breakpoints** tab
+while the capture is stopped:
+
+- **Listen on this PC only (127.0.0.1)** makes the capture's proxy listen on 127.0.0.1 from its next start, so only
+  programs on this PC can use it. A capture that pauses traffic always listens this way.
+- **Pause traffic to one URL from the next toolbar Start** pauses traffic to the **URL**: one exact `http` or `https`
+  URL on a loopback IP address, without credentials, a query or a fragment, such as `http://127.0.0.1:8000/sample`.
+  Every method except CONNECT matches. Other URLs follow normal capture policy.
+- **Pause** chooses what waits:
+  - **Requests, before XMAT forwards them**, and only those that policy and AutoResponder would forward.
+  - **Buffered origin responses, before the client gets them**. The origin has **already received the request**.
+  - **AutoResponder mock responses, before the client gets them**, including a configured local 404. The origin is
+    not contacted; a request that no rule answers and that passes through to the origin is not paused.
+
+Nothing changes until you choose **Apply**, and **Revert** discards your changes. A Start with changes that are not
+applied, including one that applies a port change, leaves the capture stopped until you apply or revert them.
+
+When the applied setup pauses traffic, the toolbar's **Start Capture** reads **Start with Breakpoints**, and that start
+arms it. Only the toolbar's Start arms breakpoints: starts through Agent Access or that apply a port change run without
+them, so while a port change is pending the button keeps its usual label. A setup that cannot be armed leaves the
+capture stopped. While a capture is armed, its toolbar and its tab's name say so and how many requests are paused, so
+a pause shows whichever tab is open.
+
+Each pause is a row of **Paused requests**: its request number, stage, method, body size and time left. Select it,
+then:
+
+- **Resume** lets it continue unchanged: a paused request goes to the origin once, and a paused response goes to the
+  client. Its row in the capture list shows the result.
+- **Abort** answers it with `403`. A paused request is not forwarded, and a paused mock response is replaced without
+  contacting the origin. A paused origin response is replaced with an empty `403`, but **the origin already received
+  the request; abort does not undo its effects**.
+- **Show request** selects its request in the capture list and shows it on **Request/Response**; a paused response
+  shows there only once XMAT sends a response. When the list's filters or search hide the request, XMAT says so and
+  leaves them as they are.
+
+XMAT answers a pause that waits 30 seconds with `504`. At 50 paused requests or 32 MiB of paused messages, it answers
+further matches with `503` rather than forwarding them; with 50 paused, the tab says it holds no more. The capture
+records these answers, and aborts, as XMAT's own.
+
+Stopping the capture closes every pause without a response: paused requests are never forwarded, and paused responses
+never reach the client although their origin already received the request. When a capture ends, paused requests are
+closed without a response; some clients retry them. Treat a resent request as a new one. When XMAT can no longer show
+the paused requests, it revokes the breakpoints: until the capture stops, traffic that would pause is closed without a
+response, and at the origin-response stage the origin has still received each request.
+
+[`xmat capture`](cli.md) pauses the same traffic in a local terminal with `--break-request URL`,
+`--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE`, and the person at
+the terminal types each decision. [Agent Access](agent-access.md) only observes: `xmat_get_breakpoints` reports the
+state and the pending pauses, and no tool resumes or aborts them.
 
 ## Mock responses with AutoResponder
 

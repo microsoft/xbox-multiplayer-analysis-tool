@@ -920,7 +920,7 @@ namespace XMAT.WebServiceCapture
             {
                 streamingProxy.AutoResponder = AutoResponder;
                 streamingProxy.WebResponseProgressAsync = WebProxy_WebResponseProgressAsync;
-                streamingProxy.AutoResponderIntervention += (_, intervention) =>
+                streamingProxy.RequestIntervention += (_, intervention) =>
                 {
                     if (!_captureCallbacks.TryBegin(out var lease))
                     {
@@ -3226,17 +3226,17 @@ namespace XMAT.WebServiceCapture
             }
         }
 
-        private bool UpdateRequestInterventionRow(AutoResponderInterventionEventArgs intervention)
+        private bool UpdateRequestInterventionRow(RequestInterventionEventArgs intervention)
         {
             if (!TryFindCaptureRow(intervention.ProcessContext, intervention.Request, out CaptureRowKey key))
             {
-                LogWarning("AutoResponder action could not be marked because its captured request row is missing.");
+                LogWarning("Why XMAT ended a request could not be recorded because its captured request row is missing.");
                 return false;
             }
             string value = intervention.Intervention.ToStoredValue();
             if (string.IsNullOrEmpty(value))
             {
-                LogWarning("AutoResponder action could not be marked because its provenance is invalid.");
+                LogWarning("Why XMAT ended a request could not be recorded because the reason is invalid.");
                 return false;
             }
             if (!TryUpdateCaptureRecord(
@@ -3246,7 +3246,7 @@ namespace XMAT.WebServiceCapture
                         key.RowId,
                         new FieldValue<string>(WebProxyCaptureSchema.ResponseInterventionField, value))))
             {
-                LogWarning("AutoResponder action could not be marked in the capture.");
+                LogWarning("Why XMAT ended a request could not be recorded in the capture.");
                 return false;
             }
             IDataRecord updatedRecord = DataRecordFromRow(key.RowId);

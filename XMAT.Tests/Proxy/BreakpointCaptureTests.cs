@@ -8,6 +8,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -148,18 +149,40 @@ namespace XMAT.Tests.Proxy
                 await DroppedRequests.AssertClosedWithoutReplyAsync(request);
             }
             Assert.Empty(origin.Requests);
+
+            // A stop is not a revocation: the rows of the requests that it closed do not say that breakpoints were revoked.
+            IReadOnlyList<IDataRecord> rows = capture.RowsFor("/held");
+            Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, rows.Count);
+            Assert.DoesNotContain(
+                rows, row => WebProxyCaptureSchema.ReadResponseIntervention(row) == ResponseIntervention.BreakpointRevoked);
         }
 
-        [Fact]
-        public async Task ARunWhosePausesCannotBeShownIsRevokedAndForwardsNoMatch()
+        [Theory]
+        [InlineData("http11", nameof(BreakpointStage.Request))]
+        [InlineData("https11", nameof(BreakpointStage.Request))]
+        [InlineData("https2", nameof(BreakpointStage.Request))]
+        [InlineData("http11", nameof(BreakpointStage.MockResponse))]
+        [InlineData("https11", nameof(BreakpointStage.MockResponse))]
+        [InlineData("https2", nameof(BreakpointStage.MockResponse))]
+        [InlineData("http11", nameof(BreakpointStage.OriginResponse))]
+        [InlineData("https11", nameof(BreakpointStage.OriginResponse))]
+        [InlineData("https2", nameof(BreakpointStage.OriginResponse))]
+        public async Task ARunWhosePausesCannotBeShownIsRevokedAndEveryMatchItClosesSaysSoOnItsRow(
+            string route, string stageName)
         {
-            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync();
+            (Version version, bool tls) = Route(route);
+            BreakpointStage stage = Enum.Parse<BreakpointStage>(stageName);
+            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync(useTls: tls);
             string url = origin.Url("/unseen");
             using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
             await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
             WebServiceDeviceCaptureController controller = capture.Controller;
             BreakpointSettingsModel breakpoints = controller.Breakpoints;
-            controller.ApplyBreakpointConfiguration(Pausing(url));
+            controller.ApplyBreakpointConfiguration(Pausing(url, stage));
+            if (stage == BreakpointStage.MockResponse)
+            {
+                controller.AutoResponder.Add(new AutoResponderRule(url, "*", 200, "", "local reply", 0));
+            }
             int failures = 0;
 
             // The pause cannot be shown, as with a view whose binding throws.
@@ -175,57 +198,87 @@ namespace XMAT.Tests.Proxy
             using HttpClient client = capture.CreateClient();
             using var limit = new CancellationTokenSource(Budget);
 
-            await DroppedRequests.AssertClosedWithoutReplyAsync(client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token));
+            await PostClosedWithoutReplyAsync(client, url, version, limit.Token);
             await WaitUntilAsync(() => breakpoints.IsRevoked);
             Assert.False(breakpoints.IsArmed);
             Assert.True(controller.IsRunning);
 
-            // Later request-stage matches are closed without being forwarded while the rest of the capture goes on.
-            await DroppedRequests.AssertClosedWithoutReplyAsync(client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token));
-            Assert.Equal("origin-ok", await client.GetStringAsync(origin.Url("/other"), limit.Token));
-            Assert.Equal("/other", Assert.Single(origin.Requests).Path);
+            // Later matches close too while the rest goes on; at the origin-response stage, after the origin got them.
+            await PostClosedWithoutReplyAsync(client, url, version, limit.Token);
+            using (HttpRequestMessage other = NewRequest(HttpMethod.Get, origin.Url("/other"), version))
+            using (HttpResponseMessage reply = await client.SendAsync(other, limit.Token))
+            {
+                Assert.Equal("origin-ok", await reply.Content.ReadAsStringAsync(limit.Token));
+            }
+            string[] reached = stage == BreakpointStage.OriginResponse ? ["/unseen", "/unseen", "/other"] : ["/other"];
+            Assert.Equal(reached, origin.Requests.Select(observed => observed.Path));
             Assert.Equal(1, failures);
 
-            await controller.StopProxyAsync();
+            await controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
             AssertStoppedWithoutARun(capture);
             Assert.False(breakpoints.IsRevoked);
+
+            // The rows of the closed matches say why they have no response; the row of the forwarded request does not.
+            IReadOnlyList<IDataRecord> closed = capture.RowsFor("/unseen");
+            Assert.Equal(2, closed.Count);
+            Assert.All(closed, row => Assert.Equal(
+                ResponseIntervention.BreakpointRevoked, WebProxyCaptureSchema.ReadResponseIntervention(row)));
+            Assert.Equal(ResponseIntervention.None, WebProxyCaptureSchema.ReadResponseIntervention(capture.RowFor("/other")));
         }
 
         [Fact]
-        public async Task ARevokedOriginResponseRunClosesLaterMatchesThatTheOriginAlreadyReceived()
+        public async Task ARequestThatItsClientAbandonsWhilePausedEndsWithoutRevokingTheRun()
         {
             await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync();
-            string url = origin.Url("/unseen");
+            string url = origin.Url("/abandoned");
             using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
             await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
             WebServiceDeviceCaptureController controller = capture.Controller;
-            BreakpointSettingsModel breakpoints = controller.Breakpoints;
-            controller.ApplyBreakpointConfiguration(Pausing(url, BreakpointStage.OriginResponse));
-            int failures = 0;
-            breakpoints.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName == nameof(BreakpointSettingsModel.View) && breakpoints.View?.Pending.Count > 0 &&
-                    Interlocked.Increment(ref failures) == 1)
-                {
-                    throw new InvalidOperationException("The pause could not be shown.");
-                }
-            };
+            controller.ApplyBreakpointConfiguration(Pausing(url));
             await controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
             using HttpClient client = capture.CreateClient();
-            using var limit = new CancellationTokenSource(Budget);
+            using var abandon = new CancellationTokenSource();
+            Task<HttpResponseMessage> paused = client.PostAsync(url, DroppedRequests.EmptyBody(), abandon.Token);
+            await ViewAsync(controller, view => view.Pending.Count == 1);
 
-            await DroppedRequests.AssertClosedWithoutReplyAsync(client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token));
-            await WaitUntilAsync(() => breakpoints.IsRevoked);
-            Assert.Equal("/unseen", Assert.Single(origin.Requests).Path);
+            await abandon.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => paused);
+            await ViewAsync(controller, view => view.Pending.Count == 0);
 
-            // The origin answers before a response pauses, so revocation closes later matches only after the origin has
-            // received them.
-            await DroppedRequests.AssertClosedWithoutReplyAsync(client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token));
-            Assert.Equal(2, origin.Requests.Count);
-            Assert.All(origin.Requests, request => Assert.Equal("/unseen", request.Path));
-            Assert.Equal(1, failures);
+            Assert.False(controller.Breakpoints.IsRevoked);
+            Assert.True(controller.Breakpoints.IsArmed);
+            Assert.Empty(origin.Requests);
+            await controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+            AssertStoppedWithoutARun(capture);
+            Assert.NotEqual(
+                ResponseIntervention.BreakpointRevoked,
+                WebProxyCaptureSchema.ReadResponseIntervention(capture.RowFor("/abandoned")));
+        }
 
-            await controller.StopProxyAsync();
+        // The queue was closed, not revoked, so the run isn't marked revoked and the capture never says so as it stops.
+        [Fact]
+        public async Task AViewLostAsAStopClosesTheQueueLeavesTheRunToTheStop()
+        {
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
+            WebServiceDeviceCaptureController controller = capture.Controller;
+            controller.ApplyBreakpointConfiguration(Pausing("http://127.0.0.1:9/never"));
+            await controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            BreakpointOperator run = controller.Breakpoints.Operator;
+            object armed = typeof(WebServiceDeviceCaptureController)
+                .GetField("_breakpointRun", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(controller);
+            var queue = (BreakpointCoordinator)armed.GetType()
+                .GetProperty("Queue", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(armed);
+
+            // As a stop does before it ends the run in the capture's settings: the queue admits no more pauses.
+            Task drained = queue.StopAcceptingAndDrainAsync();
+            controller.LoseBreakpointView(run.Generation, new InvalidOperationException("The view could not be shown."));
+
+            Assert.False(queue.IsRevoked);
+            Assert.False(controller.Breakpoints.IsRevoked);
+            Assert.Same(run, controller.Breakpoints.Operator);
+            await drained.WaitAsync(Budget);
+            await controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
             AssertStoppedWithoutARun(capture);
         }
 
@@ -462,6 +515,15 @@ namespace XMAT.Tests.Proxy
 
         private static BreakpointDecisionStatus Decide(BreakpointOperator run, long generation, Guid pause) =>
             BreakpointDecisionOperation.Decide(new(run, generation, pause, Resume: true), CancellationToken.None).Value;
+
+        // A POST, which the client never retries on another connection, that the proxy closes without a response.
+        private static async Task PostClosedWithoutReplyAsync(
+            HttpClient client, string url, Version version, CancellationToken cancellation)
+        {
+            using HttpRequestMessage request = NewRequest(HttpMethod.Post, url, version);
+            request.Content = DroppedRequests.EmptyBody();
+            await DroppedRequests.AssertClosedWithoutReplyAsync(client.SendAsync(request, cancellation), version);
+        }
 
         private static async Task AssertArmRefusedAsync(LiveProxyCapture capture)
         {

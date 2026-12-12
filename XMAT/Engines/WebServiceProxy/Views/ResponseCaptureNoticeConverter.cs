@@ -32,7 +32,7 @@ namespace XMAT.WebServiceCapture
         }
 
         // Megabytes of 1,048,576 bytes, as the capture limit counts them.
-        private static string FormatSize(long bytes)
+        internal static string FormatSize(long bytes)
         {
             const long Kilobyte = 1024;
             const long Megabyte = 1024 * Kilobyte;

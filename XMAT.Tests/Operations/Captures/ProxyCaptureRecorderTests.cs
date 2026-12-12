@@ -141,7 +141,7 @@ namespace XMAT.Tests.Operations.Captures
             {
                 recorder.Attach(proxy);
                 Assert.True(await proxy.RaiseReceivedWebRequestAsync(1, request, CancellationToken.None));
-                Assert.True(proxy.RaiseAutoResponderIntervention(
+                Assert.True(proxy.RaiseRequestIntervention(
                     1, request, intervention, null, CancellationToken.None));
             }
 

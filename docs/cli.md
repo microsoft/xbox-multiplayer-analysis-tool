@@ -1142,9 +1142,9 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
 | Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE` | Supported (S10) |
-| Pause an exact loopback mock response in a local terminal (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
-| Pause an exact loopback buffered origin response in a local terminal (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
-| Pause an exact loopback request in a local terminal (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
+| Pause an exact loopback mock response (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
+| Pause an exact loopback buffered origin response (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
+| Pause an exact loopback request (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |
 | Capture an explicit-proxy (generic) device (`capture.generic`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S5) |
@@ -1181,6 +1181,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | List, inspect, recover or clean up headless runs (`run.records`) | (not available yet) | Planned (S4, XMAT-021) |
 | Validate a capture script without running it (`script.validate`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Report navigation and analysis tabs (`view.analysis-navigation`) | (none) | GUI only. Presentation: moves between report views and tabs |
+| Breakpoint setup draft (`view.breakpoints-draft`) | (none) | GUI only. Presentation: discards setup changes that were never applied; nothing reaches the capture until Apply |
 | Capture tab order (`view.capture-tabs`) | (none) | GUI only. Presentation: changes only the order of the capture tabs |
 | Capture viewers (`view.capture-viewers`) | (none) | GUI only. Presentation: filters, timeline and the request, response, WebSocket and packet views |
 | Comfort view (`view.comfort`) | (none) | GUI only. Presentation: spacing only |

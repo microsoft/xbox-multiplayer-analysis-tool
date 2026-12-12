@@ -39,6 +39,9 @@ namespace XMAT.DataAbstractionLayer
         BreakpointLimit = 6,
         AutoResponderDrop = 7,
         AutoResponderReset = 8,
+
+        // The desktop could no longer show the capture's pauses, so XMAT closed the request without a response.
+        BreakpointRevoked = 9,
     }
 
     internal readonly record struct ResponseIntervention(
@@ -49,6 +52,7 @@ namespace XMAT.DataAbstractionLayer
         internal static ResponseIntervention None => new(ResponseInterventionKind.None);
         internal static ResponseIntervention ProxyGenerated => new(ResponseInterventionKind.ProxyGenerated);
         internal static ResponseIntervention AutoResponderMiss => new(ResponseInterventionKind.AutoResponderMiss);
+        internal static ResponseIntervention BreakpointRevoked => new(ResponseInterventionKind.BreakpointRevoked);
 
         internal static ResponseIntervention ForAutoResponder(Guid ruleId) =>
             ruleId == Guid.Empty
@@ -74,6 +78,7 @@ namespace XMAT.DataAbstractionLayer
             ResponseInterventionKind.BreakpointAborted => "breakpoint-aborted",
             ResponseInterventionKind.BreakpointExpired => "breakpoint-expired",
             ResponseInterventionKind.BreakpointLimit => "breakpoint-limit",
+            ResponseInterventionKind.BreakpointRevoked => "breakpoint-revoked",
             ResponseInterventionKind.AutoResponder when RuleId is Guid ruleId && ruleId != Guid.Empty =>
                 $"auto-responder:{ruleId:D}",
             ResponseInterventionKind.AutoResponderDrop when RuleId is Guid dropRuleId && dropRuleId != Guid.Empty =>
@@ -94,6 +99,7 @@ namespace XMAT.DataAbstractionLayer
             if (value == "breakpoint-aborted") return new(ResponseInterventionKind.BreakpointAborted);
             if (value == "breakpoint-expired") return new(ResponseInterventionKind.BreakpointExpired);
             if (value == "breakpoint-limit") return new(ResponseInterventionKind.BreakpointLimit);
+            if (value == "breakpoint-revoked") return BreakpointRevoked;
             const string AutoResponderPrefix = "auto-responder:";
             if (value != null &&
                 value.StartsWith(AutoResponderPrefix, StringComparison.Ordinal) &&

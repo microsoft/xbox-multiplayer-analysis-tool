@@ -110,6 +110,17 @@ namespace XMAT.WebServiceCapture
             get { return Localization.GetLocalizedString("WEBCAP_STOP"); }
         }
 
+        public static string StartWithBreakpointsText => Localization.GetLocalizedString("WEBCAP_START_BREAKPOINTS");
+
+        public static string BreakpointsTitleText => Localization.GetLocalizedString("BREAKPOINTS_TITLE");
+
+        private static readonly DependencyPropertyKey BreakpointsPropertyKey = DependencyProperty.RegisterReadOnly(
+            nameof(Breakpoints), typeof(BreakpointsPresenter), typeof(CaptureConnectionView), new PropertyMetadata(null));
+
+        public static readonly DependencyProperty BreakpointsProperty = BreakpointsPropertyKey.DependencyProperty;
+
+        public BreakpointsPresenter Breakpoints => (BreakpointsPresenter)GetValue(BreakpointsProperty);
+
         public static string RequestIdText => Localization.GetLocalizedString("WEBCAP_REQRES_LABEL_REQID");
         public static string RequestTimeText => Localization.GetLocalizedString("WEBCAP_REQRES_LABEL_TIME");
         public static string DurationText => Localization.GetLocalizedString("WEBCAP_REQRES_LABEL_DURATION");
@@ -203,6 +214,7 @@ namespace XMAT.WebServiceCapture
             ReqestResponseTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB");
             AutoResponderTab.Header = Localization.GetLocalizedString("AUTORESPONDER_TITLE");
             ScriptEditorTab.Header = Localization.GetLocalizedString("WEBCAP_EDITOR_TAB");
+            BreakpointsEditor.ShowRequest = ShowPausedRequest;
 
             RequestViewControl.Title = Localization.GetLocalizedString("WEBCAP_REQRES_TITLE_REQUEST");
             ResponseViewControl.Title = Localization.GetLocalizedString("WEBCAP_REQRES_TITLE_RESPONSE");
@@ -1001,6 +1013,7 @@ namespace XMAT.WebServiceCapture
             DetachContext(releaseView: false);
             _attachedController = controller;
             controller.PropertyChanged += CaptureConnectionView_ControllerChanged;
+            SetValue(BreakpointsPropertyKey, BreakpointsPresenter.For(controller));
             UpdateFilterSources();
             AttachConnections(controller.ProxyConnections);
             ShowConnections(controller.ProxyConnections, startOnSelection: true);
@@ -1029,6 +1042,7 @@ namespace XMAT.WebServiceCapture
                 _attachedController.PropertyChanged -= CaptureConnectionView_ControllerChanged;
                 _attachedController = null;
             }
+            ClearValue(BreakpointsPropertyKey);
             DetachConnections();
             if (ConnectionList != null)
             {
@@ -1411,7 +1425,7 @@ namespace XMAT.WebServiceCapture
             CaptureAppModel.AppModel.CanModifyCaptureData;
 
         internal static async Task ShowPortChangeAsync(
-            ICaptureDeviceContext context, WebServiceDeviceCaptureController controller)
+            ICaptureDeviceContext context, WebServiceDeviceCaptureController controller, ICaptureDevices devices = null)
         {
             if (context.IsReadOnly || !controller.CanBeginTransition ||
                 !CaptureAppModel.AppModel.CanModifyCaptureData)
@@ -1433,9 +1447,14 @@ namespace XMAT.WebServiceCapture
                     throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
                 }
                 var capture = CaptureAppModel.AppModel.CaptureCatalog.DescribeTarget(context);
-                await CaptureAppModel.AppModel.CaptureDevices.SetPendingProxyPortAsync(
+                await (devices ?? CaptureAppModel.AppModel.CaptureDevices).SetPendingProxyPortAsync(
                     capture.Id, capture.Revision, dialog.SelectedPort);
                 if (!dialog.ApplyNow || !controller.HasPendingPort)
+                {
+                    return;
+                }
+
+                if (RefusesStartWithUnappliedBreakpoints(controller, Application.Current.MainWindow))
                 {
                     return;
                 }
@@ -1452,11 +1471,13 @@ namespace XMAT.WebServiceCapture
                 {
                     return;
                 }
+                // Local-test captures advertise 127.0.0.1 as their proxy address.
                 var host = context.DeviceType switch
                 {
                     DeviceType.LocalPC => "127.0.0.1",
-                    DeviceType.GenericProxyDevice => PublicUtilities.GetMyIp4Addresses().FirstOrDefault()?.ToString()
-                        ?? throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_NO_LOCAL_ADDRESS")),
+                    DeviceType.GenericProxyDevice => await CaptureAppModel.AppModel.CaptureProxyOperations
+                        .GetSourceAddressesAsync(capture.Id) is [var first, ..] ? first
+                        : throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_NO_LOCAL_ADDRESS")),
                     _ => await SelectProxyHostAsync(context)
                 };
                 if (host == null)
@@ -1671,6 +1692,11 @@ namespace XMAT.WebServiceCapture
             {
                 if (start.GetValueOrDefault())
                 {
+                    if (RefusesStartWithUnappliedBreakpoints(wsdcc, Window.GetWindow(this)))
+                    {
+                        return;
+                    }
+
                     if (wsdcc.HasPendingPort)
                     {
                         await ShowPortChangeAsync(captureDeviceContext, wsdcc);
@@ -1682,9 +1708,16 @@ namespace XMAT.WebServiceCapture
                         return;
                     }
 
-                    var result = await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
-                        captureDeviceContext, true);
-                    if (result.Changed &&
+                    var result = wsdcc.CanArmBreakpoints
+                        ? await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
+                            captureDeviceContext, CaptureStartIntent.ArmBreakpoints)
+                        : await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
+                            captureDeviceContext, true);
+                    if (result.Failure == CaptureOperationFailure.BreakpointsUnavailable)
+                    {
+                        ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+                    }
+                    else if (result.Changed &&
                         captureDeviceContext.DeviceType == DeviceType.GenericProxyDevice)
                     {
                         wsdcc.ShowGenericProxyDetails();
@@ -1695,6 +1728,10 @@ namespace XMAT.WebServiceCapture
                     await StopCaptureWithStatusAsync(captureDeviceContext);
                 }
             }
+            catch (CapturePrerequisiteException ex) when (ex.Failure == CaptureOperationFailure.BreakpointsUnavailable)
+            {
+                ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+            }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
                 ShowProxyOperationError(ex);
@@ -1703,6 +1740,68 @@ namespace XMAT.WebServiceCapture
             {
                 wsdcc.RaisePropertyChange(nameof(wsdcc.IsRunning));
             }
+        }
+
+        // Refuse start while unapplied breakpoint changes would otherwise be silently ignored.
+        internal static bool RefusesStartWithUnappliedBreakpoints(WebServiceDeviceCaptureController controller, Window owner)
+        {
+            BreakpointsPresenter breakpoints = BreakpointsPresenter.For(controller);
+            if (!breakpoints.IsSupported || !breakpoints.IsDirty)
+            {
+                return false;
+            }
+            ShowBreakpointsStartRefusal(owner, "BREAKPOINTS_START_UNAPPLIED", MessageBoxImage.Information);
+            return true;
+        }
+
+        private static void ShowBreakpointsStartRefusal(Window owner, string key, MessageBoxImage icon) =>
+            MessageWindow.Show(owner, Localization.GetLocalizedString(key),
+                Localization.GetLocalizedString("BREAKPOINTS_START_TITLE"), MessageBoxButton.OK, icon);
+
+        // Selection respects existing filters/search and reports a hidden paused request.
+        private string ShowPausedRequest(BreakpointPauseRow row)
+        {
+            ArgumentNullException.ThrowIfNull(row);
+            WebServiceDeviceCaptureController controller = _attachedController;
+            if (controller == null || Breakpoints is not { } breakpoints || !breakpoints.Rows.Contains(row))
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_DECISION_NOT_PENDING", row.RequestNumber);
+            }
+            if (row.Row == default)
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_NO_ROW", row.RequestNumber);
+            }
+            if (controller.ProxyConnections.ByKey(row.Row) is not { } model)
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_REMOVED", row.RequestNumber);
+            }
+            ApplyPendingFilters();
+            if (!ConnectionList.Items.Contains(model))
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_FILTERED", row.RequestNumber);
+            }
+
+            ConnectionList.SelectedItem = model;
+            _connectionsView?.MoveCurrentTo(model);
+            ReqestResponseTab.IsSelected = true;
+            ConnectionList.ScrollIntoView(model);
+            ConnectionList.UpdateLayout();
+            DataGridColumn column = ConnectionList.Columns
+                .Where(candidate => candidate.Visibility == Visibility.Visible)
+                .OrderBy(candidate => candidate.DisplayIndex)
+                .FirstOrDefault();
+            if (column == null)
+            {
+                ConnectionList.CurrentItem = model;
+                ConnectionList.Focus();
+                return null;
+            }
+            ConnectionList.CurrentCell = new DataGridCellInfo(model, column);
+            if (column.GetCellContent(model)?.Parent is not DataGridCell cell || !cell.Focus())
+            {
+                ConnectionList.Focus();
+            }
+            return null;
         }
 
         private static async Task StopCaptureWithStatusAsync(

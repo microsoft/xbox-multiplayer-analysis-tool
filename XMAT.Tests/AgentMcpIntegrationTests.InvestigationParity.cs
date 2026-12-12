@@ -34,7 +34,8 @@ namespace XMAT.Tests
                     ("none", "None"), ("auto-responder:" + ruleId, "AutoResponder"),
                     ("auto-responder-miss", "AutoResponderMiss"), ("proxy-generated", "ProxyGenerated"),
                     ("breakpoint-aborted", "BreakpointAborted"), ("breakpoint-expired", "BreakpointExpired"),
-                    ("breakpoint-limit", "BreakpointLimit"), (CaptureInvestigationTestData.Secret, "Unknown"),
+                    ("breakpoint-limit", "BreakpointLimit"), ("breakpoint-revoked", "BreakpointRevoked"),
+                    (CaptureInvestigationTestData.Secret, "Unknown"),
                     (new string('x', 8192), "Unknown"), ("", "Unknown")
                 ];
                 foreach (var sample in cases)

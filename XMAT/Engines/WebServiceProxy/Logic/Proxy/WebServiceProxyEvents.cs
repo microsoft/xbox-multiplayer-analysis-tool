@@ -82,7 +82,8 @@ namespace XMAT.WebServiceCapture.Proxy
         }
     }
 
-    internal sealed class AutoResponderInterventionEventArgs : EventArgs
+    // Records why XMAT ended a request without a response.
+    internal sealed class RequestInterventionEventArgs : EventArgs
     {
         internal int ConnectionID { get; init; }
         internal DateTime Timestamp { get; init; }
