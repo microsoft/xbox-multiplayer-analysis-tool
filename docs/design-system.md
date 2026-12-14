@@ -339,7 +339,9 @@ Pages are XAML files in [`XMAT.DesignSystem/Stories`](../XMAT.DesignSystem/Stori
   built in code without the app's menu (MENU-1). Its lists of the uses a rule allows only shrink.
 - **Spacing and type come from tokens.** `SpacingAndTypeTests` fails when a view gives the new look a margin or
   padding as a number, when a `NewToken` names a token that doesn't exist, or when a window doesn't take its type size
-  from the type ramp. Its lists of the views and windows not yet on the tokens only shrink.
+  from the type ramp. Its lists of the views and windows not yet on the tokens only shrink. Where a product view
+  specifies a code font, `SpacingAndTypeTests` requires `CodeFontFamily` through `DynamicResource`; the two looks'
+  definitions of it and exact, shrinking counts of the literal code fonts that remain are the only allowances.
 - **Every style is on a page.** `StoryCoverageTests` opens every page, with its menus and dropdowns open, and fails
   when a style of the new look appears on none. Styles that no page shows yet are listed in
   `XMAT.Tests/DesignSystem/UncoveredStyles.txt`; the list only shrinks, because a new style comes with its example.

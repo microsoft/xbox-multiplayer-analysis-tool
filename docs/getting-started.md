@@ -175,5 +175,9 @@ which the link above the topics opens.
   asks about the request before anything is sent; so is activating **Send** with
   **Shift** held. Plain **Enter** keeps the focused control's normal behavior. This
   adds no unmodified composer-wide Send shortcut.
+- In a capture's list, **R** reissues the selected requests directly, as
+  **Replay > Reissue** does, and **Shift+R** opens the **Reissue several times**
+  counts, which send nothing until you choose one; **Esc** closes them. See
+  [Replay requests](web-proxy.md#replay-requests).
 - Screen readers announce status bar updates and entry errors as they appear, and
   read abbreviated column headers, such as **#**, by their full names.

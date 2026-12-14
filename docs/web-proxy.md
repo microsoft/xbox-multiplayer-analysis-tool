@@ -1477,6 +1477,17 @@ Right-click a request, or one of several selected requests, and open **Replay**:
   the same four variants and repeat counts. One confirmation covers the frozen batch.
 - **Cancel replay** stops a replay that is running.
 
+In the capture list, **R** reissues the selected requests directly, in the list's order,
+as **Reissue** does, and **Shift+R** opens the **Reissue several times** counts for them.
+Opening the counts sends nothing; choosing one sends as that menu item does, and **Esc**
+closes them. Either key asks the menu's question when the menu would ask one. The keys
+work only in the list itself, not in its search box, filters or other controls. Holding
+**R** reissues once. The keys do nothing while a character is still being composed, or
+whenever the menu's items are unavailable, such as while a replay is being prepared or
+runs, or when no selected request can be replayed. The menu shows the keys on **Reissue**
+and **Reissue several times**: beside them, or under them with **New look** on.
+**Reissue through capture** has no keys.
+
 Replays are sent the way the composer sends requests. Methods other than exactly GET,
 HEAD, and OPTIONS, in capitals, need confirmation, which states how many requests the
 replay sends, repeats included, and how many of them can change server data. So does a

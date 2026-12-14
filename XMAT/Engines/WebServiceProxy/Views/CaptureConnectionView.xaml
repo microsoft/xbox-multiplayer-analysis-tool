@@ -263,7 +263,7 @@
                   PreviewMouseLeftButtonUp="ConnectionList_PreviewMouseLeftButtonUp"
                   PreviewMouseMove="ConnectionList_PreviewMouseMove"
                   LostMouseCapture="ConnectionList_LostMouseCapture">
-            <!-- Only the grid binds Delete, so the key in a text box or filter never deletes sessions. -->
+            <!-- Grid-scoped keys never fire from filters or editors. -->
             <DataGrid.InputBindings>
                 <KeyBinding Key="Delete" Command="{x:Static local:WebServiceProxyCommands.DeleteSelectedSessions}"/>
                 <KeyBinding Key="Delete" Modifiers="Shift" Command="{x:Static local:WebServiceProxyCommands.DeleteUnselectedSessions}"/>

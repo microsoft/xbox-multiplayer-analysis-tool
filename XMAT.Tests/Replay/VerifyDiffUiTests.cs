@@ -10,6 +10,7 @@ using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using XMAT.Models;
 using XMAT.Operations.Replay;
@@ -37,6 +38,12 @@ namespace XMAT.Tests.Replay
 
         private static readonly VerifyDiffSide ReplayedSide =
             new(VerifyBodyBasis.Plain, VerifyFraming.None, VerifyDecodeEnd.NotApplicable, 20, 20, "utf-8");
+
+        // What the layout tests compare of the window, by name.
+        private static readonly string[] DifferencesLayout =
+        {
+            "IdentityText", "SummaryText", "DetailText", "DiffTabs", "BodyDiffText", "CloseButton",
+        };
 
         private readonly CaptureUiApplicationFixture _application;
 
@@ -628,6 +635,106 @@ namespace XMAT.Tests.Replay
             }
         });
 
+        // At default and minimum sizes, with normal and 225% text, Close and a whole line of the selected tab's differences
+        // show. In the new look the identity, summary and details, and the legend, scroll in Tab-stop regions that Page
+        // Down scrolls to their end. The original look keeps its layout.
+        [Theory]
+        [InlineData(true, 1.0, 1000, 720)]
+        [InlineData(true, 1.0, 600, 400)]
+        [InlineData(true, 2.25, 1000, 720)]
+        [InlineData(true, 2.25, 600, 400)]
+        [InlineData(false, 1.0, 1000, 720)]
+        [InlineData(false, 1.0, 600, 400)]
+        public Task TheSelectedDifferences_AndClose_ShowAtTheSupportedSizes(
+            bool newLook, double scale, double width, double height) => _application.RunAsync(async () =>
+        {
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            VerifyDiffWindow window = null;
+            bool wasNewLook = LookState.Current.IsNewLook;
+            try
+            {
+                LookState.Current.IsNewLook = newLook;
+                window = Differing(model);
+                await MultipartFormUiTests.ShowAtAsync(window, newLook, scale, width, height);
+                await window.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(window);
+
+                MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                var tabs = Assert.IsType<TabControl>(window.FindName("DiffTabs"));
+                tabs.SelectedItem = window.FindName("JsonTab");
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "JsonDiffText");
+                tabs.SelectedItem = window.FindName("BodyTab");
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                if (newLook)
+                {
+                    await AssertReachedByKeyboardAsync(window, "DetailText");
+                    await AssertReachedByKeyboardAsync(window, "LegendText");
+                }
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                window?.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
+        // Shrunk and grown back, then switched look and back, it lays out as if opened so, keeping a whole line shown.
+        [Fact]
+        public Task TheShares_FollowTheWindowsSizeAndLook_AndKeepNothingFromBefore() => _application.RunAsync(async () =>
+        {
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            VerifyDiffWindow window = null;
+            VerifyDiffWindow original = null;
+            bool wasNewLook = LookState.Current.IsNewLook;
+            try
+            {
+                LookState.Current.IsNewLook = true;
+                window = Differing(model);
+                await MultipartFormUiTests.ShowAtAsync(window, newLook: true, 2.25, 1000, 720);
+                await window.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                Rect[] opened = MultipartFormUiTests.Layout(window, DifferencesLayout);
+
+                (window.Width, window.Height) = (600, 400);
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+                (window.Width, window.Height) = (1000, 720);
+                await MultipartFormUiTests.SettleAsync(window);
+                MultipartFormUiTests.AssertSameLayout(opened, MultipartFormUiTests.Layout(window, DifferencesLayout));
+
+                LookState.Current.IsNewLook = false;
+                window.Resources.MergedDictionaries[0] = MultipartFormUiTests.LookAt(newLook: false, 1.0);
+                await MultipartFormUiTests.SettleAsync(window);
+                WebServiceDeviceCaptureController replays = ReplaysOf(model);
+                original = new VerifyDiffWindow(Assert.Single(replays.ProxyConnections), replays);
+                await MultipartFormUiTests.ShowAtAsync(original, newLook: false, 1.0, 1000, 720);
+                await original.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(original);
+                MultipartFormUiTests.AssertSameLayout(
+                    MultipartFormUiTests.Layout(original, DifferencesLayout),
+                    MultipartFormUiTests.Layout(window, DifferencesLayout));
+
+                LookState.Current.IsNewLook = true;
+                window.Resources.MergedDictionaries[0] = MultipartFormUiTests.LookAt(newLook: true, 2.25);
+                await MultipartFormUiTests.SettleAsync(window);
+                MultipartFormUiTests.AssertSameLayout(opened, MultipartFormUiTests.Layout(window, DifferencesLayout));
+                AssertAWholeLineShows(window, "BodyDiffText");
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                window?.Close();
+                original?.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
         // Preparing the text stops once it is cancelled: before it starts, and between hunks, byte runs and JSON changes.
         [Fact]
         public void PreparingTheText_StopsOnceCancelled()
@@ -1043,6 +1150,81 @@ namespace XMAT.Tests.Replay
             {
                 await model.RemoveDeviceContextAsync(context);
             }
+        }
+
+        // A verified Replays-tab row whose body differs as text, with a legend, and whose JSON tab says why it has none.
+        private static VerifyDiffWindow Differing(CaptureAppModel model)
+        {
+            WebServiceDeviceCaptureController replays = ReplaysOf(model);
+            Add(Recorder(replays, VerifyDiffLimits.MaxRetainedBytes), TextDiff("synthetic replayed text"));
+            return new VerifyDiffWindow(Assert.Single(replays.ProxyConnections), replays);
+        }
+
+        // Its first line, inside the box's viewport and all that its ancestors and the window let show; a box with room
+        // laid out can still show none of its text, so its size alone proves nothing.
+        private static void AssertAWholeLineShows(Window window, string name)
+        {
+            var box = Assert.IsType<TextBox>(window.FindName(name));
+            Assert.NotEqual(string.Empty, box.Text);
+            var host = Assert.IsAssignableFrom<ScrollViewer>(box.Template.FindName("PART_ContentHost", box));
+            var viewport = Assert.IsAssignableFrom<FrameworkElement>(
+                host.Template.FindName("PART_ScrollContentPresenter", host));
+            Rect shown = MultipartFormUiTests.VisibleBounds(viewport, window);
+            Rect line = box.GetRectFromCharacterIndex(0);
+            Assert.False(line.IsEmpty, $"{name} lays out no line of its text.");
+            line = box.TransformToAncestor(MultipartFormUiTests.Client(window)).TransformBounds(line);
+            Assert.True(
+                !shown.IsEmpty && line.Height >= box.FontSize &&
+                shown.Top <= line.Top + 0.5 && line.Bottom <= shown.Bottom + 0.5 &&
+                shown.Left <= line.Left + 0.5 && line.Left < shown.Right,
+                $"{name} shows {shown} of its text, and its first line is at {line}.");
+        }
+
+        // Otherwise a keyboard-reached region holds it: a Tab stop that Page Down scrolls to the text's end and Tab leaves,
+        // while Close and a whole line of the Body tab's differences still show.
+        private static async Task AssertReachedByKeyboardAsync(Window window, string name)
+        {
+            var text = Assert.IsAssignableFrom<FrameworkElement>(window.FindName(name));
+            if (MultipartFormUiTests.WhollyShown(text, window))
+            {
+                return;
+            }
+
+            ScrollViewer region = ScrollingAncestor(text);
+            Assert.True(region != null, $"{name} is cut off, and nothing scrolls it.");
+            Assert.True(region.Focusable && region.IsTabStop, $"{name} is cut off in a region that Tab doesn't reach.");
+            Assert.True(region.Focus());
+            for (int page = 0; page < 40 && region.VerticalOffset + 0.5 < region.ScrollableHeight; page++)
+            {
+                MultipartFormUiTests.Press(region, Key.PageDown);
+                await MultipartFormUiTests.SettleAsync(window);
+            }
+
+            Rect bounds = MultipartFormUiTests.Bounds(text, window);
+            Rect shown = MultipartFormUiTests.VisibleBounds(text, window);
+            Assert.True(
+                !shown.IsEmpty && shown.Height > 0 && shown.Bottom + 0.5 >= bounds.Bottom,
+                $"Paging down shows {shown} of {name}'s {bounds}.");
+            MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+            AssertAWholeLineShows(window, "BodyDiffText");
+            Assert.True(region.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+            Assert.NotSame(region, Keyboard.FocusedElement);
+        }
+
+        // The nearest scroll viewer above ELEMENT that has something to scroll up and down.
+        private static ScrollViewer ScrollingAncestor(DependencyObject element)
+        {
+            for (DependencyObject current = VisualTreeHelper.GetParent(element);
+                current != null;
+                current = VisualTreeHelper.GetParent(current))
+            {
+                if (current is ScrollViewer { ScrollableHeight: > 0 } viewer)
+                {
+                    return viewer;
+                }
+            }
+
+            return null;
         }
 
         // A verified row of replays and a window on it whose formatter says when it starts, then waits until it is

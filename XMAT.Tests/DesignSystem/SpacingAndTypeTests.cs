@@ -16,7 +16,7 @@ namespace XMAT.Tests.DesignSystem
     // token with DynamicResource or, where the original look keeps its own value, with app:Look NewToken on an element,
     // or in a style with the original look's value in a setter and the new look's token in a trigger on IsNewLook. Zero
     // and negative alignment offsets are fine as numbers. A window takes its type size from the type ramp, which follows
-    // the Windows text size setting. The lists of views and windows not yet on the tokens only shrink.
+    // the Windows text size setting, and code text takes the looks' code font. The allow-lists below only shrink.
     public class SpacingAndTypeTests
     {
         // Views that still give the new look margins or paddings as numbers, with how many. When you move values to
@@ -39,10 +39,8 @@ namespace XMAT.Tests.DesignSystem
             ["Engines/WebServiceProxy/Views/CaptureConnectionView.xaml"] = 19,
             ["Engines/WebServiceProxy/Views/CaptureOptionsFull.xaml"] = 4,
             ["Engines/WebServiceProxy/Views/CaptureTimelineView.xaml"] = 4,
-            ["Engines/WebServiceProxy/Views/RequestResponseView.xaml"] = 3,
             ["Engines/WebServiceProxy/Views/WebSocketMessagesView.xaml"] = 8,
             ["Engines/WebServiceProxy/Windows/HostListManagerWindow.xaml"] = 1,
-            ["Engines/WebServiceProxy/Windows/MultipartFormWindow.xaml"] = 31,
             ["Engines/WebServiceProxy/Windows/SaveRequestWindow.xaml"] = 15,
             ["Windows/AddDeviceWindow.xaml"] = 3,
             ["Windows/CaptureAnalyzerWindow.xaml"] = 1,
@@ -56,16 +54,33 @@ namespace XMAT.Tests.DesignSystem
         // Windows that don't yet take their type size from the type ramp. Remove a window when it does.
         private static readonly string[] WindowsWithoutTypeRamp =
         {
-            "Engines/WebServiceProxy/Windows/MultipartFormWindow.xaml",
             "Engines/WebServiceProxy/Windows/ProxyPortChangeWindow.xaml",
             "Engines/WebServiceProxy/Windows/SaveRequestWindow.xaml",
             "Engines/WebServiceProxy/Windows/SequenceRangeWindow.xaml",
             "Engines/WebServiceProxy/Windows/SourceAddressWindow.xaml",
-            "Engines/WebServiceProxy/Windows/VerifyDiffWindow.xaml",
             "Windows/AddDeviceWindow.xaml",
             "Windows/CaptureAnalyzerWindow.xaml",
             "Windows/ExportProgressWindow.xaml",
             "Windows/PreferencesWindow.xaml",
+        };
+
+        // Views that still name a code font, and how often, instead of CodeFontFamily; an unlisted view may name none.
+        private static readonly Dictionary<string, int> CodeFontNamesAllowed = new(StringComparer.Ordinal)
+        {
+            ["Controls/ScriptEditorView.xaml"] = 3,
+            ["Controls/SqlQueryEditorView.xaml"] = 1,
+            ["Controls/SqlQueryResultsView.xaml"] = 3,
+            ["Engines/NetworkTrace/NetworkTraceCaptureView.xaml"] = 1,
+            ["Engines/WebServiceProxy/Views/BlockListView.xaml"] = 5,
+            ["Engines/WebServiceProxy/Views/BypassListView.xaml"] = 5,
+            ["Engines/WebServiceProxy/Views/WebSocketMessagesView.xaml"] = 2,
+            ["Windows/AgentAccessWindow.xaml"] = 1,
+        };
+
+        // Monospaced families, which code and technical text use. Icon fonts, such as Segoe MDL2 Assets, aren't code fonts.
+        private static readonly HashSet<string> CodeFonts = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "Consolas", "Cascadia Code", "Cascadia Mono", "Courier New", "Lucida Console", "monospace",
         };
 
         private static readonly XNamespace Presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
@@ -74,6 +89,9 @@ namespace XMAT.Tests.DesignSystem
         private static readonly Regex NewValue = new(@"\bNew\s*=\s*(?:'(?<value>[^']*)'|(?<value>[^,}\s]+))", RegexOptions.CultureInvariant);
         private static readonly Regex NewTokenValue = new(@"\bNewToken\s*=\s*(?:'(?<value>[^']*)'|(?<value>[^,}\s]+))", RegexOptions.CultureInvariant);
         private static readonly Regex TypeRampSize = new(@"^\{DynamicResource\s+\w+FontSize\s*\}$", RegexOptions.CultureInvariant);
+        private static readonly Regex CodeFontResource = new(
+            @"^\{\s*(?<kind>DynamicResource|StaticResource)\s+(?:ResourceKey\s*=\s*)?CodeFontFamily\s*\}$",
+            RegexOptions.CultureInvariant);
 
         [Fact]
         public void Views_TakeTheNewLooksSpacingFromTokens()
@@ -194,23 +212,140 @@ namespace XMAT.Tests.DesignSystem
                 string.Join(", ", fixedWindows));
         }
 
+        // By DynamicResource, so it follows the look; each look defines it once, and nothing else names a code font.
+        [Fact]
+        public void CodeText_TakesTheLooksCodeFont()
+        {
+            var counts = new SortedDictionary<string, int>(StringComparer.Ordinal);
+            var problems = new List<string>();
+            int uses = 0;
+            foreach ((string file, XDocument document) in Views())
+            {
+                foreach ((XElement element, string value) in FontFamilies(document))
+                {
+                    Match resource = CodeFontResource.Match(value.Trim());
+                    if (resource.Success && resource.Groups["kind"].Value == "DynamicResource")
+                    {
+                        uses++;
+                    }
+                    else if (resource.Success)
+                    {
+                        problems.Add($"{file} line {((IXmlLineInfo)element).LineNumber} takes CodeFontFamily with " +
+                            "StaticResource, so it keeps the font of the look it opened in. Use DynamicResource.");
+                    }
+                    else if (NamesACodeFont(value))
+                    {
+                        counts[file] = counts.GetValueOrDefault(file) + 1;
+                    }
+                }
+            }
+
+            foreach ((string file, int count) in counts)
+            {
+                int allowed = CodeFontNamesAllowed.GetValueOrDefault(file);
+                if (count > allowed)
+                {
+                    problems.Add($"{file} names a code font {count} times, and may name one {allowed} times. Give the code " +
+                        "text FontFamily=\"{DynamicResource CodeFontFamily}\".");
+                }
+                else if (count < allowed)
+                {
+                    problems.Add($"{file} now names a code font {count} times. Lower its count in CodeFontNamesAllowed to {count}.");
+                }
+            }
+
+            foreach ((string file, int allowed) in CodeFontNamesAllowed.Where(pair => !counts.ContainsKey(pair.Key)))
+            {
+                problems.Add($"{file} names no code font. Remove it from CodeFontNamesAllowed.");
+            }
+
+            var definitions = new List<string>();
+            foreach ((string file, XDocument document) in Foundation())
+            {
+                foreach ((XElement element, string value) in FontFamilies(document))
+                {
+                    string where = $"{file} line {((IXmlLineInfo)element).LineNumber}";
+                    if (CodeFontResource.Match(value.Trim()) is { Success: true } resource &&
+                        resource.Groups["kind"].Value == "StaticResource")
+                    {
+                        problems.Add($"{where} takes CodeFontFamily with StaticResource. Use DynamicResource.");
+                    }
+                    else if (NamesACodeFont(value) && element.Name == Presentation + "FontFamily" &&
+                        (string)element.Attribute(Xaml + "Key") == "CodeFontFamily")
+                    {
+                        definitions.Add(file);
+                    }
+                    else if (NamesACodeFont(value))
+                    {
+                        problems.Add($"{where} names a code font. Only the looks' CodeFontFamily may.");
+                    }
+                }
+            }
+
+            Assert.True(uses > 0, "No view takes CodeFontFamily; the check no longer recognizes it.");
+            Assert.Equal(new[] { "Looks/NewLook.xaml", "Looks/OriginalLook.xaml" }, definitions);
+            Assert.True(problems.Count == 0, string.Join(Environment.NewLine, problems));
+        }
+
         // The product's views and windows, as paths under XMAT. Styles, looks and themes define the tokens and the
         // components' own spacing, so they are left out.
-        private static IEnumerable<(string File, XDocument Document)> Views()
+        private static IEnumerable<(string File, XDocument Document)> Views() => ProductXaml(foundation: false);
+
+        // What Views leaves out: the styles, looks and themes, App.xaml and StringResources.xaml.
+        private static IEnumerable<(string File, XDocument Document)> Foundation() => ProductXaml(foundation: true);
+
+        private static IEnumerable<(string File, XDocument Document)> ProductXaml(bool foundation)
         {
-            string root = Path.Combine(RepositoryPaths.Root, "XMAT");
+            string root = Path.Join(RepositoryPaths.Root, "XMAT");
             foreach (string path in Directory.EnumerateFiles(root, "*.xaml", SearchOption.AllDirectories).Order(StringComparer.Ordinal))
             {
                 string relative = Path.GetRelativePath(root, path).Replace('\\', '/');
                 string first = relative.Split('/')[0];
-                if (first is "bin" or "obj" or "Styles" or "Looks" or "Themes" || relative is "App.xaml" or "StringResources.xaml")
+                if (first is "bin" or "obj")
                 {
                     continue;
                 }
 
-                yield return (relative, XDocument.Load(path, LoadOptions.SetLineInfo));
+                bool inFoundation = first is "Styles" or "Looks" or "Themes" || relative is "App.xaml" or "StringResources.xaml";
+                if (inFoundation == foundation)
+                {
+                    yield return (relative, XDocument.Load(path, LoadOptions.SetLineInfo));
+                }
             }
         }
+
+        // As attributes (FontFamily, TextElement.FontFamily), setter values, or defined or property-element FontFamily.
+        private static IEnumerable<(XElement Element, string Value)> FontFamilies(XDocument document)
+        {
+            foreach (XElement element in document.Descendants())
+            {
+                foreach (XAttribute attribute in element.Attributes().Where(attribute =>
+                    attribute.Name.Namespace == XNamespace.None &&
+                    (attribute.Name.LocalName == "FontFamily" ||
+                        attribute.Name.LocalName.EndsWith(".FontFamily", StringComparison.Ordinal))))
+                {
+                    yield return (element, attribute.Value);
+                }
+
+                if (element.Name == Presentation + "Setter" &&
+                    ((string)element.Attribute("Property"))?.Split('.').Last() == "FontFamily" &&
+                    element.Attribute("Value") is XAttribute setterValue)
+                {
+                    yield return (element, setterValue.Value);
+                }
+                else if ((element.Name == Presentation + "FontFamily" ||
+                        element.Name.LocalName.EndsWith(".FontFamily", StringComparison.Ordinal)) &&
+                    !element.HasElements)
+                {
+                    yield return (element, element.Value);
+                }
+            }
+        }
+
+        // Whether VALUE names a code font: alone, among fallbacks, or as a family in a font file (path#family).
+        private static bool NamesACodeFont(string value) =>
+            !value.TrimStart().StartsWith('{') &&
+            value.Split(',').Any(name => CodeFonts.Contains(name.Split('#').Last().Trim()));
 
         // Margins and paddings, on elements and in setters. A style's setter that only the original look uses is left out.
         private static IEnumerable<(XElement Element, string Property, string Value)> Spacing(XDocument document)

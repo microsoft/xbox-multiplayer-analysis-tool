@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Controls;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture
@@ -69,6 +70,7 @@ namespace XMAT.WebServiceCapture
             _controller.PropertyChanged += Controller_PropertyChanged;
             // A weak handler, so the shared look doesn't keep the window alive.
             PropertyChangedEventManager.AddHandler(LookState.Current, Look_PropertyChanged, nameof(LookState.IsNewLook));
+            LayoutUpdated += Window_LayoutUpdated;
             Presented = PresentAsync(_shown, format ?? VerifyDiffPresentation.Of, _formatting.Token);
         }
 
@@ -81,6 +83,7 @@ namespace XMAT.WebServiceCapture
         protected override void OnClosed(EventArgs e)
         {
             PropertyChangedEventManager.RemoveHandler(LookState.Current, Look_PropertyChanged, nameof(LookState.IsNewLook));
+            LayoutUpdated -= Window_LayoutUpdated;
             Forget();
             base.OnClosed(e);
         }
@@ -150,10 +153,79 @@ namespace XMAT.WebServiceCapture
             bool apart = LookState.Current.IsNewLook && !string.IsNullOrEmpty(_body?.Legend);
             LegendText.Text = apart ? _body.Legend : string.Empty;
             LegendText.Visibility = apart ? Visibility.Visible : Visibility.Collapsed;
+            LegendScroll.Focusable = apart;
+            LegendScroll.IsTabStop = apart;
             BodyDiffText.Text = _body == null ? string.Empty : apart ? _body.Body : _body.BodyWithLegend;
         }
 
-        private void Look_PropertyChanged(object sender, PropertyChangedEventArgs e) => ShowBody();
+        private void Look_PropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            ShowBody();
+            FitExplanations();
+        }
+
+        // Bound explanation regions from window layout so every selected tab retains at least one text line.
+        private void FitExplanations()
+        {
+            if (!IsLoaded)
+            {
+                return;
+            }
+
+            if (!LookState.Current.IsNewLook)
+            {
+                ExplanationScroll.ClearValue(MaxHeightProperty);
+                LegendScroll.ClearValue(MaxHeightProperty);
+                return;
+            }
+
+            if (DiffTabs.Template?.FindName("PART_SelectedContentHost", DiffTabs) is not FrameworkElement tab)
+            {
+                return;
+            }
+
+            TextBox text = ReferenceEquals(DiffTabs.SelectedItem, JsonTab) ? JsonDiffText : BodyDiffText;
+            double line = WholeLine(text);
+            double legend = ReferenceEquals(text, BodyDiffText) && LegendText.Visibility == Visibility.Visible
+                ? LegendText.FontFamily.LineSpacing * LegendText.FontSize + LegendText.Margin.Top + LegendText.Margin.Bottom
+                : 0;
+            double room = LayoutRoot.ActualHeight - LayoutRoot.RowDefinitions[2].ActualHeight;
+            double headers = DiffTabs.Margin.Top + DiffTabs.Margin.Bottom + DiffTabs.ActualHeight - tab.ActualHeight;
+            Cap(ExplanationScroll, Math.Min(room / 2, room - headers - legend - line));
+            Cap(LegendScroll, Math.Min(Math.Max(tab.ActualHeight / 2, legend), tab.ActualHeight - line));
+        }
+
+        // Include border, padding, and possible horizontal scrollbar so layout does not jump when it appears.
+        private static double WholeLine(TextBox box)
+        {
+            double line = TextBlock.GetLineHeight(box);
+            if (double.IsNaN(line))
+            {
+                line = box.FontFamily.LineSpacing * box.FontSize;
+            }
+
+            double around = box.BorderThickness.Top + box.BorderThickness.Bottom + box.Padding.Top + box.Padding.Bottom + 1;
+            if (box.HorizontalScrollBarVisibility is ScrollBarVisibility.Auto or ScrollBarVisibility.Visible)
+            {
+                around += box.Template?.FindName("PART_ContentHost", box) is ScrollViewer host &&
+                    host.Template?.FindName("PART_HorizontalScrollBar", host) is FrameworkElement { Height: > 0 } bar
+                        ? bar.Height
+                        : SystemParameters.HorizontalScrollBarHeight;
+            }
+
+            return line + around;
+        }
+
+        private static void Cap(FrameworkElement element, double height)
+        {
+            height = Math.Max(0, Math.Floor(height));
+            if (!(Math.Abs(element.MaxHeight - height) < 0.5))
+            {
+                element.MaxHeight = height;
+            }
+        }
+
+        private void Window_LayoutUpdated(object sender, EventArgs e) => FitExplanations();
 
         private void Rows_CollectionChanged(object sender, NotifyCollectionChangedEventArgs e)
         {

@@ -405,6 +405,7 @@ namespace XMAT.Operations.Capabilities
                 gui: new[]
                 {
                     Command(ProxyCommandsPrefix + "EditAndResend"),
+                    // R and Shift+R in a capture's list reach Reissue too (CaptureConnectionView.ReplayKeyboard).
                     Command(ProxyCommandsPrefix + "Reissue"),
                     Command(ProxyCommandsPrefix + "CancelReissue"),
                     Window("XMAT.WebServiceCapture.RequestComposerWindow"),

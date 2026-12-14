@@ -360,6 +360,7 @@ namespace XMAT.WebServiceCapture
                 Dispatcher.BeginInvoke(DispatcherPriority.Input, new Action(() => ProcessIncludeText.Focus()));
             ProcessFilterPopup.PreviewKeyDown += ProcessFilterPopup_PreviewKeyDown;
             ProcessFilterPopup.Closed += (_, _) => ReturnFocusFromProcessFilter();
+            InitializeReplayKeys();
         }
 
         private void EditAndResend_CanExecute(object sender, CanExecuteRoutedEventArgs e)
@@ -626,36 +627,41 @@ namespace XMAT.WebServiceCapture
             return ConnectionList.Items.OfType<ProxyConnectionModel>().Where(selected.Contains).ToList();
         }
 
+        private static readonly int[] ReissueCounts = { 2, 5, 10, 25, 100 };
+
+        private MenuItem ReissueItem(
+            IReadOnlyList<ProxyConnectionModel> captures,
+            ManagedReplayRouteSelection route,
+            int repeat,
+            bool unconditional,
+            bool verify,
+            string key,
+            params object[] args) => new()
+        {
+            Header = Localization.GetLocalizedString(key, args),
+            Command = WebServiceProxyCommands.Reissue,
+            CommandTarget = this,
+            CommandParameter = new ReissueRequest(
+                captures,
+                repeat,
+                unconditional,
+                verify,
+                route),
+        };
+
         private MenuItem CreateReplayMenu(IReadOnlyList<ProxyConnectionModel> captures)
         {
-            MenuItem Item(
-                ManagedReplayRouteSelection route,
-                int repeat,
-                bool unconditional,
-                bool verify,
-                string key,
-                params object[] args) => new()
-            {
-                Header = Localization.GetLocalizedString(key, args),
-                Command = WebServiceProxyCommands.Reissue,
-                CommandTarget = this,
-                CommandParameter = new ReissueRequest(
-                    captures,
-                    repeat,
-                    unconditional,
-                    verify,
-                    route),
-            };
-
+            // R shortcuts always select Direct variants.
             void AddVariants(ItemsControl parent, ManagedReplayRouteSelection route)
             {
-                parent.Items.Add(Item(route, 1, false, false, "REPLAY_REISSUE"));
-                parent.Items.Add(Item(route, 1, true, false, "REPLAY_REISSUE_UNCONDITIONALLY"));
-                parent.Items.Add(Item(route, 1, false, true, "REPLAY_REISSUE_VERIFY"));
+                MenuItem reissue = ReissueItem(captures, route, 1, false, false, "REPLAY_REISSUE");
+                parent.Items.Add(route == null ? WithReplayKey(reissue, ModifierKeys.None) : reissue);
+                parent.Items.Add(ReissueItem(captures, route, 1, true, false, "REPLAY_REISSUE_UNCONDITIONALLY"));
+                parent.Items.Add(ReissueItem(captures, route, 1, false, true, "REPLAY_REISSUE_VERIFY"));
                 var several = new MenuItem { Header = Localization.GetLocalizedString("REPLAY_REISSUE_SEVERAL") };
-                foreach (int count in new[] { 2, 5, 10, 25, 100 })
-                    several.Items.Add(Item(route, count, false, false, "REPLAY_REISSUE_TIMES", count));
-                parent.Items.Add(several);
+                foreach (int count in ReissueCounts)
+                    several.Items.Add(ReissueItem(captures, route, count, false, false, "REPLAY_REISSUE_TIMES", count));
+                parent.Items.Add(route == null ? WithReplayKey(several, ModifierKeys.Shift) : several);
             }
 
             var menu = new MenuItem { Header = Localization.GetLocalizedString("REPLAY_MENU") };
@@ -1588,7 +1594,8 @@ namespace XMAT.WebServiceCapture
         }
 
         // An unloaded view keeps the grid's view of the rows, so the selection survives until it is shown again. Only the
-        // source view of the one application-wide preparation cancels that preparation when it unloads.
+        // source view of the one application-wide preparation cancels that preparation when it unloads. No composition in
+        // its list outlives it, nor Shift+R's menu (ReplayKeyboard).
         private void UserControl_Unloaded(object sender, RoutedEventArgs e)
         {
             if (_reissuePreparation is { Cancellation.IsCancellationRequested: false } preparation &&
@@ -1596,6 +1603,8 @@ namespace XMAT.WebServiceCapture
             {
                 preparation.Cancellation.Cancel();
             }
+            _replayKeyCompositions.Clear();
+            ReissueCountsMenu?.SetCurrentValue(ContextMenu.IsOpenProperty, false);
             DetachContext(releaseView: false);
         }
 
