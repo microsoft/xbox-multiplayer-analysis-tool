@@ -144,12 +144,12 @@ namespace XMAT.XboxLiveCaptureAnalysis
         internal XboxLiveAnalysisResult AnalyzeRecords(
             IEnumerable<IDataRecord> records, string outputDirectory = null, long runId = 0,
             Action<AnalysisResultsModel.ProcessStep> progress = null, ProcessFilterSpec processFilter = null,
-            NetworkShapingMetadata shaping = null, CancellationToken cancellationToken = default)
+            CancellationToken cancellationToken = default)
         {
             if (_operation == null)
                 throw new InvalidOperationException("The Xbox Live analyzer is not initialized.");
             var result = ExecuteRecordsAsync(
-                    records, string.Empty, outputDirectory, progress, processFilter, cancellationToken, shaping)
+                    records, string.Empty, outputDirectory, progress, processFilter, cancellationToken)
                 .GetAwaiter().GetResult();
             if (result.Outcome == OperationOutcome.Cancelled)
                 throw new OperationCanceledException(cancellationToken);

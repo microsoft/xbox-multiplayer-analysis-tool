@@ -57,6 +57,10 @@ transports. Do not describe recorded shaping history as a measurement or impairm
   read and write. Native, SAZ, sanitized SAZ, and analysis paths must preserve
   applicable history; imported history is display-only and must never mutate
   the live controller.
+- In a desktop investigation, `CaptureAnalysisReport` writes `network-shaping.json`
+  from the snapshot; do not pass history to the legacy rules dump in the same
+  directory. The standalone analyzer adapter still emits its own sidecar.
+  Complete the HTML banner before freezing the export manifest.
 - The foreground CLI uses explicit client routing, a bounded capture lifetime,
   and private atomic output. It does not configure system/console proxies,
   firewall, certificate trust, or GUI preferences.
