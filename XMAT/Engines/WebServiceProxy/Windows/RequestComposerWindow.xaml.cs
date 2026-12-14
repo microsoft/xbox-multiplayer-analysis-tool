@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
@@ -71,6 +72,8 @@ namespace XMAT.WebServiceCapture
         // is counted off the UI thread, when a send, Fix Content-Length or a conversion checks it.
         private const int MaxCountedBodyChars = 64 * 1024;
 
+        private const double BytesPerMiB = 1024 * 1024;
+
         // The most bytes that a raw request's body can have: an entity of 64 MiB and 1 MiB of chunk framing.
         private const long MaxRawBodyBytes = (long)RawRequest.MaxEntityBytes + RawRequest.MaxChunkFramingBytes;
 
@@ -103,6 +106,9 @@ namespace XMAT.WebServiceCapture
 
         // The reading of the client certificate list while it runs (ListCertificatesAsync), which closing the window stops.
         private CancellationTokenSource _certificateListing;
+
+        // Active IME/dead-key compositions retain Ctrl+Shift+Enter.
+        private readonly HashSet<TextComposition> _compositions = new();
 
         // A body that the editor does not hold, as its exact bytes; where it comes from as the window shows it; and the key
         // of the text that shows it (ShowBody): a file uploaded for the body, by its name, a form that Build form made, by its
@@ -284,6 +290,15 @@ namespace XMAT.WebServiceCapture
             {
                 region.ScrollChanged += BoundedRegion_ScrollChanged;
             }
+            // Composition state ends on completion or focus loss.
+            AddHandler(
+                TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Composition_Started), true);
+            AddHandler(
+                TextCompositionManager.PreviewTextInputUpdateEvent, new TextCompositionEventHandler(Composition_Started), true);
+            AddHandler(
+                TextCompositionManager.PreviewTextInputEvent, new TextCompositionEventHandler(Composition_Completed), true);
+            AddHandler(
+                Keyboard.LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(Composition_FocusLost), true);
             _recording = recording;
             _managedReplayRoutes = managedReplayRoutes;
             _ownsClient = client == null;
@@ -444,6 +459,10 @@ namespace XMAT.WebServiceCapture
             HistoryButton.ContextMenuOpening += (_, _) => GroupedMenu.ApplyLook(HistoryMenu);
             // The history is of what the Replays tab recorded: a window that records nothing, which only tests make, has none.
             HistoryButton.Visibility = _recording == null ? Visibility.Collapsed : Visibility.Visible;
+            // Apply MENU-1 when the context menu opens without the button.
+            AutomationProperties.SetName(SendOptionsMenu, SendOptionsLabel);
+            SendOptionsButton.ContextMenuOpening += (_, _) => PrepareSendOptions();
+            ReviewBeforeSendItem.Header = Localization.GetLocalizedString("COMPOSER_REVIEW_BEFORE_SEND");
             StatusText.Text = Localization.GetLocalizedString("COMPOSER_READY");
 
             // Follow same-origin redirects is off; when selected, it follows at most 10 by default.
@@ -471,6 +490,8 @@ namespace XMAT.WebServiceCapture
 
         internal RequestReplayResult LastResult { get; private set; }
 
+        public static string SendOptionsLabel => Localization.GetLocalizedString("COMPOSER_SEND_OPTIONS");
+
         // Send. Everything that the run sends is fixed at its entry, on the UI thread and without parsing anything, before
         // the user is asked anything (FrozenSend): the request, as a copy that later edits do not change, whether its body
         // is a form that Build form made, the options, the transport as the controls hold it, the client certificate chosen,
@@ -481,13 +502,18 @@ namespace XMAT.WebServiceCapture
         // Cancel request or closing the window stops either check (RunSendCheckAsync). The one question for the whole run
         // is worded from what the checks found; then the run is recorded and sent, and why the operation refused it, if it
         // did, is worded off the UI thread too (RunRefusalText). In Raw mode, Send sends the raw request (SendRawAsync).
-        internal async Task SendAsync()
+        internal Task SendAsync() => SendAsync(review: false);
+
+        // Every review entry point asks once about the frozen checked plan, even when it needs no permission.
+        internal Task ReviewBeforeSendAsync() => SendAsync(review: true);
+
+        private async Task SendAsync(bool review)
         {
             if (_state != ComposerState.Idle || _closed)
                 return;
             if (_mode == ComposerMode.Raw)
             {
-                await SendRawAsync();
+                await SendRawAsync(review);
                 return;
             }
 
@@ -567,23 +593,25 @@ namespace XMAT.WebServiceCapture
                     return;
             }
 
-            // One question for the whole run, about what was checked: what is typed or chosen afterwards changes nothing in
-            // it. The window parses, escapes and bounds nothing to ask it: every text in it was made by the check, off the UI
-            // thread (PlanQuestion), from the plan that the run sends, its transport included (ReplayPlanPreview.Transport),
-            // the URL's origin, the proxy, and the client certificate as chosen at Send and Windows authentication, with the
-            // one origin that may receive the certificate and whose challenges Windows authentication may answer
-            // (CredentialOrigin), which is the permission that the run is given for each.
+            // One question for the whole run, about what was checked: later control changes do not affect it.
+            // Off-thread checks build display values from the checked plan/transport, then bound and escape them.
+            // It includes the URL origin, proxy, certificate chosen at Send, and exact CredentialOrigin.
+            // Review always asks; confirmation grants only the permissions the checked plan uses.
             ReplayPlanPreview plan = found.Plan;
             int maxRedirects = send.MaxRedirects;
             bool confirmed = false;
-            if (plan.UsesUnsafeMethod || plan.ChangesOrigin || plan.UsesConnectTo || plan.UsesProxy ||
+            if (review ||
+                plan.UsesUnsafeMethod || plan.ChangesOrigin || plan.UsesConnectTo || plan.UsesProxy ||
                 plan.UsesManagedProxy ||
                 plan.UsesClientCertificate || plan.UsesWindowsAuth)
             {
                 _state = ComposerState.Preparing;
                 try
                 {
-                    confirmed = _confirm(ConfirmationMessage(plan, maxRedirects, found.Question), ConfirmationLabels(plan));
+                    string message = review
+                        ? ReviewMessage(plan, maxRedirects, found.Question)
+                        : ConfirmationMessage(plan, maxRedirects, found.Question);
+                    confirmed = _confirm(message, ConfirmationLabels(plan));
                 }
                 catch (Exception exception) when (IsInputError(exception))
                 {
@@ -784,6 +812,11 @@ namespace XMAT.WebServiceCapture
 
         private DateTimeOffset Now => Clock?.Invoke() ?? DateTimeOffset.Now;
 
+        // Test seam.
+        internal Func<ModifierKeys> ReadModifiers { get; set; }
+
+        private ModifierKeys Modifiers => ReadModifiers?.Invoke() ?? Keyboard.Modifiers;
+
         // Test seams for Raw mode's work off the UI thread: how a draft's body is counted and checked, by default
         // RequestReplayDraft.TryCountBody, which the counts line also calls on the UI thread, for a body in the editor of at
         // most 64 Ki characters only; how a raw request is prepared, by default RawRequest.Prepare itself, so its signature,
@@ -838,15 +871,9 @@ namespace XMAT.WebServiceCapture
             internal static SendCheck Refused(string refusal) => new(refusal, null, null, null);
         }
 
-        // What the one question of a run shows, made by the check that found its plan, off the UI thread (Of), so that the
-        // window only puts it together (ConfirmationMessage): the method and the URL as typed, bounded and escaped, since
-        // nothing bounds a method's length or checks a URL's path or query (MaxShownMethodChars, MaxShownUrlChars); the
-        // first and last numbers of a sequence, as its URLs have them; the endpoint of Connect to another endpoint, as
-        // parsed, and the URL's origin, which may keep Unicode, bounded and escaped (ShownOrigin); the proxy, as parsed, in
-        // its canonical form, ASCII and at most a few hundred characters; the client certificate as chosen at Send,
-        // described at the time of Send (CertificateDetails); and the one origin that may receive it, or whose challenges
-        // Windows authentication may answer, in ASCII, bounded and escaped, since nothing bounds its host. Display only:
-        // the run gets the plan, its transport and its permissions, never these texts.
+        // Display-only text built off-thread from the checked plan: bounded/escaped method, URL, sequence, endpoint,
+        // origin, proxy, certificate and CredentialOrigin. The body is represented only by kind and exact byte length,
+        // never content. The run receives the plan, transport and permissions, never these texts.
         internal sealed record PlanQuestion(
             string Method,
             string Url,
@@ -857,7 +884,8 @@ namespace XMAT.WebServiceCapture
             string Proxy,
             string Certificate,
             string CredentialOrigin,
-            string ManagedRoute)
+            string ManagedRoute,
+            string Body = null)
         {
             internal static PlanQuestion Of(ReplayPlanPreview plan, FrozenSend send)
             {
@@ -875,6 +903,14 @@ namespace XMAT.WebServiceCapture
                 string credentialOrigin = plan.UsesClientCertificate || plan.UsesWindowsAuth
                     ? UntrustedText.Show(plan.CredentialOrigin?.ToString() ?? "", MaxShownOriginChars)
                     : null;
+                RequestReplayDraft template = plan.Template;
+                long bodyLength = template.GetBodyLength();
+                string bodyKey = send?.Form == true ? "COMPOSER_REVIEW_BODY_FORM" :
+                    template.HasBodyBytes ? "COMPOSER_REVIEW_BODY_BYTES" :
+                    template.BodyIsBase64 ? "COMPOSER_REVIEW_BODY_BASE64" :
+                    bodyLength == 0 ? "COMPOSER_REVIEW_BODY_NONE" :
+                    "COMPOSER_REVIEW_BODY_TEXT";
+                string body = Localization.GetLocalizedString(bodyKey, bodyLength);
                 return new PlanQuestion(
                     UntrustedText.Show(plan.Template.Method ?? "", MaxShownMethodChars),
                     UntrustedText.Show(plan.Template.Url ?? "", MaxShownUrlChars),
@@ -887,7 +923,8 @@ namespace XMAT.WebServiceCapture
                     credentialOrigin,
                     plan.UsesManagedProxy && send?.ManagedRoute != null
                         ? ManagedRouteLabel(send.ManagedRoute)
-                        : null);
+                        : null,
+                    body);
             }
         }
 
@@ -1252,40 +1289,132 @@ namespace XMAT.WebServiceCapture
                     question.Start,
                     question.End,
                     question.Url);
+            List<string> paragraphs = OptionParagraphs(plan, maxRedirects, question);
+            paragraphs.Insert(0, message);
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Option paragraphs are ordered: connect-to, proxy, managed capture, certificate, Windows auth, then redirects.
+        // Confirmation and Review before send share them.
+        private static List<string> OptionParagraphs(ReplayPlanPreview plan, int maxRedirects, PlanQuestion question)
+        {
+            var paragraphs = new List<string>();
             if (plan.UsesConnectTo)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_CONNECT_TO", question.ConnectTo, question.ConnectToOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_CONNECT_TO", question.ConnectTo, question.ConnectToOrigin));
             }
 
             if (plan.UsesProxy)
             {
-                message += "\n\n" + Localization.GetLocalizedString("COMPOSER_CONFIRM_PROXY", question.Proxy);
+                paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_PROXY", question.Proxy));
             }
 
             if (plan.UsesManagedProxy)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
+                paragraphs.Add(Localization.GetLocalizedString(
                     "COMPOSER_CONFIRM_MANAGED_ROUTE",
-                    question.ManagedRoute);
+                    question.ManagedRoute));
             }
 
             if (plan.UsesClientCertificate)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_CLIENT_CERT", question.Certificate, question.CredentialOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_CLIENT_CERT", question.Certificate, question.CredentialOrigin));
             }
 
             if (plan.UsesWindowsAuth)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_WINDOWS_AUTH", question.CredentialOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_WINDOWS_AUTH", question.CredentialOrigin));
             }
 
-            return maxRedirects == 0
-                ? message
-                : message + "\n\n" + Localization.GetLocalizedString("COMPOSER_CONFIRM_REDIRECTS", maxRedirects);
+            if (maxRedirects != 0)
+            {
+                paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_REDIRECTS", maxRedirects));
+            }
+
+            return paragraphs;
         }
+
+        // Review uses only bounded text and risks from the frozen checked plan,
+        // never current controls or body/header content.
+        internal static string ReviewMessage(ReplayPlanPreview plan, int maxRedirects, PlanQuestion question)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            ArgumentNullException.ThrowIfNull(question);
+            bool sequence = plan.Sequence != null;
+            ReplayOptions options = RequestReplayClient.ComposerOptions(maxRedirects, plan.Transport, plan);
+            var details = new List<string>();
+            if (!plan.UsesConnectTo && !plan.UsesProxy && !plan.UsesManagedProxy)
+            {
+                details.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_DIRECT"));
+            }
+
+            details.Add(Localization.GetLocalizedString(
+                "COMPOSER_REVIEW_HTTP_VERSION",
+                Localization.GetLocalizedString(HttpVersionKey(options.EffectiveTransport.HttpVersion))));
+            if (maxRedirects == 0)
+            {
+                details.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_NO_REDIRECTS"));
+            }
+
+            if (question.Body != null)
+            {
+                details.Add(question.Body);
+            }
+
+            details.Add(LimitsText(options));
+            var paragraphs = new List<string>
+            {
+                sequence
+                    ? Localization.GetLocalizedString(
+                        "COMPOSER_REVIEW_SEQUENCE", plan.Sends, question.Method, question.Start, question.End, question.Url)
+                    : Localization.GetLocalizedString("COMPOSER_REVIEW_SEND", question.Method, question.Url),
+            };
+            string risks = RiskText(plan, sequence);
+            if (risks != null)
+            {
+                paragraphs.Add(risks);
+            }
+
+            paragraphs.Add(string.Join("\n", details));
+            paragraphs.AddRange(OptionParagraphs(plan, maxRedirects, question));
+            paragraphs.Add(Localization.GetLocalizedString(
+                sequence ? "COMPOSER_REVIEW_QUESTION_SEQUENCE" : "COMPOSER_REVIEW_QUESTION"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        private static string HttpVersionKey(ReplayHttpVersion version) => version switch
+        {
+            ReplayHttpVersion.Http11 => "COMPOSER_HTTP_VERSION_11",
+            ReplayHttpVersion.Http2 => "COMPOSER_HTTP_VERSION_2",
+            _ => "COMPOSER_HTTP_VERSION_AUTO",
+        };
+
+        // Review names only unsafe-method and origin-change risks present in the plan.
+        private static string RiskText(ReplayPlanPreview plan, bool sequence)
+        {
+            var risks = new List<string>();
+            if (plan.UsesUnsafeMethod)
+            {
+                risks.Add(Localization.GetLocalizedString(
+                    sequence ? "COMPOSER_REVIEW_UNSAFE_SEQUENCE" : "COMPOSER_REVIEW_UNSAFE"));
+                risks.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_CANNOT_UNDO"));
+            }
+
+            if (plan.ChangesOrigin)
+            {
+                risks.Add(Localization.GetLocalizedString(
+                    sequence ? "COMPOSER_REVIEW_ORIGIN_SEQUENCE" : "COMPOSER_REVIEW_ORIGIN"));
+            }
+
+            return risks.Count == 0 ? null : string.Join(" ", risks);
+        }
+
+        // Review shows timeout and response limit from the options execution will use.
+        private static string LimitsText(ReplayOptions options) => Localization.GetLocalizedString(
+            "COMPOSER_REVIEW_LIMITS", options.EffectiveTimeout.TotalSeconds, options.MaxResponseBytes / BytesPerMiB);
 
         // The send's button: Send request, or Send requests for a sequence. It is red when the requests may change server
         // data or go to another origin, which sending can't undo.
@@ -1714,6 +1843,8 @@ namespace XMAT.WebServiceCapture
             // The history view ends with the window: its subscription, its queued rebuild and its items do not outlive it.
             HistoryMenu.IsOpen = false;
             CloseHistoryView();
+            SendOptionsMenu.IsOpen = false;
+            _compositions.Clear();
             // The response's preview stops now, not when the view is unloaded later: a closed window shows nothing.
             ResponseView.StopPreview();
             // And so does the counts line's update.
@@ -1838,6 +1969,7 @@ namespace XMAT.WebServiceCapture
             RequestEditor.IsEnabled = !busy;
             OmissionsPanel.IsEnabled = !busy;
             SendButton.IsEnabled = !busy;
+            SendOptionsButton.IsEnabled = !busy;
             OpenRequestButton.IsEnabled = !busy;
             SaveRequestButton.IsEnabled = !busy && _mode == ComposerMode.Parsed;
             CancelSendButton.IsEnabled = busy;
@@ -4347,8 +4479,8 @@ namespace XMAT.WebServiceCapture
         // sent; the operation refuses it too (ReplaySource.RawTextSource). Then the copy is checked off the UI thread, up to
         // the first refusal (CheckRawSend), and the one question, always asked, is put together from the texts that the check
         // made (RawConfirmationMessage). Yes sends the image that the check prepared, with exactly the permissions that its
-        // plan uses (ComposerOptions), and records it whatever its outcome (RunPlanAsync).
-        private async Task SendRawAsync()
+        // plan uses and records every outcome. Review adds limits to that same question.
+        private async Task SendRawAsync(bool review)
         {
             if (_recording == null)
             {
@@ -4383,7 +4515,10 @@ namespace XMAT.WebServiceCapture
             _state = ComposerState.Preparing;
             try
             {
-                confirmed = _confirm(RawConfirmationMessage(found.Plan, found.RawQuestion), RawConfirmationLabels(found.Plan));
+                string message = review
+                    ? RawReviewMessage(found.Plan, found.RawQuestion)
+                    : RawConfirmationMessage(found.Plan, found.RawQuestion);
+                confirmed = _confirm(message, RawConfirmationLabels(found.Plan));
             }
             catch (Exception exception) when (IsInputError(exception))
             {
@@ -4528,6 +4663,23 @@ namespace XMAT.WebServiceCapture
         // it. Yes or No, with No by default.
         internal static string RawConfirmationMessage(ReplayPlanPreview plan, RawQuestion question)
         {
+            List<string> paragraphs = RawParagraphs(plan, question, review: false);
+            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Raw review adds plan risks and execution limits to raw mode's single mandatory question.
+        internal static string RawReviewMessage(ReplayPlanPreview plan, RawQuestion question)
+        {
+            List<string> paragraphs = RawParagraphs(plan, question, review: true);
+            paragraphs.Add(LimitsText(RequestReplayClient.ComposerOptions(0, plan.Transport, plan)));
+            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Shared raw confirmation paragraphs, optionally with review risks.
+        private static List<string> RawParagraphs(ReplayPlanPreview plan, RawQuestion question, bool review)
+        {
             ArgumentNullException.ThrowIfNull(plan);
             ArgumentNullException.ThrowIfNull(question);
             var paragraphs = new List<string>
@@ -4535,8 +4687,17 @@ namespace XMAT.WebServiceCapture
                 Localization.GetLocalizedString(
                     "COMPOSER_CONFIRM_RAW", plan.Raw.Length, question.Origin, question.RequestLine, question.Head, question.Body),
             };
-            if (plan.UsesUnsafeMethod || plan.ChangesOrigin)
+            if (review)
+            {
+                string risks = RiskText(plan, sequence: false);
+                if (risks != null)
+                    paragraphs.Add(risks);
+            }
+            else if (plan.UsesUnsafeMethod || plan.ChangesOrigin)
+            {
                 paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_RISK"));
+            }
+
             if (plan.UsesUnsafeMethod && !RequestReplayDraft.IsUnsafeMethod(plan.Raw.Method))
                 paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_BODY", question.Method));
             if (plan.UsesConnectTo)
@@ -4545,8 +4706,7 @@ namespace XMAT.WebServiceCapture
                     Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_CONNECT_TO", question.ConnectTo, question.Origin));
             }
 
-            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
-            return string.Join("\n\n", paragraphs);
+            return paragraphs;
         }
 
         // A raw send's button, red when the request may change server data or go to another origin.
@@ -5447,7 +5607,10 @@ namespace XMAT.WebServiceCapture
         private async void CopyCurl_Click(object sender, RoutedEventArgs e) => await CopyAsCurlAsync();
         private async void SaveCurl_Click(object sender, RoutedEventArgs e) => await SaveCurlScriptAsync();
 
-        private async void Send_Click(object sender, RoutedEventArgs e) => await SendAsync();
+        // Shift selects Review before send and is sampled once when Send is activated.
+        private async void Send_Click(object sender, RoutedEventArgs e) =>
+            await ((Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? ReviewBeforeSendAsync() : SendAsync());
+
         private async void UploadFile_Click(object sender, RoutedEventArgs e) => await UploadBodyAsync();
         private void BuildForm_Click(object sender, RoutedEventArgs e) => BuildForm();
         private async void OpenRequest_Click(object sender, RoutedEventArgs e) => await OpenRequestAsync();
@@ -5455,6 +5618,62 @@ namespace XMAT.WebServiceCapture
         private void ClearBody_Click(object sender, RoutedEventArgs e) => ClearBody();
         private void CancelSend_Click(object sender, RoutedEventArgs e) => CancelSend();
         private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+        private void SendOptions_Click(object sender, RoutedEventArgs e)
+        {
+            PrepareSendOptions();
+            SendOptionsMenu.PlacementTarget = SendOptionsButton;
+            SendOptionsMenu.IsOpen = true;
+        }
+
+        // The new look puts the shortcut under the label so large text does not truncate the label.
+        // MenuRow.Description replaces help text, so restore help and set the accelerator explicitly.
+        private void PrepareSendOptions()
+        {
+            GroupedMenu.ApplyLook(SendOptionsMenu);
+            bool newLook = LookState.Current.IsNewLook;
+            string shortcut = new KeyGesture(Key.Enter, ModifierKeys.Control | ModifierKeys.Shift)
+                .GetDisplayStringForCulture(CultureInfo.CurrentUICulture);
+            ReviewBeforeSendItem.InputGestureText = newLook ? string.Empty : shortcut;
+            MenuRow.SetDescription(ReviewBeforeSendItem, newLook ? shortcut : null);
+            AutomationProperties.SetHelpText(
+                ReviewBeforeSendItem,
+                Localization.GetLocalizedString("COMPOSER_REVIEW_BEFORE_SEND_HINT"));
+            AutomationProperties.SetAcceleratorKey(ReviewBeforeSendItem, shortcut);
+        }
+
+        private async void ReviewBeforeSend_Click(object sender, RoutedEventArgs e) => await ReviewBeforeSendAsync();
+
+        // Ctrl+Shift+Enter reviews only on a fresh non-IME press;
+        // plain Enter and active compositions remain editor-owned.
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            base.OnPreviewKeyDown(e);
+            if (e.Handled || e.Key != Key.Enter || Modifiers != (ModifierKeys.Control | ModifierKeys.Shift) ||
+                _compositions.Count > 0)
+                return;
+            e.Handled = true;
+            if (!e.IsRepeat)
+                ReviewFromShortcut();
+        }
+
+        private async void ReviewFromShortcut() => await ReviewBeforeSendAsync();
+
+        // Track only compositions that outlive their start/update.
+        private void Composition_Started(object sender, TextCompositionEventArgs e)
+        {
+            if (e.TextComposition is { AutoComplete: TextCompositionAutoComplete.Off } composition)
+                _compositions.Add(composition);
+        }
+
+        private void Composition_Completed(object sender, TextCompositionEventArgs e)
+        {
+            if (e.TextComposition != null)
+                _compositions.Remove(e.TextComposition);
+        }
+
+        // Focus loss clears unfinished IME/dead-key composition state from the old editor.
+        private void Composition_FocusLost(object sender, KeyboardFocusChangedEventArgs e) => _compositions.Clear();
 
         // History opens its menu above the button, listed first so that it opens at its size; a right-click on the button
         // opens it too, and lists it as it opens (HistoryMenu_Opened).

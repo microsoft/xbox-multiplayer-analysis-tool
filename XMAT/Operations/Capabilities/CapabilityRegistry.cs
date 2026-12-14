@@ -409,6 +409,10 @@ namespace XMAT.Operations.Capabilities
                     Command(ProxyCommandsPrefix + "CancelReissue"),
                     Window("XMAT.WebServiceCapture.RequestComposerWindow"),
                     Click(ComposerXaml, "Send_Click"),
+                    // Review before send: the same send, with its one question always asked. Send options lists it;
+                    // Shift+click on Send and Ctrl+Shift+Enter in the composer reach it too.
+                    Click(ComposerXaml, "SendOptions_Click"),
+                    Click(ComposerXaml, "ReviewBeforeSend_Click"),
                     Click(ComposerXaml, "CancelSend_Click"),
                     Click(ComposerXaml, "UploadFile_Click"),
                     Click(ComposerXaml, "ClearBody_Click"),
@@ -443,6 +447,9 @@ namespace XMAT.Operations.Capabilities
                     Command(AppCommandsPrefix + "ComposeRequest"),
                     Window("XMAT.WebServiceCapture.RequestComposerWindow"),
                     Click(ComposerXaml, "Send_Click"),
+                    // Review before send, as for request.replay.
+                    Click(ComposerXaml, "SendOptions_Click"),
+                    Click(ComposerXaml, "ReviewBeforeSend_Click"),
                     Window("XMAT.WebServiceCapture.SequenceRangeWindow"),
                     Click(SequenceRangeXaml, "Ok_Click"),
                     // Raw mode (compose --raw) and its Content-Length fix (--fix-content-length).

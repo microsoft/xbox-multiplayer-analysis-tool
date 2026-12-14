@@ -429,6 +429,12 @@ not apply and the replays are not captured), without
   any request, counting every selected request, including any that a range or `all` would skip; each send can
   follow up to `--follow-redirects` redirects, so with `--follow-redirects 10` a run makes at most 110,000 HTTP
   requests.
+- `replay` and `compose` have no `--preview` or `--dry-run`. The GUI composer's **Review before send** is another way to
+  present the same send, which asks one question about the checked request before anything is sent; the command
+  line's consent flags (`--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`,
+  `--allow-client-cert`, `--allow-windows-auth`, `--allow-managed-proxy` and `--allow-raw`) are unchanged.
+  `xmat save-request` and `xmat curl` send nothing, but neither is a preview of a send: neither takes a send's route,
+  redirect, timeout or response-limit options, and neither shows the plan that a send of the request would check.
 - `xmat replay-routes [--instance ID]` lists, in `managedReplayRoutes`, the captures of running desktop XMAT instances
   that managed replay can send through, each with its `instanceId`, `captureId`, `runId` and `proxyUrl` (where the
   capture's proxy listens, for reference only: managed replay never connects to it); `--instance` lists only that

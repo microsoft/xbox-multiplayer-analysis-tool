@@ -345,6 +345,126 @@ namespace XMAT.Tests.Replay
                 }
             });
 
+        // The review names the capture acquired at the start; a Stop or a restart to a new run while it is asked fails the
+        // confirmed send closed: nothing goes through the capture or directly, and no new run is adopted.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public Task ReviewedManagedSend_StopOrRebindWhileAsked_FailsClosedWithoutFallback(bool rebind) =>
+            _application.RunAsync(async () =>
+            {
+                using var provider = new TestRouteProvider();
+                using var direct = new CountingHandler();
+                using var client = new RequestReplayClient(new HttpClient(direct));
+                var questions = new List<string>();
+                var window = RequestComposerWindow.ForNewRequest(
+                    client,
+                    message =>
+                    {
+                        questions.Add(message);
+                        if (rebind)
+                        {
+                            provider.Restart();
+                        }
+                        else
+                        {
+                            provider.Invalidate();
+                        }
+
+                        return true;
+                    },
+                    managedReplayRoutes: provider);
+                try
+                {
+                    Find<TextBox>(window, "UrlBox").Text = Url;
+                    SelectManaged(window);
+                    ManagedReplayRouteSelection frozen = provider.Selection;
+
+                    await window.ReviewBeforeSendAsync().WaitAsync(GateCapture.Wait);
+
+                    string question = Assert.Single(questions);
+                    Assert.StartsWith(
+                        Words("COMPOSER_REVIEW_SEND", "GET", Url) + "\n\n",
+                        question,
+                        StringComparison.Ordinal);
+                    string route = RequestComposerWindow.ManagedRouteLabel(frozen);
+                    Assert.EndsWith(
+                        "\n\n" + Words("COMPOSER_CONFIRM_MANAGED_ROUTE", route) +
+                            "\n\n" + Words("COMPOSER_REVIEW_QUESTION"),
+                        question,
+                        StringComparison.Ordinal);
+                    Assert.DoesNotContain(Words("COMPOSER_REVIEW_DIRECT"), question, StringComparison.Ordinal);
+                    Assert.Equal(Words("COMPOSER_MANAGED_ROUTE_UNAVAILABLE"), Status(window));
+                    Assert.Equal(0, provider.Opens);
+                    Assert.Equal(0, direct.Calls);
+                    if (rebind)
+                    {
+                        Assert.NotEqual(frozen.RunId, provider.Selection.RunId);
+                        Assert.NotEqual(provider.Selection, window.SelectedManagedRoute);
+                    }
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+
+        // One question either way: Send's confirmation or the review instead, warning only of a data change and naming
+        // the capture, the forced HTTP/1.1, the body and the run's limits. No sends nothing.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public Task RiskyManagedSend_AsksExactlyOneCombinedQuestion(bool review) =>
+            _application.RunAsync(async () =>
+            {
+                using var provider = new TestRouteProvider();
+                using var direct = new CountingHandler();
+                using var client = new RequestReplayClient(new HttpClient(direct));
+                var questions = new List<string>();
+                var window = RequestComposerWindow.ForNewRequest(
+                    client,
+                    message =>
+                    {
+                        questions.Add(message);
+                        return false;
+                    },
+                    managedReplayRoutes: provider);
+                try
+                {
+                    Find<TextBox>(window, "MethodBox").Text = "POST";
+                    Find<TextBox>(window, "UrlBox").Text = Url;
+                    SelectManaged(window);
+                    string managed = Words(
+                        "COMPOSER_CONFIRM_MANAGED_ROUTE",
+                        RequestComposerWindow.ManagedRouteLabel(provider.Selection));
+
+                    await (review ? window.ReviewBeforeSendAsync() : window.SendAsync()).WaitAsync(GateCapture.Wait);
+
+                    Assert.Equal(
+                        review
+                            ? string.Join(
+                                "\n\n",
+                                Words("COMPOSER_REVIEW_SEND", "POST", Url),
+                                Words("COMPOSER_REVIEW_UNSAFE") + " " + Words("COMPOSER_REVIEW_CANNOT_UNDO"),
+                                string.Join(
+                                    "\n",
+                                    Words("COMPOSER_REVIEW_HTTP_VERSION", Words("COMPOSER_HTTP_VERSION_11")),
+                                    Words("COMPOSER_REVIEW_NO_REDIRECTS"),
+                                    Words("COMPOSER_REVIEW_BODY_NONE"),
+                                    Words("COMPOSER_REVIEW_LIMITS", 30, 16)),
+                                managed,
+                                Words("COMPOSER_REVIEW_QUESTION"))
+                            : Words("COMPOSER_CONFIRM_MESSAGE", "POST", Url) + "\n\n" + managed,
+                        Assert.Single(questions));
+                    Assert.Equal(0, provider.Opens);
+                    Assert.Equal(0, direct.Calls);
+                }
+                finally
+                {
+                    window.Close();
+                }
+            });
+
         [Fact]
         public Task ClosingDuringManagedConfirmation_SendsNothingAndReleasesTheExactAcquisition() =>
             _application.RunAsync(async () =>
@@ -1172,9 +1292,11 @@ namespace XMAT.Tests.Replay
                         Assert.IsAssignableFrom<FrameworkElement>(window.FindName("FooterActionsPanel"));
                     FrameworkElement root = Assert.IsAssignableFrom<FrameworkElement>(window.Content);
                     Button send = Find<Button>(window, "SendButton");
+                    Button sendOptions = Find<Button>(window, "SendOptionsButton");
                     Button cancel = Find<Button>(window, "CancelSendButton");
                     Button close = Find<Button>(window, "CloseButton");
-                    Assert.True(BoundsIn(send, footer).Left < BoundsIn(cancel, footer).Left);
+                    Assert.True(BoundsIn(send, footer).Left < BoundsIn(sendOptions, footer).Left);
+                    Assert.True(BoundsIn(sendOptions, footer).Left < BoundsIn(cancel, footer).Left);
                     Assert.True(BoundsIn(cancel, footer).Left < BoundsIn(close, footer).Left);
                     Assert.Equal(
                         footer.ActualWidth - close.Margin.Right,
@@ -1185,6 +1307,7 @@ namespace XMAT.Tests.Replay
                         Find<Button>(window, "OpenRequestButton"),
                         Find<Button>(window, "SaveRequestButton"),
                         send,
+                        sendOptions,
                         cancel,
                         close,
                     })
@@ -1831,6 +1954,7 @@ namespace XMAT.Tests.Replay
                 Find<Button>(window, "SaveRequestButton"),
                 Find<Button>(window, "HistoryButton"),
                 Find<Button>(window, "SendButton"),
+                Find<Button>(window, "SendOptionsButton"),
                 Find<Button>(window, "CancelSendButton"),
                 Find<Button>(window, "CloseButton"),
             ];
@@ -1850,9 +1974,11 @@ namespace XMAT.Tests.Replay
                 window.FindName("FooterActionsPanel") is FrameworkElement footer)
             {
                 Rect send = BoundsIn(Find<Button>(window, "SendButton"), footer);
+                Rect sendOptions = BoundsIn(Find<Button>(window, "SendOptionsButton"), footer);
                 Rect cancel = BoundsIn(Find<Button>(window, "CancelSendButton"), footer);
                 Rect close = BoundsIn(Find<Button>(window, "CloseButton"), footer);
-                Assert.True(send.Left < cancel.Left && cancel.Left < close.Left);
+                Assert.True(send.Left < sendOptions.Left && sendOptions.Left < cancel.Left);
+                Assert.True(cancel.Left < close.Left);
                 Assert.Equal(footer.ActualWidth - Find<Button>(window, "CloseButton").Margin.Right, close.Right, 1);
             }
         }
@@ -1890,6 +2016,7 @@ namespace XMAT.Tests.Replay
             Button save = Find<Button>(window, "SaveRequestButton");
             Button history = Find<Button>(window, "HistoryButton");
             Button send = Find<Button>(window, "SendButton");
+            Button sendOptions = Find<Button>(window, "SendOptionsButton");
             Button cancel = Find<Button>(window, "CancelSendButton");
             Button close = Find<Button>(window, "CloseButton");
             foreach (Button button in new[]
@@ -1898,6 +2025,7 @@ namespace XMAT.Tests.Replay
                 save,
                 history,
                 send,
+                sendOptions,
                 cancel,
                 close,
             })
@@ -1911,7 +2039,8 @@ namespace XMAT.Tests.Replay
             }
             Assert.True(BoundsIn(open, file).Left < BoundsIn(save, file).Left);
             Assert.True(BoundsIn(save, file).Left < BoundsIn(history, file).Left);
-            Assert.True(BoundsIn(send, commit).Left < BoundsIn(cancel, commit).Left);
+            Assert.True(BoundsIn(send, commit).Left < BoundsIn(sendOptions, commit).Left);
+            Assert.True(BoundsIn(sendOptions, commit).Left < BoundsIn(cancel, commit).Left);
             Assert.True(BoundsIn(cancel, commit).Left < BoundsIn(close, commit).Left);
             Assert.Equal(
                 ((FrameworkElement)parent).ActualWidth - close.Margin.Right,
@@ -2102,6 +2231,7 @@ namespace XMAT.Tests.Replay
                 Find<Button>(window, "SaveRequestButton"),
                 Find<Button>(window, "HistoryButton"),
                 Find<Button>(window, "SendButton"),
+                Find<Button>(window, "SendOptionsButton"),
                 Find<Button>(window, "CancelSendButton"),
                 Find<Button>(window, "CloseButton"),
             }.Where(action => action.Visibility == Visibility.Visible))

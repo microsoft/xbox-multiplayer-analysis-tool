@@ -357,6 +357,60 @@ namespace XMAT.Tests.Replay
             }
         });
 
+        // Raw mode's one question warns about each risk in the plan (here, that a POST may change data) and gives the run's
+        // timeout and response limit; there is never a second question. Yes sends exactly the prepared bytes.
+        [Fact]
+        public Task ReviewBeforeSend_AsksTheRawQuestionOnce_WithTheRunsLimits() => _application.RunAsync(async () =>
+        {
+            var connection = new SeamConnection();
+            connection.AfterWrite = _ => connection.Respond("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            var connects = new List<string>();
+            using var transport = new RefusingReplayTransport();
+            using RequestReplayClient client = Scripted(transport, connection, connects);
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            var questions = new List<string>();
+            var window = RequestComposerWindow.ForNewRequest(client, Answer(questions, true), Recording(model));
+            var images = new List<RawRequestImage>();
+            window.PrepareRaw = (head, body, target, token, limits) =>
+            {
+                RawImageResult result = RawRequest.Prepare(head, body, target, token, limits);
+                images.Add(result.Image);
+                return result;
+            };
+            try
+            {
+                await EnterRawModeAsync(window, "POST", "hello");
+                Find<TextBox>(window, "RawHeadBox").Text =
+                    "POST /items?id=1 HTTP/1.1\nHost: 192.0.2.10:8080\nContent-Length: 5";
+
+                await window.ReviewBeforeSendAsync();
+
+                RawRequestImage image = Assert.Single(images);
+                Assert.Equal(
+                    string.Join(
+                        "\n\n",
+                        Words(
+                            "COMPOSER_CONFIRM_RAW",
+                            image.Length,
+                            Target,
+                            "POST /items?id=1 HTTP/1.1",
+                            Words("COMPOSER_CONFIRM_RAW_HEAD_LF", image.HeadLength, image.FieldCount, 2),
+                            Words("COMPOSER_CONFIRM_RAW_LENGTH", 5L)),
+                        Words("COMPOSER_REVIEW_UNSAFE") + " " + Words("COMPOSER_REVIEW_CANNOT_UNDO"),
+                        Words("COMPOSER_REVIEW_LIMITS", 30, 16),
+                        Words("COMPOSER_CONFIRM_RAW_SEND")),
+                    Assert.Single(questions));
+                Assert.Equal("192.0.2.10:8080", Assert.Single(connects));
+                Assert.Equal(image.CopyHead().Concat(image.CopyWireBody()).ToArray(), connection.Written.ToArray());
+                Assert.Single(Replays(model).ProxyConnections);
+            }
+            finally
+            {
+                window.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
         // A GET with a body is asked about as an unsafe request: the risk, then the body paragraph, which names
         // its method; and No sends and records nothing.
         [Fact]

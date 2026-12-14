@@ -716,6 +716,52 @@ it may already have reached the server, and the status line says so. While a rep
 analysis, or a capture file operation such as an import runs, the composer does not
 send and says so; send again when it has finished.
 
+### Review before send
+
+**Review before send** checks the request as **Send** does, then always asks one
+question about what XMAT would send before it sends anything, even for a GET that
+**Send** would send without asking. Use any of these:
+
+- Click the arrow beside **Send** (**Send options**) and select **Review before send**.
+- Hold **Shift** while activating **Send** (mouse or keyboard).
+- Press **Ctrl+Shift+Enter** anywhere in the composer. While an input method is still
+  composing text in an editor, the editor keeps those keys; press them again once the
+  text is entered.
+
+The question describes the request as XMAT checked it, not the composer's fields as
+they are now: the method and the URL, shortened when long and with any character
+that could hide or reorder text shown as `\uXXXX`, and, for a URL with `#`, its
+numbers and how many requests it sends; that the request may change or delete server
+data, and that it would send its supplied headers and body to a different origin,
+each only when that applies; the route, which is **Direct**, the endpoint of **Connect
+to another endpoint**, the explicit proxy, or the running capture selected when you
+started; the HTTP version and whether redirects are followed; the client certificate
+or Windows authentication and the one origin that may use it; how the body is made (a
+form from **Build form**, bytes held as loaded, decoded Base64, or text) and its exact
+size in bytes, 0 included, or that there is no body; and the timeout and the response
+limit of each request. It never lists the headers or shows the body. In Raw mode it
+is the question that Raw mode always asks, with the timeout and the response limit
+added. A request that needs your permission is still asked only once: this question
+is also its confirmation.
+
+In the New-look dialog, **Send request** (or **Send requests**) sends the checked
+plan; **Cancel** is the default, and **Esc** or closing the question cancels. With
+**New look** off, or when XMAT falls back to a Windows message box, choose **Yes** to
+send or **No** to decline; **No** is the default. That native Yes/No question requires
+an answer rather than offering the New-look dismissal behavior. Declining leaves the
+request in the composer as it was, and changes made in the composer while it checks
+the request or asks change nothing in what is sent. If the selected running capture
+stops or restarts before the request is sent, nothing is sent, and XMAT does not fall
+back to **Direct**. Closing the composer while it checks the request sends nothing and
+asks nothing; a composer that closes keeps nothing of a request that you did not save.
+
+**Send** itself works as before. Plain **Enter** keeps the focused control's normal
+behavior. This adds no unmodified composer-wide Send shortcut.
+
+Review before send is not an in-flight breakpoint. It asks once, before XMAT sends
+anything, and changes nothing once the request is on its way; to pause traffic of a
+running capture, see [Breakpoints](#breakpoints).
+
 ### Composer options
 
 - **Send route** is **Direct** by default. **Explicit proxy** sends through the HTTP
