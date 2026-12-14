@@ -448,8 +448,11 @@ not apply and the replays are not captured), without
   method. Capture scripts remain trusted code, not sandboxed code. Stop, rebind, shutdown or lease loss cancels the
   managed route without direct or legacy-TCP fallback; this cannot undo requests already received by the origin. The
   binding authenticates the XMAT capture, not the HTTP origin: use fixtures you control.
-- Managed replay does not yet cover: sending through a running capture from the GUI; pausing a composed or reissued
-  request once to edit it before it is sent (Fiddler's Shift+Execute and Reissue and Edit); sending or releasing
+- The desktop composer's **Running XMAT capture** picker and the Replay menu's **Reissue through capture** submenu are
+  parameter editors for `request.compose` and `request.replay`; they use the same in-process route and separate consent.
+  `request.managed-replay-routes` remains the standalone `xmat replay-routes` listing capability, not a GUI command.
+- Managed replay does not yet cover: pausing a composed or reissued request once to edit it before it is sent
+  (Fiddler's Shift+Execute and Reissue and Edit); sending or releasing
   requests through Agent Access; HTTPS; HTTP/2 and HTTP/3; CONNECT and protocol upgrades such as WebSocket; Raw mode
   (`--raw`); connect-to endpoints; client certificates; and Windows authentication. Agent Access exposes observation,
   not stream-opening, sending or release authority. `--managed-proxy` with `--proxy`, `--connect-to` or `--raw` is a
@@ -469,6 +472,10 @@ not apply and the replays are not captured), without
   completes the hop's session with XMAT's own `403 Managed Replay Refused`, or `508 Loop Detected` for `loop`. The
   replay learns of a refusal from the capture, never from a status code, so a `403` that the origin or an
   AutoResponder rule sends is reported as a response like any other.
+- A GUI logical row keeps its selected destination/run, `managedSendId` and refusal only for the current application
+  session. Physical capture-hop IDs survive native and SAZ saves, but reopening a saved Replays row does not restore its
+  logical destination/link. XMAT never reconstructs that correlation from names, URLs or timestamps and does not claim
+  deduplicated combined counts after reopening.
 - A managed send fails with `replay.managed-route.closed` once its capture stops, restarts or rebinds its proxy, the
   desktop XMAT exits or the CLI loses its route, and with `replay.managed-route.busy` when the capture, or the desktop
   XMAT for all of its captures, still carries 16 managed connections, counting those of every run, a second after it

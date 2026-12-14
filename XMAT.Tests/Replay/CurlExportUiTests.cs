@@ -7,6 +7,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Media;
 using XMAT.Operations.Replay;
 using XMAT.Operations.Storage;
 using XMAT.Tests.HeadlessParity;
@@ -43,15 +44,52 @@ namespace XMAT.Tests.Replay
 
         // The warning beside both buttons says, before either is used, that they export the full request, credentials and
         // body included, and each button is read with it. Its English wording is pinned here.
-        [Fact]
-        public Task TheWarning_IsShownBesideBothButtons_BeforeAnythingIsExported() => _application.RunAsync(() =>
+        [Theory]
+        [InlineData(true, 1120, 760, 1.0, false)]
+        [InlineData(false, 1120, 760, 1.0, false)]
+        [InlineData(true, 800, 550, 1.5, false)]
+        [InlineData(false, 800, 550, 1.5, false)]
+        [InlineData(true, 1024, 768, 2.25, true)]
+        [InlineData(false, 1024, 768, 2.25, true)]
+        [InlineData(true, 800, 550, 2.25, true)]
+        [InlineData(false, 800, 550, 2.25, true)]
+        public Task TheWarning_IsShownBesideBothButtons_BeforeAnythingIsExported(
+            bool newLook,
+            double width,
+            double height,
+            double textScale,
+            bool stacked) => _application.RunAsync(() =>
         {
-            var window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
+            bool previousLook = LookState.Current.IsNewLook;
+            RequestComposerWindow window = null;
             try
             {
+                LookState.Current.IsNewLook = newLook;
+                ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                TextScale.Apply(look, textScale);
+                window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
+                window.Resources.MergedDictionaries.Add(look);
+                if (!newLook && textScale != 1)
+                {
+                    window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * textScale;
+                }
+                Find<TextBox>(window, "UrlBox").Text = Url;
+                window.Width = 640;
+                window.Height = 480;
+                window.Left = -12000;
+                window.Top = -12000;
+                window.WindowStartupLocation = WindowStartupLocation.Manual;
+                window.ShowInTaskbar = false;
+                WpfTestHost.AllowSizesBeyondTheScreen(window);
+                window.Width = width;
+                window.Height = height;
+                window.Show();
+                WpfTestHost.Pump();
                 var warning = Find<TextBlock>(window, "CurlWarningText");
                 var copy = Find<Button>(window, "CopyCurlButton");
                 var script = Find<Button>(window, "SaveCurlButton");
+                var panel = Find<WrapPanel>(window, "CurlPanel");
 
                 Assert.Equal(Visibility.Visible, warning.Visibility);
                 Assert.Equal(
@@ -60,17 +98,160 @@ namespace XMAT.Tests.Replay
                     warning.Text);
                 Assert.Same(warning.Parent, copy.Parent);
                 Assert.Same(warning.Parent, script.Parent);
+                Assert.Same(panel, warning.Parent);
                 Assert.Equal(warning.Text, AutomationProperties.GetHelpText(copy));
                 Assert.Equal(warning.Text, AutomationProperties.GetHelpText(script));
                 Assert.Equal(Localization.GetLocalizedString("COMPOSER_SAVE_CURL"), script.Content);
+                Rect warningBounds = Bounds(warning, panel);
+                Rect copyBounds = Bounds(copy, panel);
+                Rect scriptBounds = Bounds(script, panel);
+                if (stacked)
+                {
+                    Assert.True(warningBounds.Top + 1 >= Math.Max(copyBounds.Bottom, scriptBounds.Bottom));
+                }
+                else
+                {
+                    Assert.True(warningBounds.Left + 1 >= scriptBounds.Right);
+                }
+                ScrollViewer scroll = Find<ScrollViewer>(window, "CurlScroll");
+                Assert.Equal(0, scroll.VerticalOffset, 1);
+                Point warningTop = warning.TranslatePoint(new Point(), scroll);
+                double lineHeight = warning.FontFamily.LineSpacing * warning.FontSize;
+                Assert.True(warningTop.Y >= -1);
+                Assert.True(warningTop.Y + lineHeight <= scroll.ViewportHeight + 1);
+                Assert.True(warning.IsVisible);
+                bool designatedOverflow =
+                    width == 800 &&
+                    height == 550 &&
+                    textScale == 2.25;
+                if (designatedOverflow)
+                {
+                    Assert.True(scroll.ScrollableHeight > 0.5);
+                }
+                if (scroll.ScrollableHeight > 0.5)
+                {
+                    CheckBox previous = Find<CheckBox>(window, "WindowsAuthBox");
+                    ComposerManagedRouteTests.AssertOverflowRegionKeyboardReachable(
+                        scroll,
+                        previous,
+                        copy);
+                }
             }
             finally
             {
-                window.Close();
+                window?.Close();
+                LookState.Current.IsNewLook = previousLook;
             }
 
             return Task.CompletedTask;
         });
+
+        private static Rect Bounds(FrameworkElement element, Visual ancestor) =>
+            element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
+
+        private static double NaturalTextWidth(TextBlock text)
+        {
+            var formatted = new FormattedText(
+                text.Text ?? string.Empty,
+                System.Globalization.CultureInfo.CurrentUICulture,
+                text.FlowDirection,
+                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+                text.FontSize,
+                text.Foreground,
+                VisualTreeHelper.GetDpi(text).PixelsPerDip);
+            return formatted.WidthIncludingTrailingWhitespace;
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public Task TheWarning_UsesItsNaturalWidthBreakpointAt150Percent(bool newLook) =>
+            _application.RunAsync(() =>
+            {
+                bool previousLook = LookState.Current.IsNewLook;
+                RequestComposerWindow window = null;
+                try
+                {
+                    LookState.Current.IsNewLook = newLook;
+                    ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                    TextScale.Apply(look, 1.5);
+                    window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
+                    window.Resources.MergedDictionaries.Add(look);
+                    if (!newLook)
+                    {
+                        window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * 1.5;
+                    }
+                    Find<TextBox>(window, "UrlBox").Text = Url;
+                    window.Width = 640;
+                    window.Height = 480;
+                    window.Left = -12000;
+                    window.Top = -12000;
+                    window.WindowStartupLocation = WindowStartupLocation.Manual;
+                    window.ShowInTaskbar = false;
+                    WpfTestHost.AllowSizesBeyondTheScreen(window);
+                    window.Width = 800;
+                    window.Height = 550;
+                    window.Show();
+                    WpfTestHost.Pump();
+
+                    TextBlock warning = Find<TextBlock>(window, "CurlWarningText");
+                    Button copy = Find<Button>(window, "CopyCurlButton");
+                    Button save = Find<Button>(window, "SaveCurlButton");
+                    WrapPanel panel = Find<WrapPanel>(window, "CurlPanel");
+                    ScrollViewer scroll = Find<ScrollViewer>(window, "CurlScroll");
+                    Assert.True(Find<TextBox>(window, "HeadersBox").FontSize <= 20);
+                    Assert.True(Bounds(warning, panel).Left + 1 >= Bounds(save, panel).Right);
+                    copy.Content = "Copy complete request as cURL";
+                    save.Content = "Save complete request as cURL script";
+                    window.Width = 801;
+                    WpfTestHost.Pump();
+                    window.Width = 800;
+                    WpfTestHost.Pump();
+                    double narrowAvailable =
+                        scroll.ActualWidth - SystemParameters.VerticalScrollBarWidth;
+                    double gap = window.TryFindResource("SpaceS") is double spacing
+                        ? spacing
+                        : 8;
+                    double narrowNeed =
+                        copy.DesiredSize.Width + save.DesiredSize.Width +
+                        Math.Min(NaturalTextWidth(warning), 240) + gap;
+                    Assert.True(narrowNeed > narrowAvailable + 8);
+                    Assert.True(Bounds(warning, panel).Top + 1 >=
+                        Math.Max(Bounds(copy, panel).Bottom, Bounds(save, panel).Bottom));
+                    Assert.True(
+                        copy.ActualWidth + copy.Margin.Left + copy.Margin.Right + 1 >=
+                        copy.DesiredSize.Width);
+                    Assert.True(
+                        save.ActualWidth + save.Margin.Left + save.Margin.Right + 1 >=
+                        save.DesiredSize.Width);
+                    Assert.True(Bounds(copy, panel).Right <= panel.ActualWidth + 1);
+                    Assert.True(Bounds(save, panel).Right <= panel.ActualWidth + 1);
+                    Assert.True(Bounds(copy, panel).Left < Bounds(save, panel).Left);
+
+                    window.Width = 1120;
+                    window.Height = 760;
+                    WpfTestHost.Pump();
+                    double wideAvailable =
+                        scroll.ActualWidth - SystemParameters.VerticalScrollBarWidth;
+                    Assert.True(narrowNeed + 8 <= wideAvailable);
+                    Assert.True(Bounds(warning, panel).Left + 1 >= Bounds(save, panel).Right);
+                    Assert.True(Bounds(copy, panel).Left < Bounds(save, panel).Left);
+                    window.Width = 800;
+                    window.Height = 550;
+                    WpfTestHost.Pump();
+                    Assert.True(Bounds(warning, panel).Top + 1 >=
+                        Math.Max(Bounds(copy, panel).Bottom, Bounds(save, panel).Bottom));
+                    Assert.True(Bounds(copy, panel).Left < Bounds(save, panel).Left);
+                }
+                finally
+                {
+                    window?.Close();
+                    LookState.Current.IsNewLook = previousLook;
+                }
+
+                return Task.CompletedTask;
+            });
 
         // Both exports are available for one request as it is, with Automatic or HTTP/1.1 only, and each button says why
         // not: for a URL with '#', Follow same-origin redirects, HTTP/2 only, Connect to another endpoint, Upstream proxy,
@@ -89,7 +270,7 @@ namespace XMAT.Tests.Replay
                 var url = Find<TextBox>(window, "UrlBox");
                 var follow = Find<CheckBox>(window, "FollowRedirectsBox");
                 var connectTo = Find<CheckBox>(window, "ConnectToBox");
-                var proxy = Find<CheckBox>(window, "ProxyBox");
+                var proxy = Find<ChoiceCard>(window, "ProxyRouteCard");
                 (bool, object, bool, object) Buttons() => (copy.IsEnabled, copy.ToolTip, script.IsEnabled, script.ToolTip);
                 (bool, object, bool, object) Neither(string key) =>
                     (false, Localization.GetLocalizedString(key), false, Localization.GetLocalizedString(key));
@@ -126,7 +307,7 @@ namespace XMAT.Tests.Replay
                 Find<TextBox>(window, "ProxyText").Text = "not a proxy";
                 proxy.IsChecked = true;
                 Assert.Equal(Neither("COMPOSER_CURL_PROXY"), Buttons());
-                proxy.IsChecked = false;
+                Find<ChoiceCard>(window, "DirectRouteCard").IsChecked = true;
                 Assert.Equal(both, Buttons());
 
                 // Whether a certificate is chosen or not, which availability does not read.
@@ -767,7 +948,7 @@ namespace XMAT.Tests.Replay
                         Find<CheckBox>(window, "ConnectToBox").IsChecked = true;
                         break;
                     case "proxy":
-                        Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                        Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                         break;
                     case "client-certificate":
                         Find<CheckBox>(window, "ClientCertificateBox").IsChecked = true;

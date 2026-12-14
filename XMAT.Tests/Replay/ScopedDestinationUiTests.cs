@@ -238,6 +238,7 @@ namespace XMAT.Tests.Replay
                 ProxyConnectionModel unmarked = Unmarked(new CapturedExchange("GET", server.Origin + "/unmarked"));
                 var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
                 CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), rows.Append(unmarked).ToArray());
+                view.IsReplayPreparationCurrent = () => true;
                 view.ReplayTarget = Recording(model);
                 var messages = new List<(string Text, MessageBoxImage Image)>();
                 view.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -288,6 +289,7 @@ namespace XMAT.Tests.Replay
                 };
                 var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
                 CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), rows);
+                view.IsReplayPreparationCurrent = () => true;
                 view.ReplayTarget = Recording(model);
                 var messages = new List<(string Text, MessageBoxImage Image)>();
                 view.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -340,6 +342,7 @@ namespace XMAT.Tests.Replay
                 var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
                 CaptureConnectionView view = HostListUiTests.CaptureView(
                     new HostListPolicy(), malformed.Concat(new[] { scoped, unmarked, tunnel, read }).ToArray());
+                view.IsReplayPreparationCurrent = () => true;
                 view.ReplayTarget = Recording(model);
                 var messages = new List<(string Text, MessageBoxImage Image)>();
                 view.ShowReplayMessage = (text, image) => messages.Add((text, image));

@@ -4,7 +4,7 @@
           xmlns:ds="clr-namespace:XMAT.DesignSystem"
           xmlns:local="clr-namespace:XMAT;assembly=XboxMultiplayerAnalysisTool"
           Title="Choice cards"
-          Summary="Choice cards choose one option from a few, when each option needs a sentence to explain it, such as the device and the capture type in New Capture. Cards with the same GroupName are one choice: Tab reaches the chosen card, and the arrow keys choose another. The pictures are in Styles/CaptureIcons.xaml."
+          Summary="Choice cards choose one option from a few. The default picture cards explain prominent choices such as New Capture; compact rows keep dependent fields visible inside forms. Cards with the same GroupName are one choice: Tab reaches the chosen card, and the arrow keys choose another."
           Section="Components"
           DefinedIn="XMAT/Styles/ChoiceCards.xaml">
     <StackPanel>
@@ -70,6 +70,121 @@
                                   Description="Packet-level traffic, like xbtrace netcap."
                                   Note="Not available for generic devices. Network Trace works with Xbox consoles and this PC."
                                   NoteIcon="{DynamicResource InfoNoteIcon}"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Compact request-route choices" StyleName="CompactChoiceCardStyle"
+                         Description="Use compact choice rows when a form needs an always-visible dependent field. The whole route group uses the composer's measured editor widths: about 508 DIPs at its default size and 348 DIPs at its minimum.">
+            <ds:StoryExample Caption="Available routes — default editor width">
+                <StackPanel Width="508">
+                    <StackPanel.Resources>
+                        <DataTemplate x:Key="StoryRouteItemTemplate">
+                            <TextBlock Text="{Binding}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                       AutomationProperties.Name="{Binding}"/>
+                        </DataTemplate>
+                    </StackPanel.Resources>
+                    <local:ChoiceCard GroupName="StoryRouteAvailable"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Horizontal" Title="Direct"
+                                      Description="Send from this PC without a proxy or capture."
+                                      Margin="{DynamicResource HeadingContentGap}"/>
+                    <local:ChoiceCard GroupName="StoryRouteAvailable"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Horizontal" Title="Explicit proxy"
+                                      Description="Send through an HTTP proxy that you specify."
+                                      Margin="{DynamicResource HeadingContentGap}">
+                        <TextBox MinWidth="160" Text="http://proxy.example:8080"
+                                 AutomationProperties.Name="Explicit proxy URL"/>
+                    </local:ChoiceCard>
+                    <local:ChoiceCard GroupName="StoryRouteAvailable"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Horizontal" IsChecked="True"
+                                      Title="Running XMAT capture"
+                                      Description="Send through one running capture and its live policy."
+                                      Note="Parsed HTTP/1.1 requests to literal loopback-IP HTTP origins only.">
+                        <ComboBox MinWidth="160" SelectedIndex="0"
+                                  AutomationProperties.Name="Running XMAT capture"
+                                  ToolTip="Local test — http://127.0.0.1:8080">
+                            <ComboBoxItem Content="Local test — http://127.0.0.1:8080"
+                                          ContentTemplate="{StaticResource StoryRouteItemTemplate}"
+                                          ToolTip="Local test — http://127.0.0.1:8080"/>
+                        </ComboBox>
+                    </local:ChoiceCard>
+                </StackPanel>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="No eligible capture — minimum editor width">
+                <StackPanel Width="348">
+                    <StackPanel.Resources>
+                        <DataTemplate x:Key="StoryRouteItemTemplate">
+                            <TextBlock Text="{Binding}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                       AutomationProperties.Name="{Binding}"/>
+                        </DataTemplate>
+                    </StackPanel.Resources>
+                    <local:ChoiceCard GroupName="StoryRouteEmpty" IsChecked="True"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Direct"
+                                      Description="Send from this PC without a proxy or capture."
+                                      Margin="{DynamicResource HeadingContentGap}"/>
+                    <local:ChoiceCard GroupName="StoryRouteEmpty"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Explicit proxy"
+                                      Description="Send through an HTTP proxy that you specify."
+                                      Margin="{DynamicResource HeadingContentGap}">
+                        <TextBox MinWidth="160" Text="http://proxy.example:8080"
+                                 AutomationProperties.Name="Explicit proxy URL"/>
+                    </local:ChoiceCard>
+                    <local:ChoiceCard GroupName="StoryRouteEmpty"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Running XMAT capture"
+                                      Description="Send through one running capture and its live policy."
+                                      Note="Parsed HTTP/1.1 requests to literal loopback-IP HTTP origins only.">
+                        <ComboBox MinWidth="160" SelectedIndex="0"
+                                  AutomationProperties.Name="Running XMAT capture"
+                                  ToolTip="No eligible running capture. Parsed HTTP/1.1 requests to literal loopback-IP HTTP origins only.">
+                            <ComboBoxItem Content="No eligible running capture"
+                                          ContentTemplate="{StaticResource StoryRouteItemTemplate}"
+                                          ToolTip="No eligible running capture"
+                                          ToolTipService.ShowOnDisabled="True" IsEnabled="False"/>
+                        </ComboBox>
+                    </local:ChoiceCard>
+                </StackPanel>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Selected run became stale — minimum editor width">
+                <StackPanel Width="348">
+                    <StackPanel.Resources>
+                        <DataTemplate x:Key="StoryRouteItemTemplate">
+                            <TextBlock Text="{Binding}" TextWrapping="NoWrap" TextTrimming="CharacterEllipsis"
+                                       AutomationProperties.Name="{Binding}"/>
+                        </DataTemplate>
+                    </StackPanel.Resources>
+                    <local:ChoiceCard GroupName="StoryRouteStale"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Direct"
+                                      Description="Send from this PC without a proxy or capture."
+                                      Margin="{DynamicResource HeadingContentGap}"/>
+                    <local:ChoiceCard GroupName="StoryRouteStale"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Explicit proxy"
+                                      Description="Send through an HTTP proxy that you specify."
+                                      Margin="{DynamicResource HeadingContentGap}">
+                        <TextBox MinWidth="160" Text="http://proxy.example:8080"
+                                 AutomationProperties.Name="Explicit proxy URL"/>
+                    </local:ChoiceCard>
+                    <local:ChoiceCard GroupName="StoryRouteStale" IsChecked="True"
+                                      Style="{DynamicResource CompactChoiceCardStyle}"
+                                      Orientation="Vertical" Title="Running XMAT capture"
+                                      Description="Send through one running capture and its live policy."
+                                      Note="Parsed HTTP/1.1 requests to literal loopback-IP HTTP origins only.">
+                        <ComboBox MinWidth="160" SelectedIndex="0"
+                                  AutomationProperties.Name="Running XMAT capture"
+                                  ToolTip="Local test — Unavailable: this capture run is no longer available.">
+                            <ComboBoxItem Content="Local test — Unavailable: this capture run is no longer available."
+                                          ContentTemplate="{StaticResource StoryRouteItemTemplate}"
+                                          ToolTip="Local test — Unavailable: this capture run is no longer available."
+                                          ToolTipService.ShowOnDisabled="True" IsEnabled="False"/>
+                        </ComboBox>
+                    </local:ChoiceCard>
+                </StackPanel>
             </ds:StoryExample>
         </ds:StorySection>
 

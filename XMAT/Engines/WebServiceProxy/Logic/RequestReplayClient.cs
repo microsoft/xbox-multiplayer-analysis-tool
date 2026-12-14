@@ -75,10 +75,8 @@ namespace XMAT.WebServiceCapture
         // The composer's options: one request at a time, each sent once, with the 30-second timeout and the 16 MiB response
         // limit, following at most maxRedirects redirects, which replay follows within the request's origin only, over the
         // transport chosen (null for the default: the HTTP version chosen automatically, directly to the URL's host). A plan
-        // that the user confirmed gets the permission that its preview said it needs, and no other: Connect to another
-        // endpoint and Upstream proxy only for a plan that uses them, and a client certificate and Windows authentication
-        // each only for a plan that uses it, and only for the one origin that the preview found for it (CredentialOrigin).
-        // A raw plan's consent covers its own image and target only (ReplayRawConsent.For).
+        // that the user confirmed gets only the permissions its preview found; credentials only for CredentialOrigin;
+        // raw consent only for its own image and target (ReplayRawConsent.For).
         internal static ReplayOptions ComposerOptions(
             int maxRedirects, ReplayTransportOptions transport = null, ReplayPlanPreview confirmed = null) =>
             new(
@@ -90,7 +88,8 @@ namespace XMAT.WebServiceCapture
                 AllowProxy: confirmed?.UsesProxy == true,
                 AllowClientCertificate: confirmed?.UsesClientCertificate == true ? confirmed.CredentialOrigin : null,
                 AllowWindowsAuth: confirmed?.UsesWindowsAuth == true ? confirmed.CredentialOrigin : null,
-                AllowRaw: confirmed?.UsesRaw == true ? ReplayRawConsent.For(confirmed) : null);
+                AllowRaw: confirmed?.UsesRaw == true ? ReplayRawConsent.For(confirmed) : null,
+                AllowManagedProxy: confirmed?.UsesManagedProxy == true);
 
         // Checks a composed request, or one per number of a sequence, as sending it would, without sending anything or
         // expanding the sequence: the size of the plan, the request, the transport and the permission they need, with a

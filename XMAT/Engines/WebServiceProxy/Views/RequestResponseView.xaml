@@ -31,11 +31,16 @@
                                  (RequestResponseView.xaml.cs). -->
                             <TextBox x:Name="TrailersText" DockPanel.Dock="Bottom" Style="{DynamicResource InspectorTextBoxStyle}"
                                      IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" Visibility="Collapsed"
+                                     AutomationProperties.Name="{Binding Text, ElementName=TrailersLabel}"
                                      Text="{Binding Trailers, Mode=OneWay, TargetNullValue=''}"/>
                             <TextBlock x:Name="TrailersLabel" DockPanel.Dock="Bottom" Margin="0,8,0,2"
                                        FontWeight="{app:Look New=SemiBold, Original=Bold}" Text="Trailers"
                                        Visibility="{Binding Visibility, ElementName=TrailersText}"/>
-                            <TextBox Style="{DynamicResource InspectorTextBoxStyle}" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" ScrollViewer.CanContentScroll="True" Text="{Binding FirstLineAndHeaders, Mode=OneWay}"/>
+                            <TextBox x:Name="HeadersTextBox" Style="{DynamicResource InspectorTextBoxStyle}"
+                                     IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas"
+                                     ScrollViewer.CanContentScroll="True"
+                                     AutomationProperties.Name="{Binding Header, ElementName=HeadersTab}"
+                                     Text="{Binding FirstLineAndHeaders, Mode=OneWay}"/>
                         </DockPanel>
                     </ScrollViewer>
                 </ContentControl>
@@ -49,6 +54,7 @@
                                    Visibility="Collapsed"/>
                         <TextBox x:Name="BodyTextBox" Style="{DynamicResource InspectorTextBoxStyle}" IsReadOnly="True"
                                  TextWrapping="NoWrap" FontFamily="Consolas"
+                                 AutomationProperties.Name="{Binding Header, ElementName=BodyTab}"
                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
                     </DockPanel>
                 </ContentControl>

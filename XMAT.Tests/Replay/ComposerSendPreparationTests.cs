@@ -328,7 +328,11 @@ namespace XMAT.Tests.Replay
             Assert.Null(numbered.Plan);
             SendCheck proxied = RequestComposerWindow.CheckSend(
                 new FrozenSend(
-                    template, false, 0, ReplayHttpVersion.Auto, false, "", true, true, " HTTP://Proxy.XMAT.test:8080/ ", false, null),
+                    template, false, 0, ReplayHttpVersion.Auto, false, "", true,
+                    RequestComposerWindow.ComposerRouteKind.ExplicitProxy,
+                    " HTTP://Proxy.XMAT.test:8080/ ",
+                    false,
+                    null),
                 client,
                 CancellationToken.None);
             Assert.True(ReplayProxy.TryParse("http://proxy.xmat.test:8080", out ReplayProxy parsed));
@@ -337,7 +341,18 @@ namespace XMAT.Tests.Replay
             var listed = new ReplayCertificateListing(
                 new string('a', 40), "CN=client", "CN=authority", DateTimeOffset.MinValue, DateTimeOffset.MaxValue);
             SendCheck certified = RequestComposerWindow.CheckSend(
-                new FrozenSend(template, false, 0, ReplayHttpVersion.Auto, false, "", true, false, "", true, listed),
+                new FrozenSend(
+                    template,
+                    false,
+                    0,
+                    ReplayHttpVersion.Auto,
+                    false,
+                    "",
+                    true,
+                    RequestComposerWindow.ComposerRouteKind.Direct,
+                    "",
+                    true,
+                    listed),
                 client,
                 CancellationToken.None);
             Assert.True(ReplayClientCertificate.TryParse(new string('A', 40), out ReplayClientCertificate chosen));
@@ -348,7 +363,17 @@ namespace XMAT.Tests.Replay
             SendCheck Check(RequestReplayDraft draft, bool form, bool connectTo, bool proxy, bool certificate) =>
                 RequestComposerWindow.CheckSend(
                     new FrozenSend(
-                        draft, form, 0, ReplayHttpVersion.Auto, connectTo, " xmat.test:443 ", true, proxy, " xmat.test:443 ",
+                        draft,
+                        form,
+                        0,
+                        ReplayHttpVersion.Auto,
+                        connectTo,
+                        " xmat.test:443 ",
+                        true,
+                        proxy
+                            ? RequestComposerWindow.ComposerRouteKind.ExplicitProxy
+                            : RequestComposerWindow.ComposerRouteKind.Direct,
+                        " xmat.test:443 ",
                         certificate, null),
                     client,
                     CancellationToken.None);
@@ -536,7 +561,7 @@ namespace XMAT.Tests.Replay
                 origin);
             var question = new PlanQuestion(
                 "shown method", "shown URL", "first", "last", "shown endpoint", "shown origin", "shown proxy",
-                "shown certificate", "shown credential origin");
+                "shown certificate", "shown credential origin", null);
 
             Assert.Equal(
                 (numbered
@@ -721,8 +746,18 @@ namespace XMAT.Tests.Replay
 
         // A frozen GET without a body or options.
         private static FrozenSend Frozen(string url) =>
-            new(new RequestReplayDraft { Url = url }, false, 0, ReplayHttpVersion.Auto, false, "", url.Contains('#'), false, "",
-                false, null);
+            new(
+                new RequestReplayDraft { Url = url },
+                false,
+                0,
+                ReplayHttpVersion.Auto,
+                false,
+                "",
+                url.Contains('#'),
+                RequestComposerWindow.ComposerRouteKind.Direct,
+                "",
+                false,
+                null);
 
         // Runs a check with a client whose preview stops the check while it runs, and gives what the check gives.
         private static SendCheck StoppedDuringPreview(Func<RequestReplayClient, CancellationToken, SendCheck> check)

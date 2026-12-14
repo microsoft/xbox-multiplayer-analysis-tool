@@ -247,17 +247,29 @@ namespace XMAT.Tests
                 var view = new CaptureConnectionView { DataContext = context };
                 ((DataGrid)view.FindName("ConnectionList")).IsSynchronizedWithCurrentItem = false;
                 WpfTestHost.Show(window, view);
-                Assert.True(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
-                Assert.True(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
-                using (controller.BeginDeviceTransition())
+                Assert.False(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
+                var model = CaptureAppModel.AppModel;
+                model.CaptureDeviceContexts.Add(context);
+                try
                 {
+                    Assert.True(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
+                    Assert.True(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
+                    using (controller.BeginDeviceTransition())
+                    {
+                        Assert.False(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
+                        Assert.False(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
+                    }
+                    Assert.True(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
+                    Assert.True(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
+                    context.IsReadOnly = true;
                     Assert.False(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
                     Assert.False(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
                 }
-                context.IsReadOnly = true;
-                Assert.False(WebServiceProxyCommands.DisableDevice.CanExecute(null, view));
-                Assert.False(WebServiceProxyCommands.ChangePort.CanExecute(null, view));
-                view.DataContext = null;
+                finally
+                {
+                    view.DataContext = null;
+                    model.CaptureDeviceContexts.Remove(context);
+                }
             });
         }
 

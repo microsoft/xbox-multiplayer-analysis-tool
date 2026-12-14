@@ -61,6 +61,7 @@ namespace XMAT.WebServiceCapture
         private INotifyCollectionChanged _attachedGridItems;
         private DispatcherOperation _pendingFilterRefresh;
         private ReplayRecordingTarget _replayTarget;
+        private DeferredReplayOutcome _deferredReplayOutcome;
 
         // The row that the left button went down on, and where, until a drag starts or the button is released.
         private ProxyConnectionModel _dragRow;
@@ -69,8 +70,9 @@ namespace XMAT.WebServiceCapture
         private DataGridCell _collapseCell;
         private ProxyConnectionModel _collapseRow;
 
-        // The Replay menu run in progress, for Cancel replay, and whether the user cancelled it. Used on the UI thread.
+        // UI-thread state for the application-wide replay preparation/run.
         private static CancellationTokenSource _reissueCancellation;
+        private static ReplayPreparation _reissuePreparation;
         private static bool _reissueCancelledByUser;
         private DispatcherOperation _pendingProcessIndicator;
         private ProcessFilterSpec _processSpec = ProcessFilterSpec.Empty;
@@ -91,6 +93,120 @@ namespace XMAT.WebServiceCapture
         }
 
         private readonly record struct ProcessRow(ProcessRowState State, ClientProcessInfo Process);
+
+        private sealed record ReplayPreparation(
+            CaptureConnectionView Source,
+            CancellationTokenSource Cancellation);
+
+        private sealed record ReplayOutcomePresentation(
+            string Text,
+            MessageBoxImage Image);
+
+        private sealed class DeferredReplayOutcome : IDisposable
+        {
+            private readonly CaptureConnectionView _view;
+            private readonly ReplayRecordingTarget _target;
+            private readonly Window _owner;
+            private readonly ReplayOutcomePresentation _presentation;
+            private bool _deliveryPosted;
+            private bool _disposed;
+            private bool _ownerClosed;
+
+            internal DeferredReplayOutcome(
+                CaptureConnectionView view,
+                ReplayRecordingTarget target,
+                Window owner,
+                ReplayOutcomePresentation presentation)
+            {
+                _view = view;
+                _target = target;
+                _owner = owner;
+                _presentation = presentation;
+                PropertyChangedEventManager.AddHandler(
+                    target.Lifecycle,
+                    LifecycleChanged,
+                    nameof(CaptureAppModel.IsClosing));
+                PropertyChangedEventManager.AddHandler(
+                    target.Lifecycle,
+                    LifecycleChanged,
+                    nameof(CaptureAppModel.IsShuttingDown));
+                if (owner != null)
+                {
+                    owner.Closed += Owner_Closed;
+                }
+            }
+
+            internal void Start() => ReviewLifecycle();
+
+            private void LifecycleChanged(object sender, PropertyChangedEventArgs e) => ReviewLifecycle();
+
+            private void Owner_Closed(object sender, EventArgs e)
+            {
+                _ownerClosed = true;
+                _view.DiscardDeferredReplayOutcome(this);
+            }
+
+            private void ReviewLifecycle()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                if (_ownerClosed || _target.IsShuttingDown)
+                {
+                    _view.DiscardDeferredReplayOutcome(this);
+                    return;
+                }
+                if (_target.IsClosing || _deliveryPosted)
+                {
+                    return;
+                }
+
+                _deliveryPosted = true;
+                _view.PostDeferredReplayOutcome(this);
+            }
+
+            internal void Deliver()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _deliveryPosted = false;
+                if (_ownerClosed || _target.IsShuttingDown)
+                {
+                    _view.DiscardDeferredReplayOutcome(this);
+                    return;
+                }
+                if (_target.IsClosing)
+                {
+                    return;
+                }
+
+                _view.DeliverDeferredReplayOutcome(this, _owner, _presentation);
+            }
+
+            public void Dispose()
+            {
+                if (_disposed)
+                {
+                    return;
+                }
+                _disposed = true;
+                PropertyChangedEventManager.RemoveHandler(
+                    _target.Lifecycle,
+                    LifecycleChanged,
+                    nameof(CaptureAppModel.IsClosing));
+                PropertyChangedEventManager.RemoveHandler(
+                    _target.Lifecycle,
+                    LifecycleChanged,
+                    nameof(CaptureAppModel.IsShuttingDown));
+                if (_owner != null)
+                {
+                    _owner.Closed -= Owner_Closed;
+                }
+            }
+        }
 
         public bool AutoScroll
         {
@@ -164,6 +280,7 @@ namespace XMAT.WebServiceCapture
         {
             _connectionFilter = IncludeConnection;
             InitializeComponent();
+            ManagedReplayRoutes = CaptureAppModel.AppModel.ManagedReplayRoutes;
             _processEditTimer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
             {
                 Interval = ProcessEditDelay
@@ -264,7 +381,10 @@ namespace XMAT.WebServiceCapture
             try
             {
                 var composer = new RequestComposerWindow(
-                    (ProxyConnectionModel)e.Parameter, recording: ReplayTarget, sourceName: SourceName)
+                    (ProxyConnectionModel)e.Parameter,
+                    recording: ReplayTarget,
+                    sourceName: SourceName,
+                    managedReplayRoutes: ManagedReplayRoutes)
                 {
                     Owner = Window.GetWindow(this)
                 };
@@ -508,23 +628,96 @@ namespace XMAT.WebServiceCapture
 
         private MenuItem CreateReplayMenu(IReadOnlyList<ProxyConnectionModel> captures)
         {
-            MenuItem Item(ReissueRequest request, string key, params object[] args) => new()
+            MenuItem Item(
+                ManagedReplayRouteSelection route,
+                int repeat,
+                bool unconditional,
+                bool verify,
+                string key,
+                params object[] args) => new()
             {
                 Header = Localization.GetLocalizedString(key, args),
                 Command = WebServiceProxyCommands.Reissue,
                 CommandTarget = this,
-                CommandParameter = request,
+                CommandParameter = new ReissueRequest(
+                    captures,
+                    repeat,
+                    unconditional,
+                    verify,
+                    route),
             };
 
-            var several = new MenuItem { Header = Localization.GetLocalizedString("REPLAY_REISSUE_SEVERAL") };
-            foreach (int count in new[] { 2, 5, 10, 25, 100 })
-                several.Items.Add(Item(new ReissueRequest(captures, Repeat: count), "REPLAY_REISSUE_TIMES", count));
+            void AddVariants(ItemsControl parent, ManagedReplayRouteSelection route)
+            {
+                parent.Items.Add(Item(route, 1, false, false, "REPLAY_REISSUE"));
+                parent.Items.Add(Item(route, 1, true, false, "REPLAY_REISSUE_UNCONDITIONALLY"));
+                parent.Items.Add(Item(route, 1, false, true, "REPLAY_REISSUE_VERIFY"));
+                var several = new MenuItem { Header = Localization.GetLocalizedString("REPLAY_REISSUE_SEVERAL") };
+                foreach (int count in new[] { 2, 5, 10, 25, 100 })
+                    several.Items.Add(Item(route, count, false, false, "REPLAY_REISSUE_TIMES", count));
+                parent.Items.Add(several);
+            }
 
             var menu = new MenuItem { Header = Localization.GetLocalizedString("REPLAY_MENU") };
-            menu.Items.Add(Item(new ReissueRequest(captures), "REPLAY_REISSUE"));
-            menu.Items.Add(Item(new ReissueRequest(captures, Unconditional: true), "REPLAY_REISSUE_UNCONDITIONALLY"));
-            menu.Items.Add(Item(new ReissueRequest(captures, Verify: true), "REPLAY_REISSUE_VERIFY"));
-            menu.Items.Add(several);
+            AddVariants(menu, route: null);
+
+            var throughCapture = new MenuItem
+            {
+                Header = Localization.GetLocalizedString("REPLAY_THROUGH_CAPTURE"),
+            };
+            IReadOnlyList<ManagedReplayRouteChoice> routes;
+            try
+            {
+                routes = ManagedReplayRoutes?.GetRoutes() ?? Array.Empty<ManagedReplayRouteChoice>();
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                PublicUtilities.AppLog(
+                    LogLevel.ERROR,
+                    $"Managed replay route discovery failed: {exception.GetType().FullName}");
+                routes = Array.Empty<ManagedReplayRouteChoice>();
+            }
+
+            bool hasEligible = false;
+            foreach (ManagedReplayRouteChoice route in routes)
+            {
+                if (!route.IsEligible)
+                {
+                    string reason = RouteUnavailableText(route.Availability);
+                    var unavailable = new MenuItem
+                    {
+                        Header = Localization.GetLocalizedString(
+                            "REPLAY_ROUTE_UNAVAILABLE_ITEM",
+                            route.DisplayName,
+                            reason),
+                        IsEnabled = false,
+                        ToolTip = reason,
+                    };
+                    ToolTipService.SetShowOnDisabled(unavailable, true);
+                    throughCapture.Items.Add(unavailable);
+                    continue;
+                }
+
+                hasEligible = true;
+                ManagedReplayRouteSelection selection = route.ToSelection();
+                var destination = new MenuItem
+                {
+                    Header = RequestComposerWindow.ManagedRouteLabel(selection),
+                };
+                AddVariants(destination, selection);
+                throughCapture.Items.Add(destination);
+            }
+
+            if (!hasEligible)
+            {
+                throughCapture.Items.Insert(0, new MenuItem
+                {
+                    Header = Localization.GetLocalizedString("REPLAY_NO_ELIGIBLE_CAPTURE"),
+                    IsEnabled = false,
+                });
+            }
+
+            menu.Items.Add(throughCapture);
             menu.Items.Add(new Separator());
             menu.Items.Add(new MenuItem
             {
@@ -535,6 +728,13 @@ namespace XMAT.WebServiceCapture
             return menu;
         }
 
+        private static string RouteUnavailableText(ManagedReplayRouteAvailability availability) =>
+            Localization.GetLocalizedString(availability switch
+            {
+                ManagedReplayRouteAvailability.IneligibleListener => "REPLAY_ROUTE_INELIGIBLE",
+                _ => "REPLAY_ROUTE_UNAVAILABLE",
+            });
+
         // Where this view's replays and composer sends are recorded: by default the application's Replays tab.
         internal ReplayRecordingTarget ReplayTarget
         {
@@ -542,11 +742,22 @@ namespace XMAT.WebServiceCapture
             set => _replayTarget = value;
         }
 
+        internal IManagedReplayRouteProvider ManagedReplayRoutes { get; set; }
+
         // Asks the user to confirm a run (the message) and tells the user how a run went, or why a request is not
         // replayed (the message and its image), with message boxes unless tests replace them.
         internal Func<string, bool> ConfirmReplay { get; set; }
 
         internal Action<string, MessageBoxImage> ShowReplayMessage { get; set; }
+
+        internal Func<
+            ReplaySnapshot,
+            ManagedReplayRouteAcquisition,
+            CancellationToken,
+            Task<OperationResult<ReplayMenuPlan>>> PrepareReplayMenu { get; set; }
+
+        // Test seams.
+        internal Func<bool> IsReplayPreparationCurrent { get; set; }
 
         // A Replay menu run is in progress; one runs at a time. What protects its Replays tab is the capture-data operation
         // that its recording holds (ReplayRecordingTarget).
@@ -585,6 +796,7 @@ namespace XMAT.WebServiceCapture
         private void Reissue_CanExecute(object sender, CanExecuteRoutedEventArgs e)
         {
             e.CanExecute = !IsReissueRunning &&
+                _reissuePreparation == null &&
                 e.Parameter is ReissueRequest request &&
                 request.Captures.Any(RequestReplayDraft.CanReplay) &&
                 ReplayTarget.CanBegin;
@@ -600,117 +812,350 @@ namespace XMAT.WebServiceCapture
             }
         }
 
-        // Reissues the rows into the Replays tab, sequentially. The rows are copied first; copies with stored text that is
-        // not known to be literal are refused (RefusesStoredText), then a selection with a destination that is malformed or
-        // over its size limit, or that would send to an IPv6 address with a zone (RefusesCaptureDestinations), before
-        // anything is asked; methods that can change server state, and rows of the Replays tab that would go to another
-        // origin than the one that their request was captured or saved for, or first sent to
-        // (ReplaySnapshot.CapturedOrigins), need the user's confirmation, one question for both, which states every send of
-        // the run; each permission is given only when its own count asks for it; and the copies are what is sent. Returns
-        // null when nothing was started.
+        // Preparation holds no recording lease; execution uses the frozen plan and route under target admission.
         internal async Task<ReplayRunResult> ReissueFromMenuAsync(ReissueRequest request)
         {
             ArgumentNullException.ThrowIfNull(request);
-            if (IsReissueRunning)
+            if (IsReissueRunning || _reissuePreparation != null)
             {
                 return null;
             }
 
-            ReplaySnapshot snapshot = ReplaySnapshot.Of(request, SourceName);
-            if (snapshot.Captures.Count == 0)
+            using var preparation = new CancellationTokenSource();
+            var registration = new ReplayPreparation(this, preparation);
+            _reissuePreparation = registration;
+            _reissueCancelledByUser = false;
+            CommandManager.InvalidateRequerySuggested();
+            object sourceContext = DataContext;
+            try
+            {
+                ReplaySnapshot snapshot = ReplaySnapshot.Of(request, SourceName);
+                if (snapshot.Captures.Count == 0)
+                {
+                    return null;
+                }
+
+                Window owner = Window.GetWindow(this);
+                ManagedReplayRouteAcquisition acquired = null;
+                if (request.ManagedRoute != null)
+                {
+                    try
+                    {
+                        acquired = ManagedReplayRoutes?.TryAcquire(request.ManagedRoute);
+                    }
+                    catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                    {
+                        PublicUtilities.AppLog(
+                            LogLevel.ERROR,
+                            $"Managed replay route acquisition failed: {exception.GetType().FullName}");
+                    }
+                }
+
+                using ManagedReplayRouteAcquisition acquisition = acquired;
+                if (request.ManagedRoute != null && acquisition == null)
+                {
+                    Tell(
+                        owner,
+                        Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                        MessageBoxImage.Warning);
+                    return null;
+                }
+
+                if (RefusesStoredText(owner, snapshot.Captures))
+                {
+                    return null;
+                }
+
+                Func<
+                    ReplaySnapshot,
+                    ManagedReplayRouteAcquisition,
+                    CancellationToken,
+                    Task<OperationResult<ReplayMenuPlan>>> prepare =
+                    PrepareReplayMenu ??
+                    ((frozen, route, token) => PreviewReplayMenuAsync(
+                        frozen,
+                        route,
+                        cancellationToken: token));
+                OperationResult<ReplayMenuPlan> preview =
+                    await prepare(snapshot, acquisition, preparation.Token);
+                if (!CanContinueReplayPreparation(sourceContext, preparation.Token))
+                {
+                    return null;
+                }
+                if (!preview.Succeeded)
+                {
+                    Tell(
+                        owner,
+                        acquisition != null && !acquisition.Lease.IsCurrent
+                            ? Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE")
+                            : ReplayPlanFailureText(preview),
+                        MessageBoxImage.Warning);
+                    return null;
+                }
+
+                ReplayMenuPlan plan = preview.Value;
+                if (plan.NeedsConfirmation)
+                {
+                    if (!Confirm(owner, ConfirmationMessage(plan)))
+                    {
+                        return null;
+                    }
+                    plan.Confirm();
+                }
+
+                if (!CanContinueReplayPreparation(sourceContext, preparation.Token))
+                {
+                    return null;
+                }
+                if (plan.HasManagedIntent && acquisition?.Lease.IsCurrent != true)
+                {
+                    Tell(
+                        owner,
+                        Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                        MessageBoxImage.Warning);
+                    return null;
+                }
+
+                // Handoff clears the preparation CTS by identity; later source-view lifetime cannot cancel execution.
+                if (ReferenceEquals(_reissuePreparation, registration))
+                {
+                    _reissuePreparation = null;
+                }
+                CommandManager.InvalidateRequerySuggested();
+                ReplayRunResult run = await ReissueAsync(plan, ReplayTarget);
+                ShowReplayOutcome(
+                    owner,
+                    snapshot.Sends,
+                    snapshot.Request.Verify,
+                    snapshot.Request.ManagedRoute != null,
+                    run);
+                return run;
+            }
+            catch (OperationCanceledException) when (preparation.IsCancellationRequested)
             {
                 return null;
             }
-
-            Window owner = Window.GetWindow(this);
-            if (RefusesStoredText(owner, snapshot.Captures))
+            finally
             {
-                return null;
+                if (ReferenceEquals(_reissuePreparation, registration))
+                {
+                    _reissuePreparation = null;
+                }
+                CommandManager.InvalidateRequerySuggested();
             }
-
-            if (RefusesCaptureDestinations(owner, snapshot.Captures))
-            {
-                return null;
-            }
-
-            if ((snapshot.UnsafeSends > 0 || snapshot.OriginChangeSends > 0) &&
-                !Confirm(owner, ConfirmationMessage(snapshot)))
-            {
-                return null;
-            }
-
-            ReplayRunResult run = await ReissueAsync(
-                snapshot,
-                snapshot.UnsafeSends > 0,
-                ReplayTarget,
-                allowOriginChange: snapshot.OriginChangeSends > 0);
-            ShowReplayOutcome(owner, snapshot, run);
-            return run;
         }
 
-        // States every send of the run, repeats included, how many of them can change server state, and how many go to
-        // another origin than the one that their request was captured or saved for, or first sent to.
-        internal static string ConfirmationMessage(ReplaySnapshot snapshot)
+        private bool CanContinueReplayPreparation(object sourceContext, CancellationToken cancellationToken) =>
+            !cancellationToken.IsCancellationRequested &&
+            !ReplayTarget.IsShuttingDown &&
+            !ReplayTarget.IsClosing &&
+            (IsReplayPreparationCurrent?.Invoke() ??
+                (IsLoaded && ReferenceEquals(DataContext, sourceContext)));
+
+        // Consent sees the same fully prepared batch, checks, and lease that execution consumes.
+        internal static Task<OperationResult<ReplayMenuPlan>> PreviewReplayMenuAsync(
+            ReplaySnapshot snapshot,
+            ManagedReplayRouteAcquisition acquisition,
+            bool? allowUnsafeMethods = null,
+            bool? allowOriginChange = null,
+            CancellationToken cancellationToken = default) =>
+            Task.Run(
+                () => PreviewReplayMenuCoreAsync(
+                    snapshot,
+                    acquisition,
+                    allowUnsafeMethods,
+                    allowOriginChange,
+                    cancellationToken),
+                cancellationToken);
+
+        private static async Task<OperationResult<ReplayMenuPlan>> PreviewReplayMenuCoreAsync(
+            ReplaySnapshot snapshot,
+            ManagedReplayRouteAcquisition acquisition,
+            bool? allowUnsafeMethods = null,
+            bool? allowOriginChange = null,
+            CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(snapshot);
+            OperationDiagnostic destination = ReplayOperation.CheckCaptureDestinations(snapshot.Captures);
+            if (destination != null)
+            {
+                return OperationResult<ReplayMenuPlan>.Failure(
+                    OperationOutcome.InvalidInput,
+                    destination);
+            }
+
+            var operation = new ReplayOperation();
+            ReplayTransportOptions transport = acquisition == null
+                ? null
+                : new ReplayTransportOptions(
+                    ReplayHttpVersion.Http11,
+                    ManagedRoute: acquisition.Lease);
+            var options = new ReplayOptions(
+                Repeat: snapshot.Request.Repeat,
+                Verify: snapshot.Request.Verify,
+                Transport: transport,
+                VerifyDiff: snapshot.Request.Verify);
+            var edits = new ReplayEdits(Unconditional: snapshot.Request.Unconditional);
+            ReplaySource source = ReplaySource.FromCaptures(snapshot.Captures, snapshot.CapturedOrigins);
+            OperationResult<ReplayExport> exported = operation.PrepareForExport(
+                new ReplayRequest(source, options, edits),
+                cancellationToken);
+            if (!exported.Succeeded)
+            {
+                return OperationResult<ReplayMenuPlan>.Failure(
+                    exported.Outcome,
+                    exported.Diagnostics.ToArray());
+            }
+
+            var previews = new List<ReplayPlanPreview>(exported.Value.Items.Count);
+            var diagnostics = new List<OperationDiagnostic>(exported.Diagnostics);
+            foreach (ReplayExportItem item in exported.Value.Items)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                OperationResult<ReplayPlanPreview> itemPreview = operation.Preview(
+                    ReplaySource.FromDraft(item.Draft),
+                    options,
+                    cancellationToken);
+                if (!itemPreview.Succeeded)
+                {
+                    return OperationResult<ReplayMenuPlan>.Failure(
+                        itemPreview.Outcome,
+                        itemPreview.Diagnostics.ToArray());
+                }
+
+                previews.Add(itemPreview.Value);
+                diagnostics.AddRange(itemPreview.Diagnostics);
+            }
+
+            bool unsafeMethods = previews.Any(item => item.UsesUnsafeMethod);
+            bool originChange = previews.Any(item => item.ChangesOrigin);
+            bool managed = previews.Any(item => item.UsesManagedProxy);
+            ReplayOptions admittedOptions = options with
+            {
+                AllowUnsafeMethods = allowUnsafeMethods ?? unsafeMethods,
+                AllowOriginChange = allowOriginChange ?? originChange,
+                AllowManagedProxy = managed,
+            };
+            ReplayOperation.PreparedRun prepared = await operation.PrepareRunAsync(
+                new ReplayRequest(source, admittedOptions, edits),
+                cancellationToken);
+            if (prepared.Failure != null)
+            {
+                return OperationResult<ReplayMenuPlan>.Failure(
+                    prepared.Failure.Outcome,
+                    prepared.Failure.Diagnostics.ToArray());
+            }
+
+            diagnostics.AddRange(prepared.Diagnostics);
+            return OperationResult<ReplayMenuPlan>.Success(
+                new ReplayMenuPlan(snapshot, acquisition?.Route, previews, prepared),
+                diagnostics);
+        }
+
+        internal static string ConfirmationMessage(ReplayMenuPlan plan)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            if (!plan.UsesManagedProxy)
+            {
+                ReplaySnapshot direct = plan.Snapshot;
+                bool directRepeated = direct.Request.Repeat != 1;
+                if (plan.OriginChangeSends == 0)
+                {
+                    return directRepeated
+                        ? Localization.GetLocalizedString(
+                            "REPLAY_CONFIRM_UNSAFE_REPEATED",
+                            plan.Sends,
+                            direct.Captures.Count,
+                            direct.Request.Repeat,
+                            plan.UnsafeSends)
+                        : Localization.GetLocalizedString("REPLAY_CONFIRM_UNSAFE", plan.Sends, plan.UnsafeSends);
+                }
+
+                if (plan.UnsafeSends == 0)
+                {
+                    return directRepeated
+                        ? Localization.GetLocalizedString(
+                            "REPLAY_CONFIRM_ORIGIN_REPEATED",
+                            plan.Sends,
+                            direct.Captures.Count,
+                            direct.Request.Repeat,
+                            plan.OriginChangeSends)
+                        : Localization.GetLocalizedString("REPLAY_CONFIRM_ORIGIN", plan.Sends, plan.OriginChangeSends);
+                }
+
+                return directRepeated
+                    ? Localization.GetLocalizedString(
+                        "REPLAY_CONFIRM_UNSAFE_ORIGIN_REPEATED",
+                        plan.Sends,
+                        direct.Captures.Count,
+                        direct.Request.Repeat,
+                        plan.UnsafeSends,
+                        plan.OriginChangeSends)
+                    : Localization.GetLocalizedString(
+                        "REPLAY_CONFIRM_UNSAFE_ORIGIN",
+                        plan.Sends,
+                        plan.UnsafeSends,
+                        plan.OriginChangeSends);
+            }
+
+            ReplaySnapshot snapshot = plan.Snapshot;
             bool repeated = snapshot.Request.Repeat != 1;
-            if (snapshot.OriginChangeSends == 0)
+            string key = (plan.UnsafeSends > 0, plan.OriginChangeSends > 0, repeated) switch
             {
-                return repeated
-                    ? Localization.GetLocalizedString(
-                        "REPLAY_CONFIRM_UNSAFE_REPEATED",
-                        snapshot.Sends,
-                        snapshot.Captures.Count,
-                        snapshot.Request.Repeat,
-                        snapshot.UnsafeSends)
-                    : Localization.GetLocalizedString("REPLAY_CONFIRM_UNSAFE", snapshot.Sends, snapshot.UnsafeSends);
-            }
-
-            if (snapshot.UnsafeSends == 0)
-            {
-                return repeated
-                    ? Localization.GetLocalizedString(
-                        "REPLAY_CONFIRM_ORIGIN_REPEATED",
-                        snapshot.Sends,
-                        snapshot.Captures.Count,
-                        snapshot.Request.Repeat,
-                        snapshot.OriginChangeSends)
-                    : Localization.GetLocalizedString("REPLAY_CONFIRM_ORIGIN", snapshot.Sends, snapshot.OriginChangeSends);
-            }
-
+                (false, false, false) => "REPLAY_CONFIRM_MANAGED",
+                (false, false, true) => "REPLAY_CONFIRM_MANAGED_REPEATED",
+                (true, false, false) => "REPLAY_CONFIRM_MANAGED_UNSAFE",
+                (true, false, true) => "REPLAY_CONFIRM_MANAGED_UNSAFE_REPEATED",
+                (false, true, false) => "REPLAY_CONFIRM_MANAGED_ORIGIN",
+                (false, true, true) => "REPLAY_CONFIRM_MANAGED_ORIGIN_REPEATED",
+                (true, true, false) => "REPLAY_CONFIRM_MANAGED_UNSAFE_ORIGIN",
+                _ => "REPLAY_CONFIRM_MANAGED_UNSAFE_ORIGIN_REPEATED",
+            };
             return repeated
                 ? Localization.GetLocalizedString(
-                    "REPLAY_CONFIRM_UNSAFE_ORIGIN_REPEATED",
-                    snapshot.Sends,
+                    key,
+                    plan.Sends,
                     snapshot.Captures.Count,
                     snapshot.Request.Repeat,
-                    snapshot.UnsafeSends,
-                    snapshot.OriginChangeSends)
+                    plan.UnsafeSends,
+                    plan.OriginChangeSends,
+                    RequestComposerWindow.ManagedRouteLabel(plan.ManagedRoute))
                 : Localization.GetLocalizedString(
-                    "REPLAY_CONFIRM_UNSAFE_ORIGIN", snapshot.Sends, snapshot.UnsafeSends, snapshot.OriginChangeSends);
+                    key,
+                    plan.Sends,
+                    plan.UnsafeSends,
+                    plan.OriginChangeSends,
+                    RequestComposerWindow.ManagedRouteLabel(plan.ManagedRoute));
         }
 
-        // Runs a Replay menu snapshot through the shared ReplayOperation, recorded through target; Busy, with nothing sent,
-        // while another run, an analysis or another capture-data operation is running. IsReissueRunning holds while it
-        // runs; a failure of the Replays tab ends it as failed. The origins that the snapshot restores go with its rows
-        // (ReplaySource.FromCaptures), so a row sent to another origin than its own is refused, with nothing sent, unless
-        // allowOriginChange.
+        // Unconfirmed managed plans fail before recorder/sender creation; Busy preserves the current application owner.
         internal static async Task<ReplayRunResult> ReissueAsync(
-            ReplaySnapshot snapshot,
-            bool allowUnsafeMethods,
+            ReplayMenuPlan plan,
             ReplayRecordingTarget target,
-            Func<ReplaySender> senderFactory = null,
-            bool allowOriginChange = false)
+            Func<ReplaySender> senderFactory = null)
         {
-            ArgumentNullException.ThrowIfNull(snapshot);
+            ArgumentNullException.ThrowIfNull(plan);
             ArgumentNullException.ThrowIfNull(target);
+            if (plan.HasManagedIntent && !plan.Confirmed)
+            {
+                return new ReplayRunResult(OperationResult<ReplayResult>.Failure(
+                    OperationOutcome.InvalidInput,
+                    new OperationDiagnostic(
+                        ReplayOperation.ManagedRoutePolicyCode,
+                        OperationDiagnosticSeverity.Error,
+                        ReplayOperation.ManagedRoutePolicyMessage)));
+            }
             if (IsReissueRunning)
             {
                 return ReplayRunResult.Busy;
             }
 
             using var cancellation = new CancellationTokenSource();
-            using ReplayRecording recording = target.TryBegin(cancellation, snapshot.ProvenanceOf, show: true);
+            using ReplayRecording recording = target.TryBegin(
+                cancellation,
+                plan.Snapshot.ProvenanceOf,
+                show: true,
+                managedRoute: plan.ManagedRoute);
             if (recording == null)
             {
                 return ReplayRunResult.Busy;
@@ -729,16 +1174,8 @@ namespace XMAT.WebServiceCapture
                 }
 
                 result = await operation.ExecuteAsync(
-                    new ReplayRequest(
-                        ReplaySource.FromCaptures(snapshot.Captures, snapshot.CapturedOrigins),
-                        new ReplayOptions(
-                            Repeat: snapshot.Request.Repeat,
-                            Verify: snapshot.Request.Verify,
-                            AllowUnsafeMethods: allowUnsafeMethods,
-                            AllowOriginChange: allowOriginChange,
-                            VerifyDiff: snapshot.Request.Verify),
-                        new ReplayEdits(Unconditional: snapshot.Request.Unconditional),
-                        recording.Recorder),
+                    plan.Prepared,
+                    recording.Recorder,
                     OperationContext.None,
                     cancellation.Token);
             }
@@ -757,6 +1194,9 @@ namespace XMAT.WebServiceCapture
             }
 
             ReplayRecorder recorder = recording.Recorder;
+            bool managedRouteEnded =
+                plan.UsesManagedProxy &&
+                result.Diagnostics.Any(diagnostic => diagnostic.Code == ReplayOperation.ManagedRouteClosedCode);
             return new ReplayRunResult(
                 result,
                 Destination: recorder.Destination,
@@ -765,8 +1205,64 @@ namespace XMAT.WebServiceCapture
                 OmittedBodies: recorder.OmittedBodies,
                 NotRecorded: recorder.NotRecorded,
                 CancelledByUser: _reissueCancelledByUser,
+                CancelledByOwner: recording.CancelledByOwner,
                 OmittedVerifyDiffs: recorder.OmittedVerifyDiffs,
-                VerifyDiffBudgetBytes: recorder.VerifyDiffBudgetBytes);
+                VerifyDiffBudgetBytes: recorder.VerifyDiffBudgetBytes,
+                ManagedRouteEnded: managedRouteEnded);
+        }
+
+        // Focused-test overload; permissions still pass through shared admission.
+        internal static async Task<ReplayRunResult> ReissueAsync(
+            ReplaySnapshot snapshot,
+            bool allowUnsafeMethods,
+            ReplayRecordingTarget target,
+            Func<ReplaySender> senderFactory = null,
+            bool allowOriginChange = false)
+        {
+            ArgumentNullException.ThrowIfNull(snapshot);
+            ArgumentNullException.ThrowIfNull(target);
+            OperationResult<ReplayMenuPlan> preview = await PreviewReplayMenuAsync(
+                snapshot,
+                acquisition: null,
+                allowUnsafeMethods: allowUnsafeMethods,
+                allowOriginChange: allowOriginChange);
+            if (!preview.Succeeded)
+            {
+                return new ReplayRunResult(OperationResult<ReplayResult>.Failure(
+                    preview.Outcome,
+                    preview.Diagnostics.ToArray()));
+            }
+
+            return await ReissueAsync(preview.Value, target, senderFactory);
+        }
+
+        internal static string ReplayPlanFailureText(OperationResult<ReplayMenuPlan> result)
+        {
+            OperationDiagnostic diagnostic =
+                result.Diagnostics.Count > 0 ? result.Diagnostics[0] : null;
+            string reason = diagnostic?.Code switch
+            {
+                ReplayOperation.ManagedRouteInvalidCode => null,
+                ReplayOperation.ManagedRouteClosedCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                ReplayOperation.ManagedRouteBusyCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_BUSY"),
+                ReplayOperation.ManagedRouteScopeCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_SCOPE"),
+                ReplayOperation.ManagedRouteUnsupportedCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNSUPPORTED"),
+                ReplayOperation.ManagedRoutePolicyCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_POLICY"),
+                ReplayOperation.ManagedRouteLoopCode => Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_LOOP"),
+                ReplayOperation.RequestMalformedCode => Localization.GetLocalizedString("REPLAY_DESTINATION_MALFORMED"),
+                ReplayDestination.ScopedIpv6Code => Localization.GetLocalizedString("REPLAY_DESTINATION_SCOPED_IPV6"),
+                ReplayOperation.StoredTextAmbiguousCode =>
+                    RequestComposerWindow.StoredTextRefusalText(ReplayOperation.StoredTextAmbiguousCode),
+                _ => diagnostic?.Message ?? Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_FAILED"),
+            };
+            return diagnostic?.Code switch
+            {
+                ReplayOperation.ManagedRouteInvalidCode =>
+                    Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                ReplayOperation.ManagedRouteClosedCode =>
+                    Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                _ => Localization.GetLocalizedString("REPLAY_FAILED", reason),
+            };
         }
 
         private bool Confirm(Window owner, string message) =>
@@ -792,31 +1288,6 @@ namespace XMAT.WebServiceCapture
             return true;
         }
 
-        // XMAT sends nothing to a destination that is malformed or exceeds the size limit (replay.request.malformed), or
-        // to an IPv6 address with a zone (replay.destination.scoped-ipv6): a selection in which any request that Reissue
-        // would send has one is refused whole, as the operation would refuse it and with its precedence, but before
-        // anything is asked, in the words for its code; the requests that Reissue skips are no destinations
-        // (ReplayOperation.CheckCaptureDestinations). It reads only each copy's destination, as far as the shared decision
-        // does and within its bound (ReplayDestination.ReadCaptureDestination, MaxCaptureDestinationChars), and does so
-        // on the UI thread, so nothing can start another Reissue meanwhile. True when refused.
-        private bool RefusesCaptureDestinations(Window owner, IEnumerable<ProxyConnectionModel> captures)
-        {
-            OperationDiagnostic refusal = ReplayOperation.CheckCaptureDestinations(captures);
-            if (refusal == null)
-            {
-                return false;
-            }
-
-            string reason = refusal.Code switch
-            {
-                ReplayOperation.RequestMalformedCode => Localization.GetLocalizedString("REPLAY_DESTINATION_MALFORMED"),
-                ReplayDestination.ScopedIpv6Code => Localization.GetLocalizedString("REPLAY_DESTINATION_SCOPED_IPV6"),
-                _ => refusal.Message,
-            };
-            Tell(owner, Localization.GetLocalizedString("REPLAY_FAILED", reason), MessageBoxImage.Warning);
-            return true;
-        }
-
         private void Tell(Window owner, string message, MessageBoxImage image, string title = null)
         {
             if (ShowReplayMessage != null)
@@ -837,48 +1308,109 @@ namespace XMAT.WebServiceCapture
             return MessageWindow.Show(owner, message, title, buttons, image, defaultResult, labels);
         }
 
-        // Tells the user how a run went: why it did not run or failed, that it was cancelled, the verify summary, with
-        // where to see how replays differed, or the sends without a complete response, then the bodies and verification
-        // differences that the Replays tab did not keep and the sends it could not record. A run that exiting XMAT
-        // cancelled says nothing.
-        private void ShowReplayOutcome(Window owner, ReplaySnapshot snapshot, ReplayRunResult run)
+        // Deferred outcome retains no snapshot or lease and is discarded on shutdown/owner close.
+        internal void ShowReplayOutcome(
+            Window owner,
+            long plannedSends,
+            bool verify,
+            bool managed,
+            ReplayRunResult run)
         {
-            if (ReplayTarget.IsShuttingDown)
+            ArgumentNullException.ThrowIfNull(run);
+            ReplayOutcomePresentation presentation =
+                FormatReplayOutcome(plannedSends, verify, managed, run);
+            if (presentation == null)
             {
                 return;
             }
 
+            ReplayRecordingTarget target = ReplayTarget;
+            if (target.IsShuttingDown)
+            {
+                return;
+            }
+            if (target.IsClosing)
+            {
+                _deferredReplayOutcome?.Dispose();
+                var deferred = new DeferredReplayOutcome(this, target, owner, presentation);
+                _deferredReplayOutcome = deferred;
+                deferred.Start();
+                return;
+            }
+
+            Tell(owner, presentation.Text, presentation.Image);
+        }
+
+        private static ReplayOutcomePresentation FormatReplayOutcome(
+            long plannedSends,
+            bool verify,
+            bool managed,
+            ReplayRunResult run)
+        {
             if (run.WasBusy)
             {
-                Tell(owner, Localization.GetLocalizedString("REPLAY_BUSY"), MessageBoxImage.Information);
-                return;
+                return new(
+                    Localization.GetLocalizedString("REPLAY_BUSY"),
+                    MessageBoxImage.Information);
             }
 
             OperationResult<ReplayResult> result = run.Result;
             bool cancelled = result.Outcome == OperationOutcome.Cancelled;
-            if (cancelled && !run.CancelledByUser && run.NotRecorded == 0)
-            {
-                return;
-            }
-
             var lines = new List<string>();
             MessageBoxImage image = MessageBoxImage.Information;
             if (cancelled && run.CancelledByUser)
             {
                 // Cancelling does not unsend: the request in flight may have reached the server, and it has no row.
                 lines.Add(Localization.GetLocalizedString(
-                    "REPLAY_CANCELLED", run.Recorded, snapshot.Sends, run.Destination));
+                    "REPLAY_CANCELLED", run.Recorded, plannedSends, run.Destination));
                 image = MessageBoxImage.Warning;
             }
-            else if (!cancelled && !result.Succeeded)
+            else if (cancelled && run.CancelledByOwner)
+            {
+                lines.Add(ManagedReplayUi.OwnerCancellationText(
+                    run.Recorded,
+                    plannedSends,
+                    run.Destination));
+                image = MessageBoxImage.Warning;
+            }
+            else if (cancelled && run.ManagedRouteEnded)
+            {
+                lines.Add(Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"));
+                image = MessageBoxImage.Warning;
+            }
+            else if (cancelled)
             {
                 lines.Add(Localization.GetLocalizedString(
-                    "REPLAY_FAILED", result.Diagnostics.Count > 0 ? result.Diagnostics[0].Message : string.Empty));
+                    "REPLAY_CANCELLED_OTHER", run.Recorded, plannedSends, run.Destination));
+                image = MessageBoxImage.Warning;
+            }
+            else if (!result.Succeeded)
+            {
+                OperationDiagnostic diagnostic =
+                    result.Diagnostics.Count > 0 ? result.Diagnostics[0] : null;
+                lines.Add(diagnostic?.Code switch
+                {
+                    ReplayOperation.ManagedRouteInvalidCode =>
+                        Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                    ReplayOperation.ManagedRouteClosedCode =>
+                        Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_UNAVAILABLE"),
+                    ReplayOperation.ManagedRoutePolicyCode =>
+                        Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_POLICY"),
+                    _ => Localization.GetLocalizedString(
+                        "REPLAY_FAILED",
+                        diagnostic?.Message ?? string.Empty),
+                });
                 image = MessageBoxImage.Error;
             }
-            else if (!cancelled && snapshot.Request.Verify)
+            else if (verify)
             {
                 lines.Add(VerifySummary(result.Value));
+                if (managed &&
+                    result.Value.Items.FirstOrDefault(
+                        item => item.Outcome == ReplayOutcome.Failed) is ReplayItemResult managedFailure)
+                {
+                    lines.Add(ManagedReplayFailureText(managedFailure));
+                }
                 if (result.Value.Mismatched > 0)
                 {
                     lines.Add(Localization.GetLocalizedString("REPLAY_VERIFY_DIFF_HINT", run.Destination));
@@ -889,10 +1421,16 @@ namespace XMAT.WebServiceCapture
                     image = MessageBoxImage.Warning;
                 }
             }
-            else if (!cancelled && result.Value.Failed > 0)
+            else if (result.Value.Failed > 0)
             {
                 lines.Add(Localization.GetLocalizedString(
                     "REPLAY_SOME_FAILED", result.Value.Failed, result.Value.Items.Count, run.Destination));
+                if (managed &&
+                    result.Value.Items.FirstOrDefault(
+                        item => item.Outcome == ReplayOutcome.Failed) is ReplayItemResult managedFailure)
+                {
+                    lines.Add(ManagedReplayFailureText(managedFailure));
+                }
                 image = MessageBoxImage.Warning;
             }
 
@@ -922,11 +1460,70 @@ namespace XMAT.WebServiceCapture
                 image = MessageBoxImage.Warning;
             }
 
-            if (lines.Count > 0)
+            return lines.Count == 0
+                ? null
+                : new ReplayOutcomePresentation(string.Join("\n\n", lines), image);
+        }
+
+        private void DeliverDeferredReplayOutcome(
+            DeferredReplayOutcome deferred,
+            Window owner,
+            ReplayOutcomePresentation presentation)
+        {
+            if (!ReferenceEquals(_deferredReplayOutcome, deferred))
             {
-                Tell(owner, string.Join("\n\n", lines), image);
+                return;
+            }
+            _deferredReplayOutcome = null;
+            deferred.Dispose();
+            Tell(owner, presentation.Text, presentation.Image);
+        }
+
+        private void PostDeferredReplayOutcome(DeferredReplayOutcome deferred)
+        {
+            try
+            {
+                Dispatcher.BeginInvoke(
+                    DispatcherPriority.Background,
+                    new Action(deferred.Deliver));
+            }
+            catch (InvalidOperationException)
+            {
+                DiscardDeferredReplayOutcome(deferred);
             }
         }
+
+        private void DiscardDeferredReplayOutcome(DeferredReplayOutcome deferred)
+        {
+            if (deferred == null)
+            {
+                return;
+            }
+            if (ReferenceEquals(_deferredReplayOutcome, deferred))
+            {
+                _deferredReplayOutcome = null;
+            }
+            deferred.Dispose();
+        }
+
+        internal static string ManagedReplayFailureText(ReplayItemResult item) =>
+            item.Code == ReplayOperation.ManagedRouteBusyCode && item.Redirects > 0
+                ? Localization.GetLocalizedString("REPLAY_MANAGED_ROUTE_BUSY_REDIRECT", item.Redirects)
+                : Localization.GetLocalizedString(item.Code switch
+                {
+                    ReplayOperation.ManagedRouteClosedCode => "REPLAY_MANAGED_ROUTE_UNAVAILABLE",
+                    ReplayOperation.ManagedRouteInvalidCode => "REPLAY_MANAGED_ROUTE_UNAVAILABLE",
+                    ReplayOperation.ManagedRouteBusyCode => "REPLAY_MANAGED_ROUTE_BUSY",
+                    ReplayOperation.ManagedRouteScopeCode => "REPLAY_MANAGED_ROUTE_SCOPE",
+                    ReplayOperation.ManagedRouteUnsupportedCode => "REPLAY_MANAGED_ROUTE_UNSUPPORTED",
+                    ReplayOperation.ManagedRoutePolicyCode => "REPLAY_MANAGED_ROUTE_POLICY",
+                    ReplayOperation.ManagedRouteLoopCode => "REPLAY_MANAGED_ROUTE_LOOP",
+                    ReplayOperation.ManagedRouteRefusedCode => ManagedReplayUi.RefusalKey(
+                        item.ManagedRefusal,
+                        "REPLAY_MANAGED_REFUSED_",
+                        "REPLAY_MANAGED_REFUSED_UNKNOWN"),
+                    _ => "REPLAY_MANAGED_ROUTE_FAILED",
+                });
 
         // The outcome of Reissue and verify: the counts, including the requests not verified, then each request whose replay
         // differed and how (at most 20).
@@ -960,19 +1557,29 @@ namespace XMAT.WebServiceCapture
 
         private void CancelReissue_CanExecute(object sender, CanExecuteRoutedEventArgs e)
         {
-            e.CanExecute = _reissueCancellation is { IsCancellationRequested: false };
+            e.CanExecute =
+                _reissuePreparation?.Cancellation is { IsCancellationRequested: false } ||
+                _reissueCancellation is { IsCancellationRequested: false };
             e.Handled = true;
         }
 
         private void CancelReissue_Executed(object sender, ExecutedRoutedEventArgs e)
         {
-            if (_reissueCancellation is { IsCancellationRequested: false } cancellation)
+            CancelReissue();
+            e.Handled = true;
+        }
+
+        internal void CancelReissue()
+        {
+            _reissueCancelledByUser = true;
+            if (_reissuePreparation?.Cancellation is { IsCancellationRequested: false } preparation)
             {
-                _reissueCancelledByUser = true;
+                preparation.Cancel();
+            }
+            else if (_reissueCancellation is { IsCancellationRequested: false } cancellation)
+            {
                 cancellation.Cancel();
             }
-
-            e.Handled = true;
         }
 
         private void UserControl_Loaded(object sender, RoutedEventArgs e)
@@ -980,8 +1587,17 @@ namespace XMAT.WebServiceCapture
             AttachContext();
         }
 
-        // An unloaded view keeps the grid's view of the rows, so the selection survives until it is shown again.
-        private void UserControl_Unloaded(object sender, RoutedEventArgs e) => DetachContext(releaseView: false);
+        // An unloaded view keeps the grid's view of the rows, so the selection survives until it is shown again. Only the
+        // source view of the one application-wide preparation cancels that preparation when it unloads.
+        private void UserControl_Unloaded(object sender, RoutedEventArgs e)
+        {
+            if (_reissuePreparation is { Cancellation.IsCancellationRequested: false } preparation &&
+                ReferenceEquals(preparation.Source, this))
+            {
+                preparation.Cancellation.Cancel();
+            }
+            DetachContext(releaseView: false);
+        }
 
         private void UserControl_DataContextChanged(object sender, DependencyPropertyChangedEventArgs e)
         {
@@ -1422,13 +2038,15 @@ namespace XMAT.WebServiceCapture
         internal static bool CanChangeProxyPort(object dataContext) =>
             TryGetCaptureContext(dataContext, out var context, out var controller) &&
             !context.IsReadOnly && controller.CanBeginTransition &&
-            CaptureAppModel.AppModel.CanModifyCaptureData;
+            (CaptureAppModel.AppModel.CanModifyCaptureData ||
+                CaptureAppModel.AppModel.CanCancelOwnedManagedReplay(context));
 
         internal static async Task ShowPortChangeAsync(
             ICaptureDeviceContext context, WebServiceDeviceCaptureController controller, ICaptureDevices devices = null)
         {
             if (context.IsReadOnly || !controller.CanBeginTransition ||
-                !CaptureAppModel.AppModel.CanModifyCaptureData)
+                (!CaptureAppModel.AppModel.CanModifyCaptureData &&
+                    !CaptureAppModel.AppModel.CanCancelOwnedManagedReplay(context)))
             {
                 return;
             }
@@ -1442,7 +2060,8 @@ namespace XMAT.WebServiceCapture
                 {
                     return;
                 }
-                if (!CaptureAppModel.AppModel.CanModifyCaptureData)
+                if (!CaptureAppModel.AppModel.CanModifyCaptureData &&
+                    !CaptureAppModel.AppModel.CanCancelOwnedManagedReplay(context))
                 {
                     throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
                 }
@@ -1591,13 +2210,9 @@ namespace XMAT.WebServiceCapture
 
         private async void DisableDevice_Executed(object sender, ExecutedRoutedEventArgs e)
         {
-            if (!CaptureAppModel.AppModel.CanStopCaptures)
-            {
-                return;
-            }
-
             if (!TryGetCaptureContext(DataContext, out var context, out var wsdcc) ||
-                wsdcc.IsTransitioning)
+                wsdcc.IsTransitioning ||
+                !CaptureAppModel.AppModel.CanStopCapture(context))
             {
                 return;
             }
@@ -1868,7 +2483,7 @@ namespace XMAT.WebServiceCapture
                 e.CanExecute = !captureDeviceContext.IsReadOnly &&
                     !wsdcc.IsTransitioning &&
                     (wsdcc.IsRunning
-                        ? CaptureAppModel.AppModel.CanStopCaptures
+                        ? CaptureAppModel.AppModel.CanStopCapture(captureDeviceContext)
                         : CaptureAppModel.AppModel.CanModifyCaptureData);
             }
         }
@@ -1900,7 +2515,7 @@ namespace XMAT.WebServiceCapture
                 captureDeviceContext.DeviceType == DeviceType.XboxConsole &&
                 !captureDeviceContext.IsReadOnly &&
                 !wsdcc.IsTransitioning &&
-                CaptureAppModel.AppModel.CanStopCaptures;
+                CaptureAppModel.AppModel.CanStopCapture(captureDeviceContext);
         }
 
         // Right-click and the menu key both open the context menu of the row that owns the

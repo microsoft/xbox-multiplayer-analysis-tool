@@ -267,95 +267,111 @@ namespace XMAT.Tests
                 var dictionary = Theme(theme);
                 window.Resources.MergedDictionaries.Add(dictionary);
                 var controller = Proxy(9000);
-                var view = new CaptureConnectionView { DataContext = new Context(controller) };
-                ((DataGrid)view.FindName("ConnectionList")).IsSynchronizedWithCurrentItem = false;
-                WpfTestHost.Show(window, view);
-                var start = (ToggleButton)view.FindName("StartButton");
-                var toolbar = Descendants(view).OfType<ToolBar>().Single();
-                var workspace = Assert.IsType<Grid>(view.Content);
-                // The toolbar's row spans both panes; its actions keep their width, and a status takes the rest.
-                var toolbarRow = Assert.IsType<Grid>(toolbar.Parent);
-                var inspector = Assert.IsType<TabControl>(((TabItem)view.FindName("ReqestResponseTab")).Parent);
-                var rowBounds = toolbarRow.TransformToAncestor(view).TransformBounds(new Rect(toolbarRow.RenderSize));
-                var toolbarBounds = toolbar.TransformToAncestor(view).TransformBounds(new Rect(toolbar.RenderSize));
-                var inspectorBounds = inspector.TransformToAncestor(view).TransformBounds(new Rect(inspector.RenderSize));
-                Assert.InRange(Math.Abs(rowBounds.Width - workspace.ActualWidth), 0, 1);
-                Assert.True(toolbarBounds.Bottom <= inspectorBounds.Top,
-                    "Capture-wide actions must sit above both the traffic and inspector panes.");
-                Assert.InRange(Math.Abs(workspace.ColumnDefinitions[0].ActualWidth -
-                    workspace.ColumnDefinitions[2].ActualWidth), 0, 1);
-                foreach (var name in new[] { "StartButton", "AnalyzeButton", "ClearButton" })
+                var context = new Context(controller);
+                var imported = new Context(Proxy(9001, true)) { IsReadOnly = true };
+                var view = new CaptureConnectionView { DataContext = context };
+                var model = CaptureAppModel.AppModel;
+                model.CaptureDeviceContexts.Add(context);
+                model.CaptureDeviceContexts.Add(imported);
+                try
                 {
-                    Assert.Same(view, ((ButtonBase)view.FindName(name)).CommandTarget);
-                }
-
-                foreach (var name in new[] { theme, theme == "Dark" ? "Light" : "Dark" })
-                {
-                    if (name != theme)
+                    ((DataGrid)view.FindName("ConnectionList")).IsSynchronizedWithCurrentItem = false;
+                    WpfTestHost.Show(window, view);
+                    var start = (ToggleButton)view.FindName("StartButton");
+                    var toolbar = Descendants(view).OfType<ToolBar>().Single();
+                    var workspace = Assert.IsType<Grid>(view.Content);
+                    // The toolbar's row spans both panes; its actions keep their width, and a status takes the rest.
+                    var toolbarRow = Assert.IsType<Grid>(toolbar.Parent);
+                    var inspector = Assert.IsType<TabControl>(((TabItem)view.FindName("ReqestResponseTab")).Parent);
+                    var rowBounds = toolbarRow.TransformToAncestor(view).TransformBounds(new Rect(toolbarRow.RenderSize));
+                    var toolbarBounds = toolbar.TransformToAncestor(view).TransformBounds(new Rect(toolbar.RenderSize));
+                    var inspectorBounds = inspector.TransformToAncestor(view).TransformBounds(new Rect(inspector.RenderSize));
+                    Assert.InRange(Math.Abs(rowBounds.Width - workspace.ActualWidth), 0, 1);
+                    Assert.True(toolbarBounds.Bottom <= inspectorBounds.Top,
+                        "Capture-wide actions must sit above both the traffic and inspector panes.");
+                    Assert.InRange(Math.Abs(workspace.ColumnDefinitions[0].ActualWidth -
+                        workspace.ColumnDefinitions[2].ActualWidth), 0, 1);
+                    foreach (var name in new[] { "StartButton", "AnalyzeButton", "ClearButton" })
                     {
-                        window.Resources.MergedDictionaries.Remove(dictionary);
-                        dictionary = Theme(name);
-                        window.Resources.MergedDictionaries.Add(dictionary);
+                        Assert.Same(view, ((ButtonBase)view.FindName(name)).CommandTarget);
+                    }
+
+                    foreach (var name in new[] { theme, theme == "Dark" ? "Light" : "Dark" })
+                    {
+                        if (name != theme)
+                        {
+                            window.Resources.MergedDictionaries.Remove(dictionary);
+                            dictionary = Theme(name);
+                            window.Resources.MergedDictionaries.Add(dictionary);
+                            WpfTestHost.Pump();
+                        }
+                        Assert.True(start.IsEnabled);
+                        Assert.False(start.IsChecked);
+                        AssertButtonTextContrast(start);
+                        // Start is the toolbar's one filled action, in Xbox green with a soft gradient.
+                        var startBackground = Assert.IsType<LinearGradientBrush>(start.Background);
+                        Assert.Contains(startBackground.GradientStops, stop => stop.Color == Color.FromRgb(0x10, 0x7C, 0x10));
+                        Assert.True(start.ActualHeight >= 28);
+                        var timeline = (CaptureTimelineView)view.FindName("TimelineView");
+                        var autoScroll = (CheckBox)timeline.FindName("AutoScrollButton");
+                        var mode = (RadioButton)timeline.FindName("ByHostMode");
+                        var autoBounds = autoScroll.TransformToAncestor(view).TransformBounds(new Rect(autoScroll.RenderSize));
+                        var modeBounds = mode.TransformToAncestor(view).TransformBounds(new Rect(mode.RenderSize));
+                        var timelineBounds = timeline.TransformToAncestor(view).TransformBounds(new Rect(timeline.RenderSize));
+                        Assert.True(autoBounds.Left >= modeBounds.Right && autoBounds.Right <= timelineBounds.Right,
+                            "Auto Scroll must remain visible beside the timeline modes.");
+                        foreach (var button in Descendants(toolbar).OfType<ButtonBase>().Where(button => button.IsVisible))
+                        {
+                            var bounds = button.TransformToAncestor(toolbar)
+                                .TransformBounds(new Rect(button.RenderSize));
+                            Assert.True(bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1,
+                                "Capture toolbar actions must fit at 1280 pixels.");
+                            Assert.True(bounds.Top >= 0 && bounds.Bottom <= toolbar.ActualHeight + 1,
+                                "The taller toolbar actions must not be clipped.");
+                        }
+
+                        // Set only the controller's observable state; do not start a proxy listener.
+                        controller.IsRunning = true;
                         WpfTestHost.Pump();
-                    }
-                    Assert.True(start.IsEnabled);
-                    Assert.False(start.IsChecked);
-                    AssertButtonTextContrast(start);
-                    // Start is the toolbar's one filled action, in Xbox green with a soft gradient.
-                    var startBackground = Assert.IsType<LinearGradientBrush>(start.Background);
-                    Assert.Contains(startBackground.GradientStops, stop => stop.Color == Color.FromRgb(0x10, 0x7C, 0x10));
-                    Assert.True(start.ActualHeight >= 28);
-                    var timeline = (CaptureTimelineView)view.FindName("TimelineView");
-                    var autoScroll = (CheckBox)timeline.FindName("AutoScrollButton");
-                    var mode = (RadioButton)timeline.FindName("ByHostMode");
-                    var autoBounds = autoScroll.TransformToAncestor(view).TransformBounds(new Rect(autoScroll.RenderSize));
-                    var modeBounds = mode.TransformToAncestor(view).TransformBounds(new Rect(mode.RenderSize));
-                    var timelineBounds = timeline.TransformToAncestor(view).TransformBounds(new Rect(timeline.RenderSize));
-                    Assert.True(autoBounds.Left >= modeBounds.Right && autoBounds.Right <= timelineBounds.Right,
-                        "Auto Scroll must remain visible beside the timeline modes.");
-                    foreach (var button in Descendants(toolbar).OfType<ButtonBase>().Where(button => button.IsVisible))
-                    {
-                        var bounds = button.TransformToAncestor(toolbar)
-                            .TransformBounds(new Rect(button.RenderSize));
-                        Assert.True(bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1,
-                            "Capture toolbar actions must fit at 1280 pixels.");
-                        Assert.True(bounds.Top >= 0 && bounds.Bottom <= toolbar.ActualHeight + 1,
-                            "The taller toolbar actions must not be clipped.");
+                        Assert.True(start.IsEnabled);
+                        Assert.True(start.IsChecked);
+                        // The Capturing indicator sits with the live timeline, between its modes and Auto Scroll.
+                        var capturing = (RecordingIndicator)timeline.FindName("CapturingIndicator");
+                        Assert.True(capturing.IsVisible);
+                        Assert.DoesNotContain(capturing, Descendants(toolbar));
+                        var capturingBounds = capturing.TransformToAncestor(view).TransformBounds(new Rect(capturing.RenderSize));
+                        var liveAutoBounds = autoScroll.TransformToAncestor(view).TransformBounds(new Rect(autoScroll.RenderSize));
+                        Assert.True(capturingBounds.Left >= modeBounds.Right && capturingBounds.Right <= liveAutoBounds.Left,
+                            "Capturing must sit between the timeline modes and Auto Scroll.");
+                        Assert.InRange(Math.Abs((capturingBounds.Top + capturingBounds.Bottom) - (liveAutoBounds.Top + liveAutoBounds.Bottom)) / 2, 0, 1);
+                        Assert.Contains(Descendants(start).OfType<TextBlock>(),
+                            text => text.Text == CaptureConnectionView.StopTraceText);
+                        Assert.NotSame(startBackground, start.Background);
+                        AssertButtonTextContrast(start);
+                        controller.IsRunning = false;
+                        WpfTestHost.Pump();
+                        Assert.True(start.IsEnabled);
+                        Assert.False(start.IsChecked);
+                        Assert.Contains(Descendants(start).OfType<TextBlock>(),
+                            text => text.Text == CaptureConnectionView.StartTraceText);
+                        AssertButtonTextContrast(start);
                     }
 
-                    // Set only the controller's observable state; do not start a proxy listener.
-                    controller.IsRunning = true;
+                    view.DataContext = imported;
                     WpfTestHost.Pump();
-                    Assert.True(start.IsChecked);
-                    // The Capturing indicator sits with the live timeline, between its modes and Auto Scroll.
-                    var capturing = (RecordingIndicator)timeline.FindName("CapturingIndicator");
-                    Assert.True(capturing.IsVisible);
-                    Assert.DoesNotContain(capturing, Descendants(toolbar));
-                    var capturingBounds = capturing.TransformToAncestor(view).TransformBounds(new Rect(capturing.RenderSize));
-                    var liveAutoBounds = autoScroll.TransformToAncestor(view).TransformBounds(new Rect(autoScroll.RenderSize));
-                    Assert.True(capturingBounds.Left >= modeBounds.Right && capturingBounds.Right <= liveAutoBounds.Left,
-                        "Capturing must sit between the timeline modes and Auto Scroll.");
-                    Assert.InRange(Math.Abs((capturingBounds.Top + capturingBounds.Bottom) - (liveAutoBounds.Top + liveAutoBounds.Bottom)) / 2, 0, 1);
-                    Assert.Contains(Descendants(start).OfType<TextBlock>(),
-                        text => text.Text == CaptureConnectionView.StopTraceText);
-                    Assert.NotSame(startBackground, start.Background);
-                    AssertButtonTextContrast(start);
-                    controller.IsRunning = false;
-                    WpfTestHost.Pump();
-                    Assert.False(start.IsChecked);
-                    Assert.Contains(Descendants(start).OfType<TextBlock>(),
-                        text => text.Text == CaptureConnectionView.StartTraceText);
-                    AssertButtonTextContrast(start);
+                    Assert.False(start.IsEnabled);
+                    Assert.Equal(((SolidColorBrush)view.FindResource("TextDisabledBrush")).Color,
+                        Assert.IsType<SolidColorBrush>(start.Foreground).Color);
+                    Assert.All(Descendants(start).OfType<TextBlock>(),
+                        text => Assert.Equal(start.Foreground, text.Foreground));
                 }
-
-                view.DataContext = new Context(Proxy(9001, true)) { IsReadOnly = true };
-                WpfTestHost.Pump();
-                Assert.False(start.IsEnabled);
-                Assert.Equal(((SolidColorBrush)view.FindResource("TextDisabledBrush")).Color,
-                    Assert.IsType<SolidColorBrush>(start.Foreground).Color);
-                Assert.All(Descendants(start).OfType<TextBlock>(),
-                    text => Assert.Equal(start.Foreground, text.Foreground));
-                view.DataContext = null;
+                finally
+                {
+                    controller.IsRunning = false;
+                    view.DataContext = null;
+                    model.CaptureDeviceContexts.Remove(imported);
+                    model.CaptureDeviceContexts.Remove(context);
+                }
             });
         }
 

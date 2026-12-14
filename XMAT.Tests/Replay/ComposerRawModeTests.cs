@@ -112,14 +112,17 @@ namespace XMAT.Tests.Replay
             var window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
             try
             {
-                IReadOnlyList<char> parsed = AccessKeys(window);
+                IReadOnlyList<char> parsed =
+                    AccessKeyTestHelper.Keys((DependencyObject)window.Content, visibleOnly: true);
                 Find<TextBox>(window, "UrlBox").Text = Origin + "/items";
                 await window.SwitchModeAsync();
-                IReadOnlyList<char> raw = AccessKeys(window);
+                IReadOnlyList<char> raw =
+                    AccessKeyTestHelper.Keys((DependencyObject)window.Content, visibleOnly: true);
 
                 Assert.Equal(parsed.Distinct().Count(), parsed.Count);
                 Assert.Equal(raw.Distinct().Count(), raw.Count);
                 Assert.Contains('X', parsed);
+                Assert.All(new[] { 'T', 'E', 'W', 'O', 'I' }, key => Assert.Contains(key, parsed));
                 Assert.DoesNotContain('N', parsed);
                 Assert.All(new[] { 'N', 'G', 'Q', 'X' }, key => Assert.Contains(key, raw));
                 Assert.All(new[] { 'M', 'U', 'H' }, key => Assert.DoesNotContain(key, raw));
@@ -181,7 +184,7 @@ namespace XMAT.Tests.Replay
 
         // In the new look the connection options are a form: each option's label starts at the form's left edge, beside its
         // field, and the fields share one column, 8 after the widest label, each filling the row up to its widest. The
-        // original look wraps them in a row, as it always has.
+        // route-specific proxy field stays in the route row, and the original look keeps its wrapping row.
         [Fact]
         public Task TheConnectionOptions_LineUpAsAForm_InTheNewLook() => _application.RunAsync(async () =>
         {
@@ -192,9 +195,11 @@ namespace XMAT.Tests.Replay
                 LookState.Current.IsNewLook = true;
                 ShowOffScreen(window);
                 await SettleAsync();
-                string[] labels = { "HttpVersionLabel", "ConnectToBox", "ProxyBox", "ClientCertificateBox" };
-                string[] fields = { "HttpVersionBox", "ConnectToText", "ProxyText", "ClientCertificateList" };
+                string[] labels = { "HttpVersionLabel", "ConnectToBox", "ClientCertificateBox" };
+                string[] fields = { "HttpVersionBox", "ConnectToText", "ClientCertificateList" };
                 var form = Assert.IsType<FormWrapPanel>(VisualTreeHelper.GetParent(Element(window, "HttpVersionLabel")));
+                FrameworkElement route = Element(window, "RoutePanel");
+                FrameworkElement proxy = Element(window, "ProxyText");
                 Rect Bounds(string name)
                 {
                     FrameworkElement element = Element(window, name);
@@ -213,7 +218,8 @@ namespace XMAT.Tests.Replay
                     Assert.Equal((label.Top + label.Bottom) / 2, (field.Top + field.Bottom) / 2, 1);
                 }
 
-                Assert.Equal(4, Bounds("ProxyText").Top - Bounds("ConnectToText").Bottom, 1);
+                Assert.True(route.IsAncestorOf(proxy));
+                Assert.False(form.IsAncestorOf(proxy));
                 Assert.True(Bounds("WindowsAuthBox").Top >= Bounds("ClientCertificateList").Bottom);
 
                 LookState.Current.IsNewLook = false;
@@ -364,10 +370,10 @@ namespace XMAT.Tests.Replay
                             break;
                         case "redirects":
                             Find<CheckBox>(window, "FollowRedirectsBox").IsChecked = true;
-                            Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                            Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                             break;
                         case "proxy":
-                            Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                            Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                             Find<CheckBox>(window, "ClientCertificateBox").IsChecked = true;
                             break;
                         case "certificate":
@@ -986,8 +992,11 @@ namespace XMAT.Tests.Replay
                     ("HttpVersionBox", "COMPOSER_RAW_OFF_HTTP_VERSION"),
                     ("FollowRedirectsBox", "COMPOSER_RAW_OFF_REDIRECTS"),
                     ("RedirectLimitBox", "COMPOSER_RAW_OFF_REDIRECTS"),
-                    ("ProxyBox", "COMPOSER_RAW_OFF_PROXY"),
-                    ("ProxyText", "COMPOSER_RAW_OFF_PROXY"),
+                    ("DirectRouteCard", "COMPOSER_ROUTE_RAW_OFF"),
+                    ("ProxyRouteCard", "COMPOSER_ROUTE_RAW_OFF"),
+                    ("ManagedRouteCard", "COMPOSER_ROUTE_RAW_OFF"),
+                    ("ProxyText", "COMPOSER_ROUTE_RAW_OFF"),
+                    ("ManagedRouteBox", "COMPOSER_ROUTE_RAW_OFF"),
                     ("ClientCertificateBox", "COMPOSER_RAW_OFF_CLIENT_CERT"),
                     ("ClientCertificateList", "COMPOSER_RAW_OFF_CLIENT_CERT"),
                     ("WindowsAuthBox", "COMPOSER_RAW_OFF_WINDOWS_AUTH"),
@@ -1019,7 +1028,8 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(RequestComposerWindow.ComposerMode.Parsed, window.Mode);
                 foreach (string name in new[]
                     {
-                        "HttpVersionBox", "FollowRedirectsBox", "ProxyBox", "ClientCertificateBox", "WindowsAuthBox",
+                        "HttpVersionBox", "FollowRedirectsBox", "DirectRouteCard", "ProxyRouteCard", "ManagedRouteCard",
+                        "ProxyText", "ManagedRouteBox", "ClientCertificateBox", "WindowsAuthBox",
                         "BuildFormButton", "SaveRequestButton",
                     })
                 {
@@ -1495,59 +1505,6 @@ namespace XMAT.Tests.Replay
             Task running = work();
             _ = dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(probed.Set));
             await running.WaitAsync(Patience * 3);
-        }
-
-        // The access keys of the elements that the window shows: each label's, button's and check box's underlined character,
-        // in upper case. The walk starts below the window, which stays collapsed as it is never shown here.
-        private static IReadOnlyList<char> AccessKeys(Window window)
-        {
-            var keys = new List<char>();
-            var pending = new Stack<DependencyObject>();
-            pending.Push((DependencyObject)window.Content);
-            while (pending.Count > 0)
-            {
-                DependencyObject element = pending.Pop();
-                if (element is UIElement { Visibility: not Visibility.Visible })
-                {
-                    continue;
-                }
-
-                if (element is ContentControl { Content: string content } && AccessKey(content) is char key)
-                {
-                    keys.Add(char.ToUpperInvariant(key));
-                }
-
-                foreach (object child in LogicalTreeHelper.GetChildren(element))
-                {
-                    if (child is DependencyObject dependency)
-                    {
-                        pending.Push(dependency);
-                    }
-                }
-            }
-
-            return keys;
-        }
-
-        // The character after the first '_' that is not doubled, which WPF underlines; null for none.
-        private static char? AccessKey(string text)
-        {
-            for (int index = 0; index + 1 < text.Length; index++)
-            {
-                if (text[index] != '_')
-                {
-                    continue;
-                }
-
-                if (text[index + 1] != '_')
-                {
-                    return text[index + 1];
-                }
-
-                index++;
-            }
-
-            return null;
         }
 
         private static string Words(string key, params object[] args) =>

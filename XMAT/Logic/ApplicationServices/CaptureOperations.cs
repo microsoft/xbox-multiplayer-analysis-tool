@@ -31,6 +31,9 @@ namespace XMAT.ApplicationServices
             _adapterFactory = adapterFactory ?? CreateAdapter;
         }
 
+        // Test seam.
+        internal Func<Task> OwnedManagedReplayDrained { get; set; }
+
         public Task<CaptureOperationFailure> GetAvailabilityAsync(
             ICaptureDeviceContext target,
             bool running,
@@ -109,6 +112,40 @@ namespace XMAT.ApplicationServices
                 return new(false, running, CaptureOperationFailure.None);
             }
 
+            long? expectedRevision = null;
+            if (!running && _model.CanCancelOwnedManagedReplay(target))
+            {
+                expectedRevision = _model.CaptureCatalog.DescribeTarget(target).Revision;
+                CancellableCaptureDataOperationCancellation cancelled =
+                    await _model.CancelOwnedManagedReplayAsync(target);
+                if (cancelled != CancellableCaptureDataOperationCancellation.Completed)
+                {
+                    return new(false, target.CaptureController.IsRunning, CaptureOperationFailure.CaptureBusy);
+                }
+
+                if (OwnedManagedReplayDrained != null)
+                {
+                    await OwnedManagedReplayDrained();
+                }
+
+                failure = GetAvailability(target, running, out adapter, stoppingForClose, intent);
+                if (failure != CaptureOperationFailure.None)
+                {
+                    return new(false, target?.CaptureController?.IsRunning == true, failure);
+                }
+
+                if (!_model.CaptureDeviceContexts.Contains(target) ||
+                    _model.CaptureCatalog.DescribeTarget(target).Revision != expectedRevision.Value)
+                {
+                    return new(false, target?.CaptureController?.IsRunning == true, CaptureOperationFailure.CaptureBusy);
+                }
+
+                if (target.CaptureController.IsRunning == running)
+                {
+                    return new(false, running, CaptureOperationFailure.None);
+                }
+            }
+
             IDisposable operationLease = null;
             if (stoppingForClose
                 ? !_model.TryBeginCaptureStopForClose(out operationLease)
@@ -121,7 +158,7 @@ namespace XMAT.ApplicationServices
             using (operationLease)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var revision = _model.CaptureCatalog.DescribeTarget(target).Revision;
+                var revision = expectedRevision ?? _model.CaptureCatalog.DescribeTarget(target).Revision;
                 await using var backup = running && target.CaptureType == CaptureType.NetworkTrace
                     ? await AgentMutationProtection.BeforeCaptureAsync(_model, NetworkTraceCaptureMethod.TableName,
                         target.DeviceName, "network-trace-start-reset", AgentMutationProtection.Revision(revision), cancellationToken)
@@ -200,8 +237,10 @@ namespace XMAT.ApplicationServices
                 return CaptureOperationFailure.None;
             }
             if (!stoppingForClose && (running ? !_model.CanModifyCaptureData :
-                !_model.CanStopCaptures ||
-                (adapter.StopRequiresDataOperation && !_model.CanModifyCaptureData)))
+                !_model.CanStopCapture(target) ||
+                (adapter.StopRequiresDataOperation &&
+                    !_model.CanModifyCaptureData &&
+                    !_model.CanCancelOwnedManagedReplay(target))))
             {
                 return CaptureOperationFailure.CaptureBusy;
             }

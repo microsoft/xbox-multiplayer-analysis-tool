@@ -202,7 +202,9 @@ namespace XMAT
         // Each new request gets its own non-modal composer, like Edit and resend; its sends are recorded in the Replays tab.
         private void ComposeRequest_Executed(object sender, ExecutedRoutedEventArgs e)
         {
-            RequestComposerWindow.OpenForApplication(this);
+            RequestComposerWindow.OpenForApplication(
+                this,
+                CaptureAppModel.AppModel.ManagedReplayRoutes);
         }
 
         private void Window_Loaded(object sender, RoutedEventArgs e)

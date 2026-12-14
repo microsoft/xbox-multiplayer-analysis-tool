@@ -250,6 +250,11 @@ files of their own as they are worked on.
   People see what an option asks for before they choose it, such as the address in New Capture's Xbox console by
   address. Tab reaches the field once its card is chosen.
 
+Use the keyed `CompactChoiceCardStyle` for an always-visible choice inside a form. It keeps the radio state, a
+body-size title, the dependent field and an optional limitation. `Orientation="Horizontal"` keeps title and field
+inline; `Orientation="Vertical"` stacks the field. Keep the default picture-card style for prominent choices such as
+New Capture.
+
 ### Text boxes and dropdowns
 
 - **INPUT-1** A filter's dropdown is the filter: only the values picked in it show, and with none picked, every row

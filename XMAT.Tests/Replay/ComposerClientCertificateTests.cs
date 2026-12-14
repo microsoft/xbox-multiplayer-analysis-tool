@@ -469,7 +469,7 @@ namespace XMAT.Tests.Replay
                     await ChooseAsync(window, chosen);
                 if (refusal == "proxy")
                 {
-                    Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                    Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                     Find<TextBox>(window, "ProxyText").Text = "http://proxy.xmat.test:8080";
                 }
 

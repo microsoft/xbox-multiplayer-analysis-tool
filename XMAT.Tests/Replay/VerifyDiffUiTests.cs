@@ -157,6 +157,7 @@ namespace XMAT.Tests.Replay
             ProxyConnectionModel same = Capture(1, server.Port, "/same", "same body");
             ProxyConnectionModel changed = Capture(2, server.Port, "/changed", "captured line");
             CaptureConnectionView source = HostListUiTests.CaptureView(new HostListPolicy(), same, changed);
+            source.IsReplayPreparationCurrent = () => true;
             source.ReplayTarget = Target(model);
             var messages = new List<string>();
             source.ShowReplayMessage = (message, _) => messages.Add(message);
@@ -233,6 +234,7 @@ namespace XMAT.Tests.Replay
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             ProxyConnectionModel[] captures = { Capture(1, server.Port, "/one", "replayed"), Capture(2, server.Port, "/two", "replayed") };
             CaptureConnectionView source = HostListUiTests.CaptureView(new HostListPolicy(), captures);
+            source.IsReplayPreparationCurrent = () => true;
             source.ReplayTarget = Target(model, verifyDiffBudgetBytes: 1);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             source.ShowReplayMessage = (text, image) => messages.Add((text, image));

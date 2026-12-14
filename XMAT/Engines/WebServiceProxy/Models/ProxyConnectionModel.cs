@@ -53,6 +53,10 @@ namespace XMAT.WebServiceCapture.Models
 
         public string ReplaySource => Replay?.Describe();
 
+        // Memory-only logical destination, separate from source and physical capture provenance;
+        // copies do not inherit it.
+        internal ManagedReplayRouteProvenance ManagedReplayRoute { get; set; }
+
         public string ReplayNote { get; internal set; }
 
         public bool HasReplayNote => !string.IsNullOrEmpty(ReplayNote);

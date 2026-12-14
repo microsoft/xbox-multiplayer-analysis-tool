@@ -56,6 +56,10 @@ namespace XMAT.Operations.Replay
         internal const string ManagedRouteScopeCode = "replay.managed-route.scope";
         internal const string ManagedRouteUnsupportedCode = "replay.managed-route.unsupported";
         internal const string ManagedRoutePolicyCode = "replay.policy.managed-route";
+        internal const string ManagedRoutePolicyMessage =
+            "Sending through a running XMAT capture records the whole of every request and its response in that " +
+            "capture, headers and bodies included, and the capture's scripts, rules and breakpoints apply to " +
+            "them. Sending through the capture was not allowed; nothing was sent.";
         internal const string ClientCertificateProxyCode = "replay.client-cert.proxy";
         internal const string ClientCertificateHttpsCode = "replay.client-cert.https-required";
         internal const string ClientCertificateOriginInvalidCode = "replay.client-cert.origin-invalid";
@@ -1020,9 +1024,7 @@ namespace XMAT.Operations.Replay
             {
                 throw new ReplayInputException(
                     ManagedRoutePolicyCode,
-                    "Sending through a running XMAT capture records the whole of every request and its response in that " +
-                        "capture, headers and bodies included, and the capture's scripts, rules and breakpoints apply to " +
-                        "them. Sending through the capture was not allowed; nothing was sent.");
+                    ManagedRoutePolicyMessage);
             }
 
             // The consents name the one origin that may receive the certificate or Windows authentication's answers, and it

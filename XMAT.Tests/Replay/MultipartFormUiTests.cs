@@ -1412,7 +1412,9 @@ namespace XMAT.Tests.Replay
                 Assert.Equal("Buil_d form...", button.Content);
                 Assert.Equal("Build form...", UIElementAutomationPeer.CreatePeerForElement(button).GetName());
                 Assert.Equal(Localization.GetLocalizedString("COMPOSER_BUILD_FORM_HINT"), button.ToolTip);
-                Assert.Single(AccessKeys(window), key => key == 'D');
+                Assert.Single(
+                    AccessKeyTestHelper.Keys(window, visibleOnly: false),
+                    key => key == 'D');
                 string[] stops = TabStopNames(window);
                 Assert.Equal(Array.IndexOf(stops, "UploadFileButton") + 1, Array.IndexOf(stops, "BuildFormButton"));
 
@@ -1434,7 +1436,8 @@ namespace XMAT.Tests.Replay
                         Assert.IsAssignableFrom<UIElement>(dialog.FindName(field.Field))).GetName()).ToArray());
 
                 await ShowOffscreenAsync(dialog);
-                List<char> keys = AccessKeys(dialog);
+                IReadOnlyList<char> keys =
+                    AccessKeyTestHelper.Keys(dialog, visibleOnly: false);
                 Assert.Equal(12, keys.Count);
                 Assert.Equal(keys.Count, keys.Distinct().Count());
                 foreach (var field in fields)
@@ -1686,25 +1689,6 @@ namespace XMAT.Tests.Replay
 
         private static T Field<T>(object owner, string name) =>
             (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);
-
-        // The access keys of the controls under root, in their logical order: the character after '_' in each one's text.
-        private static List<char> AccessKeys(DependencyObject root)
-        {
-            var keys = new List<char>();
-            foreach (object child in LogicalTreeHelper.GetChildren(root))
-            {
-                if (child is ContentControl { Content: string text } && text.IndexOf('_') is int index and >= 0 &&
-                    index + 1 < text.Length)
-                {
-                    keys.Add(char.ToUpperInvariant(text[index + 1]));
-                }
-
-                if (child is DependencyObject element)
-                    keys.AddRange(AccessKeys(element));
-            }
-
-            return keys;
-        }
 
         // The controls that Tab stops at under root, named or not, such as a list's parts, in their logical order, which is
         // the order that Tab follows, since none sets a TabIndex.

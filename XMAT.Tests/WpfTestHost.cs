@@ -54,7 +54,7 @@ namespace XMAT.Tests
         // Windows keeps a window no larger than the screen, and WPF lays its content out at that size, so on a small screen
         // (the build agents' is 1024 x 768) a test window would be narrower than its test asks. The window's handle is
         // made at its first, small size so that the hook lifts the limit before the test sizes it.
-        private static void AllowSizesBeyondTheScreen(Window window) =>
+        internal static void AllowSizesBeyondTheScreen(Window window) =>
             HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle()).AddHook(LiftMaximumSize);
 
         private static IntPtr LiftMaximumSize(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)

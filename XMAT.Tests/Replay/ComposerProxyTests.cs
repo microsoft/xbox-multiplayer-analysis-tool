@@ -54,29 +54,34 @@ namespace XMAT.Tests.Replay
             Localization.LoadLanguage("en-us");
         }
 
-        // Upstream proxy is off by default, and its text is available only while it is selected. Both are read with the
-        // hint that says what the proxy receives, and each has its name for automation: the check box its content's, the
-        // text box one of its own, since the check box beside it labels nothing.
+        // Focusing the field chooses its card, while Tab reaches it only once selected; both have automation wording.
         [Fact]
-        public Task UpstreamProxy_IsOffByDefault_ItsTextAvailableOnlyWhileSelected_AndBothNamedForAutomation() => _application.RunAsync(() =>
+        public Task ExplicitProxy_IsNotSelectedByDefault_ItsFieldStaysVisible_AndBothAreNamedForAutomation() =>
+            _application.RunAsync(() =>
         {
             var window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
             try
             {
-                var proxy = Find<CheckBox>(window, "ProxyBox");
+                var proxy = Find<ChoiceCard>(window, "ProxyRouteCard");
                 var text = Find<TextBox>(window, "ProxyText");
                 string hint = Words("COMPOSER_PROXY_HINT");
-                Assert.Equal((false, false, ""), (proxy.IsChecked == true, text.IsEnabled, text.Text));
+                Assert.Equal((false, true, ""), (proxy.IsChecked == true, text.IsEnabled, text.Text));
                 AutomationPeer box = UIElementAutomationPeer.CreatePeerForElement(proxy);
                 AutomationPeer field = UIElementAutomationPeer.CreatePeerForElement(text);
                 Assert.Equal(
-                    new[] { "Upstream proxy:", hint, "Upstream proxy URL", hint },
+                    new[]
+                    {
+                        Words("COMPOSER_ROUTE_PROXY"),
+                        Words("COMPOSER_ROUTE_PROXY_DESCRIPTION"),
+                        Words("COMPOSER_PROXY_FIELD"),
+                        hint,
+                    },
                     new[] { box.GetName(), box.GetHelpText(), field.GetName(), field.GetHelpText() });
 
                 proxy.IsChecked = true;
                 Assert.True(text.IsEnabled);
-                proxy.IsChecked = false;
-                Assert.False(text.IsEnabled);
+                Find<ChoiceCard>(window, "DirectRouteCard").IsChecked = true;
+                Assert.True(text.IsEnabled);
             }
             finally
             {
@@ -114,7 +119,7 @@ namespace XMAT.Tests.Replay
                 string url = numbered ? "http://xmat.test/n/#" : Url;
                 Find<TextBox>(window, "MethodBox").Text = method;
                 Find<TextBox>(window, "UrlBox").Text = url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = typed;
 
                 await window.SendAsync();
@@ -163,7 +168,7 @@ namespace XMAT.Tests.Replay
         public void TheProxyWording_KeepsTheContractsSentencesVerbatim()
         {
             Assert.Equal(
-                "Upstream proxy is selected: XMAT sends every request, and every redirect followed, through the HTTP proxy " +
+                "Explicit proxy is selected: XMAT sends every request, and every redirect followed, through the HTTP proxy " +
                     "http://proxy.example:8080, never directly. The proxy receives the whole of every http:// request, its " +
                     "Authorization, Cookie and other headers and its body included. For HTTPS, the unencrypted CONNECT request " +
                     "exposes the destination host and port and, when supplied, User-Agent information that may identify the " +
@@ -197,13 +202,13 @@ namespace XMAT.Tests.Replay
                 {
                     questions.Add(message);
                     Find<TextBox>(window, "ProxyText").Text = "http://other.xmat.test:9090";
-                    Find<CheckBox>(window, "ProxyBox").IsChecked = false;
+                    Find<ChoiceCard>(window, "DirectRouteCard").IsChecked = true;
                     return true;
                 });
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = Url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = Proxy;
 
                 await window.SendAsync();
@@ -263,7 +268,7 @@ namespace XMAT.Tests.Replay
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = Url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = typed;
 
                 await window.SendAsync();
@@ -275,7 +280,7 @@ namespace XMAT.Tests.Replay
                 Assert.Empty(direct.Requests);
                 Assert.Empty(model.CaptureDeviceContexts);
 
-                Find<CheckBox>(window, "ProxyBox").IsChecked = false;
+                Find<ChoiceCard>(window, "DirectRouteCard").IsChecked = true;
                 await window.SendAsync();
 
                 Assert.Single(direct.Requests);
@@ -308,13 +313,15 @@ namespace XMAT.Tests.Replay
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = Url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = " proxy.xmat.test:8080 ";
 
                 await window.SendAsync();
 
                 Assert.NotEqual(uiThread, Assert.Single(threads));
-                Assert.Equal((true, " proxy.xmat.test:8080 "), (frozen.Proxy, frozen.ProxyText));
+                Assert.Equal(
+                    (true, " proxy.xmat.test:8080 "),
+                    (frozen.Route == RequestComposerWindow.ComposerRouteKind.ExplicitProxy, frozen.ProxyText));
                 Assert.Equal(ErrorText("COMPOSER_PROXY_INVALID"), Status(window));
             }
             finally
@@ -349,7 +356,7 @@ namespace XMAT.Tests.Replay
                 Find<TextBox>(window, "UrlBox").Text = numbered ? "https://xmat.test/n/#" : "https://xmat.test/item";
                 Find<CheckBox>(window, "ConnectToBox").IsChecked = true;
                 Find<TextBox>(window, "ConnectToText").Text = "127.0.0.1:8443";
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = Proxy;
 
                 await window.SendAsync();
@@ -414,7 +421,7 @@ namespace XMAT.Tests.Replay
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = Url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = proxied;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = proxied;
                 Find<TextBox>(window, "ProxyText").Text = Proxy;
 
                 await window.SendAsync();
@@ -465,7 +472,7 @@ namespace XMAT.Tests.Replay
                 Find<TextBox>(window, "UrlBox").Text = Url;
                 Find<TextBox>(window, "HeadersBox").Text = "Authorization: Bearer canary-token";
                 Find<TextBox>(window, "BodyBox").Text = "canary body";
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = proxy.Url;
 
                 await window.SendAsync();
@@ -566,7 +573,7 @@ namespace XMAT.Tests.Replay
                 Assert.True(await ReplaceAsync());
 
                 Assert.Equal(2, questions.Count);
-                Assert.Equal((false, false, ""), ProxyState(window));
+                Assert.Equal((false, true, ""), ProxyState(window));
                 Assert.NotEqual(request, Request(window));
                 Assert.Equal(replacement == "drop", connectTo.IsChecked == true);
 
@@ -599,7 +606,7 @@ namespace XMAT.Tests.Replay
             try
             {
                 Find<TextBox>(window, "UrlBox").Text = Url;
-                Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                 Find<TextBox>(window, "ProxyText").Text = "http://canary-proxy.xmat.test:8080";
 
                 await window.SaveRequestAsync();
@@ -682,18 +689,18 @@ namespace XMAT.Tests.Replay
         // Changes Upstream proxy as the user does: turns it on, or only types a proxy, turning it on to do so and off again.
         private static void ChangeProxy(Window window, string edit)
         {
-            var proxy = Find<CheckBox>(window, "ProxyBox");
+            var proxy = Find<ChoiceCard>(window, "ProxyRouteCard");
             proxy.IsChecked = true;
             if (edit == "text")
             {
                 Find<TextBox>(window, "ProxyText").Text = Proxy;
-                proxy.IsChecked = false;
+                Find<ChoiceCard>(window, "DirectRouteCard").IsChecked = true;
             }
         }
 
         // Upstream proxy as the composer shows it: selected, its text available, and its text.
         private static (bool, bool, string) ProxyState(Window window) => (
-            Find<CheckBox>(window, "ProxyBox").IsChecked == true,
+            Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked == true,
             Find<TextBox>(window, "ProxyText").IsEnabled,
             Find<TextBox>(window, "ProxyText").Text);
 

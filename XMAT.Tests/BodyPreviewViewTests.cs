@@ -6,6 +6,7 @@ using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using XMAT.Operations;
@@ -41,6 +42,58 @@ namespace XMAT.Tests
         }
 
         private static string Pending => Localization.GetLocalizedString("BODY_PREVIEW_PENDING");
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public Task InspectorEditors_AreNamedByTheirVisibleLocalizedLabels(bool newLook) =>
+            _application.RunAsync(async () =>
+            {
+                bool previousLook = LookState.Current.IsNewLook;
+                Window host = null;
+                try
+                {
+                    LookState.Current.IsNewLook = newLook;
+                    ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                    var view = new RequestResponseView
+                    {
+                        FirstLineAndHeaders = "HTTP/1.1 200 OK\r\nContent-Type: text/plain",
+                        Trailers = "Digest: test",
+                    };
+                    view.Resources.MergedDictionaries.Add(look);
+                    host = await ShowAsync(view).WaitAsync(Patience);
+
+                    TextBox headers = Find<TextBox>(view, "HeadersTextBox");
+                    TextBox trailers = Find<TextBox>(view, "TrailersText");
+                    Assert.True(headers.IsVisible && headers.ActualWidth > 0 && headers.ActualHeight > 0);
+                    Assert.True(trailers.IsVisible && trailers.ActualWidth > 0 && trailers.ActualHeight > 0);
+                    Assert.Equal(
+                        new[]
+                        {
+                            Localization.GetLocalizedString("WEBCAP_REQRES_TAB_HEADERS"),
+                            Localization.GetLocalizedString("WEBCAP_REQRES_TRAILERS"),
+                        },
+                        new[]
+                        {
+                            UIElementAutomationPeer.CreatePeerForElement(headers).GetName(),
+                            UIElementAutomationPeer.CreatePeerForElement(trailers).GetName(),
+                        });
+
+                    Find<TabItem>(view, "BodyTab").IsSelected = true;
+                    await SettleAsync();
+                    TextBox body = Find<TextBox>(view, "BodyTextBox");
+                    Assert.True(body.IsVisible && body.ActualWidth > 0 && body.ActualHeight > 0);
+                    Assert.Equal(
+                        Localization.GetLocalizedString("WEBCAP_REQRES_TAB_BODY"),
+                        UIElementAutomationPeer.CreatePeerForElement(body).GetName());
+                }
+                finally
+                {
+                    host?.Close();
+                    LookState.Current.IsNewLook = previousLook;
+                }
+            });
 
         // The headers, body and framing that one selection sets make one preview. A change cancels the preview in
         // progress at once, and only the latest preview is shown: an earlier one that completes anyway is dropped, also

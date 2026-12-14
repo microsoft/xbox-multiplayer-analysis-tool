@@ -14,6 +14,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Input;
+using XMAT.Models;
 using XMAT.NetworkTrace;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
@@ -615,16 +616,29 @@ namespace XMAT.Tests
                     Assert.True(controller.IsPortChangeInProgress, $"The port change isn't applying: {applying.Exception}");
                 }
 
+                TestCaptureDeviceContext shownContext = null;
                 CaptureConnectionView ShowView()
                 {
+                    shownContext = new TestCaptureDeviceContext(controller) { DeviceType = type };
+                    CaptureAppModel.AppModel.CaptureDeviceContexts.Add(shownContext);
                     var view = new CaptureConnectionView
                     {
                         AutoScroll = false,
-                        DataContext = new TestCaptureDeviceContext(controller) { DeviceType = type }
+                        DataContext = shownContext,
                     };
                     ((DataGrid)view.FindName("ConnectionList")).IsSynchronizedWithCurrentItem = false;
                     ShowAt(window, view, 2000);
                     return view;
+                }
+
+                void RemoveView(CaptureConnectionView view)
+                {
+                    view.DataContext = null;
+                    if (shownContext != null)
+                    {
+                        CaptureAppModel.AppModel.CaptureDeviceContexts.Remove(shownContext);
+                        shownContext = null;
+                    }
                 }
 
                 try
@@ -643,12 +657,12 @@ namespace XMAT.Tests
                     window.Resources = Look(newLook: true);
                     WpfTestHost.Pump();
                     Assert.Equal(newOrder, ShownItems(toolbar));
-                    view.DataContext = null;
+                    RemoveView(view);
 
                     window.Resources = Look(newLook: false);
                     view = ShowView();
                     Assert.Equal(originalOrder, ShownItems((ToolBar)view.FindName("CaptureToolbar")));
-                    view.DataContext = null;
+                    RemoveView(view);
                     if (port == PortChange.Applying)
                     {
                         controller.CancelPortChange();
@@ -657,6 +671,10 @@ namespace XMAT.Tests
                 }
                 finally
                 {
+                    if (shownContext != null)
+                    {
+                        CaptureAppModel.AppModel.CaptureDeviceContexts.Remove(shownContext);
+                    }
                     controller.CancelPortChange();
                     LookState.Current.IsNewLook = true;
                     window.Content = null;

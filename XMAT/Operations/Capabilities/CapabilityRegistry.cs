@@ -383,13 +383,14 @@ namespace XMAT.Operations.Capabilities
                     Click("Engines/WebServiceProxy/Windows/NetworkShapingWindow.xaml", "Apply_Click"),
                 }),
 
-            // Replay sends captured requests again, as captured or edited, from this PC through the shared ReplaySender,
-            // directly or, when allowed, through an upstream proxy, and offers a client certificate or answers with Windows
-            // authentication only when allowed for the run's one origin; the replays are not captured. The composer is its
-            // GUI adapter for one request, or one per number of a URL with '#' (SequenceRangeWindow).
+            // Route discovery is a standalone CLI capability; GUI route pickers are parameter editors of compose/replay.
             Capability.Supported(
                 "request.managed-replay-routes", "List active desktop capture proxy routes for explicit CLI replay", "S9",
                 cli: "replay-routes [--instance ID]"),
+            // Replay sends captured requests again, as captured or edited, from this PC through the shared ReplaySender,
+            // directly or, when allowed, through an explicit proxy or running capture. It offers credentials only when
+            // allowed for the run's one origin. The composer is its GUI adapter for one request, or one per number of a URL
+            // with '#' (SequenceRangeWindow); a managed route also creates physical observations in that capture.
             Capability.Supported(
                 "request.replay", "Replay captured requests, as captured or edited", "S9",
                 cli: "replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] " +
@@ -441,6 +442,7 @@ namespace XMAT.Operations.Capabilities
                 {
                     Command(AppCommandsPrefix + "ComposeRequest"),
                     Window("XMAT.WebServiceCapture.RequestComposerWindow"),
+                    Click(ComposerXaml, "Send_Click"),
                     Window("XMAT.WebServiceCapture.SequenceRangeWindow"),
                     Click(SequenceRangeXaml, "Ok_Click"),
                     // Raw mode (compose --raw) and its Content-Length fix (--fix-content-length).

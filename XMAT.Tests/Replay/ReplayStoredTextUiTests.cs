@@ -60,6 +60,7 @@ namespace XMAT.Tests.Replay
                 Rows(kind, new CapturedExchange("GET", "http://127.0.0.1:9/edit")));
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), row);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Recording(model);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             view.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -109,6 +110,7 @@ namespace XMAT.Tests.Replay
                 new CapturedExchange("POST", server.Origin + "/create", Body: "body"u8.ToArray()));
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), rows);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Recording(model);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             view.ShowReplayMessage = (text, image) => messages.Add((text, image));
