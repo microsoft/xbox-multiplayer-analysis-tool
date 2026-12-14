@@ -54,10 +54,15 @@ namespace XMAT.Cli
         internal static Task<CliReport> RunAsync(CliRequest request, string runId, CancellationToken cancellationToken) =>
             RunAsync(request, runId, configureStorage: true, cancellationToken);
 
-        // configureStorage is false only for a test that runs the command in its own process, whose legacy statics keep their
-        // files where they already do: HeadlessStorage is configured once, before any of them is used.
+        // configureStorage is false only for an isolated-process test; legacy statics keep files where they already do:
+        // HeadlessStorage is configured once before use. `instances` is test-only;
+        // production uses the default directory.
         internal static async Task<CliReport> RunAsync(
-            CliRequest request, string runId, bool configureStorage, CancellationToken cancellationToken)
+            CliRequest request,
+            string runId,
+            bool configureStorage,
+            CancellationToken cancellationToken,
+            AgentInstanceDirectory instances = null)
         {
             bool fromCapture = request.Command == CliCommands.Replay;
             var report = new CliReport(request.Command, runId)
@@ -130,7 +135,7 @@ namespace XMAT.Cli
             {
                 try
                 {
-                    var instances = new AgentInstanceDirectory(
+                    instances ??= new AgentInstanceDirectory(
                         Path.Join(AppContext.BaseDirectory, "XboxMultiplayerAnalysisTool.exe"));
                     managedRoute = await ManagedReplayRouteClient.AcquireAsync(
                         instances, managedCaptureId, cancellationToken).ConfigureAwait(false);
