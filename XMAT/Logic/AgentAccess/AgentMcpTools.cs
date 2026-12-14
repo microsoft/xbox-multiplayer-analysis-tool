@@ -31,6 +31,7 @@ namespace XMAT.AgentAccess
         Action closeConnection = null) : IAgentReplyClassifier
     {
         internal const string OpenReplaySummaryTool = "xmat_open_replay_summary";
+        internal const string PreviewReplayTool = "xmat_preview_replay";
 
         private static readonly string[] ClassifyingArguments = ["operationId", "resultId"];
 
@@ -89,6 +90,8 @@ namespace XMAT.AgentAccess
                 "xmat_confirm_operation", "AGENT_TOOL_CONFIRM", false));
             tools.Add(Tool((Func<string, string, CancellationToken, Task<CallToolResult>>)OpenReplaySummaryAsync,
                 OpenReplaySummaryTool, "AGENT_TOOL_OPEN_REPLAY_SUMMARY", true));
+            tools.Add(Tool((Func<JsonElement, CancellationToken, Task<CallToolResult>>)PreviewReplayAsync,
+                PreviewReplayTool, "AGENT_TOOL_PREVIEW_REPLAY", true));
             foreach (var tool in new AgentResourceApplication(runtime).Create(session, Wrap))
                 tools.Add(tool);
             foreach (var tool in new AgentStartupRecoveryApplication(runtime, new()).Create(session, Wrap))
@@ -211,14 +214,18 @@ namespace XMAT.AgentAccess
                 return AgentJson.Encode(runtime.GetOperation(session, id));
             });
 
+        private Task<CallToolResult> PreviewReplayAsync(JsonElement request, CancellationToken cancellationToken = default) =>
+            Wrap(() => data.PreviewReplayAsync(session, request, cancellationToken));
+
         // The calls whose replies AgentMcpServerTool bounds as M2 replies, from what the server itself holds: the summary
-        // opener, and any call that names an operation or result that this session's own M2 classification holds, also one
-        // whose data is already released, revoked or retired. The client's other arguments never classify a call.
+        // opener and the replay preview, by their names alone, and any call that names an operation or result that this
+        // session's own M2 classification holds, also one whose data is already released, revoked or retired. The client's
+        // other arguments never classify a call.
         bool IAgentReplyClassifier.Classifies(CallToolRequestParams parameters)
         {
             if (parameters == null)
                 return false;
-            if (parameters.Name == OpenReplaySummaryTool)
+            if (parameters.Name is OpenReplaySummaryTool or PreviewReplayTool)
                 return true;
             if (parameters.Arguments == null)
                 return false;

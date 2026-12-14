@@ -1723,6 +1723,21 @@ namespace XMAT.WebServiceCapture
             return false;
         }
 
+        // Observation exposes only current run availability; it acquires or probes nothing.
+        internal (Guid? RunId, bool EligibleListener) ObserveManagedReplayRoute()
+        {
+            lock (_managedReplayRouteGate)
+            {
+                if (_managedReplayRoute is { IsCurrent: true } route)
+                {
+                    return (route.RunId, true);
+                }
+
+                return (null, !(IsRunning && _webProxy is WebServiceProxy { IsProxyEnabled: true } proxy &&
+                    proxy.ListenAddress is IPAddress listen && ManagedReplayRouteHost(listen) == null));
+            }
+        }
+
         private void PublishManagedReplayRoute()
         {
             // The port that the listener is bound to, not the configured one: they differ once the setting changes.

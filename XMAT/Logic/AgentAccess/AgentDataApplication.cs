@@ -17,7 +17,8 @@ namespace XMAT.AgentAccess
     internal sealed partial class AgentDataApplication(
         AgentRuntime runtime, ICaptureInvestigation investigation, Func<bool> accepting,
         ICaptureFileExports fileExports = null, CaptureAppModel navigationModel = null, ICaptureFileInputs inputs = null,
-        TimeProvider timeProvider = null)
+        TimeProvider timeProvider = null, IManagedReplayRouteObserver routeObserver = null,
+        Operations.Replay.ReplayOperation replayPreview = null)
     {
         private AgentRuntime Runtime => runtime;
         private ICaptureInvestigation Investigation => investigation;
@@ -25,6 +26,8 @@ namespace XMAT.AgentAccess
         private CaptureAppModel NavigationModel => navigationModel;
         private ICaptureFileInputs Inputs => inputs;
         private TimeProvider Clock => timeProvider ?? TimeProvider.System;
+        private IManagedReplayRouteObserver RouteObserver => routeObserver;
+        private Operations.Replay.ReplayOperation ReplayPreview => replayPreview ?? new Operations.Replay.ReplayOperation();
         private bool IsAccepting => accepting();
 
         // Only policy hosts expose liveMemory replay overlays because only they classify every related reply as M2.

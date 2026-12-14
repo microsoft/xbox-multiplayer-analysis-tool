@@ -84,6 +84,9 @@ namespace XMAT.Operations.Replay
         // The policy that a summary reports once AcceptStoredText let an unmarked capture's text be used as stored.
         internal const string AcceptedAsStoredPolicy = "acceptedAsStored";
 
+        // Composed requests have no captured baseline for verification.
+        internal const string PreviewBaselineRequiredCode = "replay.preview.baseline-required";
+
         private const string StoredTextAmbiguousMessage =
             "This unmarked XMAT capture requires --accept-stored-text before replay, or xmat mark-capture-text to create a " +
                 "marked copy.";
@@ -94,6 +97,8 @@ namespace XMAT.Operations.Replay
 
         // The header that a request of a Windows-authentication run may not carry of its own.
         private static readonly string[] AuthorizationHeader = { "Authorization" };
+
+        private static readonly ReplayEdits UnconditionalEdit = new(Unconditional: true);
 
         // The sender of a run that connects to the URL's host; the GUI's composer passes one over its pooled connections.
         internal Func<ReplaySender> SenderFactory { get; set; } = static () => new ReplaySender();
@@ -346,20 +351,9 @@ namespace XMAT.Operations.Replay
                         RawTextSource: source.RawTextSource));
                 }
 
-                RequestReplayDraft template = source.Draft.WithUrl(source.Draft.Url);
-                CheckStoredText(template, StoredTextAmbiguousCode);
-                RequestReplayDraft widest = template;
-                int requests = 1;
-                if (source.Sequence != null)
-                {
-                    requests = source.Sequence.Count;
-                    CheckPlanSize(requests, options);
-                    CheckSequence(template.Url, source.Sequence, MaxSequenceUrlCharacters);
-                    widest = template.WithUrl(source.Sequence.Expand(template.Url, source.Sequence.End));
-                }
-
-                Validate(widest);
                 ReplayTransportOptions transport = options.EffectiveTransport;
+                (RequestReplayDraft template, RequestReplayDraft widest, int requests) =
+                    CheckComposed(source, options, unconditional: false, cancellationToken);
                 CheckTransport(new[] { widest }, transport);
                 return OperationResult<ReplayPlanPreview>.Success(new ReplayPlanPreview(
                     template,
@@ -376,6 +370,102 @@ namespace XMAT.Operations.Replay
                     OperationOutcome.InvalidInput,
                     new OperationDiagnostic(ex.Code, OperationDiagnosticSeverity.Error, ex.DiagnosticMessage));
             }
+        }
+
+        // Authority-free preview runs pure checks in execution order and returns only data/required consents.
+        // Lease, listener, credential, DNS, sender, and network checks remain deferred;
+        // cancellation wins before publication.
+        internal OperationResult<ReplayPreviewSummary> PreviewIntent(
+            ReplaySource source,
+            ReplayOptions options,
+            bool unconditional,
+            ReplayPreviewTransportIntent transport,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(transport);
+            if (source.Draft == null && source.Raw == null)
+            {
+                throw new ArgumentException(
+                    "Only a composed request, a sequence or a raw request can be previewed.", nameof(source));
+            }
+
+            if (options.Transport != null || options.AllowClientCertificate != null || options.AllowWindowsAuth != null ||
+                options.AllowRaw != null)
+            {
+                throw new ArgumentException("A preview's options carry no transport or consent.", nameof(options));
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                if (!options.IsValid)
+                {
+                    throw new ReplayInputException("replay.options.invalid", "The replay options are out of range.");
+                }
+
+                ReplayPreviewTransportIntent effective = transport.Effective;
+                if (source.Raw != null)
+                {
+                    CheckRawStoredText(source);
+                    CheckRawValues(source.Raw, unconditional ? UnconditionalEdit : null, options, effective, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    return Previewed(options.Repeat, source.Raw.UsesUnsafeMethod, effective, raw: true);
+                }
+
+                (_, RequestReplayDraft widest, int requests) = CheckComposed(source, options, unconditional, cancellationToken);
+                CheckPreviewTransport(new[] { widest }, effective);
+                if (options.Verify)
+                {
+                    throw new ReplayInputException(
+                        PreviewBaselineRequiredCode,
+                        "Verification compares a send with its captured response, and a composed request has none.");
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                return Previewed(requests * options.Repeat, widest.UsesUnsafeMethod, effective, raw: false);
+            }
+            catch (ReplayInputException ex)
+            {
+                return OperationResult<ReplayPreviewSummary>.Failure(
+                    OperationOutcome.InvalidInput,
+                    new OperationDiagnostic(ex.Code, OperationDiagnosticSeverity.Error, ex.DiagnosticMessage));
+            }
+        }
+
+        // Validate template and widest sequence request before expansion/repeats.
+        private (RequestReplayDraft Template, RequestReplayDraft Widest, int Requests) CheckComposed(
+            ReplaySource source, ReplayOptions options, bool unconditional, CancellationToken cancellationToken)
+        {
+            RequestReplayDraft template = source.Draft.WithUrl(source.Draft.Url);
+            CheckStoredText(template, StoredTextAmbiguousCode);
+            int requests = source.Sequence?.Count ?? 1;
+            CheckPlanSize(requests, options);
+            if (unconditional)
+            {
+                ApplyEdits(new[] { new ReplayItem(null, null, null, template) }, UnconditionalEdit, cancellationToken);
+            }
+
+            RequestReplayDraft widest = template;
+            if (source.Sequence != null)
+            {
+                CheckSequence(template.Url, source.Sequence, MaxSequenceUrlCharacters);
+                widest = template.WithUrl(source.Sequence.Expand(template.Url, source.Sequence.End));
+            }
+
+            Validate(widest);
+            return (template, widest, requests);
+        }
+
+        private static OperationResult<ReplayPreviewSummary> Previewed(
+            int sends, bool unsafeMethod, ReplayPreviewTransportIntent transport, bool raw)
+        {
+            ReplayPreviewConsents consents = transport.Consents |
+                (unsafeMethod ? ReplayPreviewConsents.UnsafeMethod : ReplayPreviewConsents.None) |
+                (raw ? ReplayPreviewConsents.Raw : ReplayPreviewConsents.None);
+            return OperationResult<ReplayPreviewSummary>.Success(
+                new ReplayPreviewSummary(sends, unsafeMethod, transport.HttpVersion, consents));
         }
 
         // The requests of a run, prepared to be saved or exported, never sent: loaded, selected, built and edited as
@@ -1053,29 +1143,15 @@ namespace XMAT.Operations.Replay
             }
         }
 
-        // How the requests may reach the server, in this order: an XMAT-managed route must still be current, carries no other
-        // way to reach the server and none of a connect-to endpoint, a client certificate, Windows authentication or HTTP/2
-        // only, reaches only HTTP origins named by a loopback IP address (ManagedReplayHop.IsManagedScope), and never
-        // carries a request whose URL names the proxy's listener, judged by the address that the proxy listens on (which,
-        // for a wildcard listener, also covers the machine's other local addresses and its name); a proxy chooses where it
-        // connects, so it cannot be combined with a connect-to endpoint, a client certificate or Windows authentication, nor
-        // can Windows authentication with a connect-to endpoint; HTTP/2 only and a connect-to endpoint need HTTPS, so the
-        // server must prove that it is the URL's host; a connect-to endpoint serves one origin, and never an address that no
-        // request may go to; a client certificate and Windows authentication go only over HTTPS, to one supported origin per
-        // run, each checked before the other's next step; and Windows authentication needs HTTP/1.1 and requests without an
-        // Authorization header of their own, read from their header lines, also one that Connection would drop.
+        // Ordered checks: managed exclusivity/current route, compatibility/scope,
+        // self-target, then other transport rules.
+        // Wildcard-listener self-target checks include local addresses and the machine name.
+        // Credentials require HTTPS and one origin per run. Windows auth also requires HTTP/1.1 and no caller
+        // Authorization header, including one that Connection would drop. Preview skips lease-dependent checks only.
         private static void CheckTransport(IEnumerable<RequestReplayDraft> drafts, ReplayTransportOptions transport)
         {
-            bool certificate = transport.ClientCertificate != null;
-            bool windows = transport.WindowsAuth;
-            bool proxy = transport.Proxy != null;
-            if (transport.ManagedRoute != null && transport.Proxy != null)
-            {
-                throw new ReplayInputException(
-                    ManagedRouteInvalidCode,
-                    "An XMAT-managed proxy route cannot be combined with a separately selected proxy; nothing was sent.");
-            }
-
+            ReplayPreviewTransportIntent intent = ReplayPreviewTransportIntent.Of(transport);
+            CheckManagedProxy(intent);
             if (transport.ManagedRoute != null && !transport.ManagedRoute.IsCurrent)
             {
                 throw new ReplayInputException(
@@ -1083,21 +1159,7 @@ namespace XMAT.Operations.Replay
                     "The selected XMAT proxy capture is no longer active; nothing was sent.");
             }
 
-            if (transport.ManagedRoute != null &&
-                (transport.ConnectTo != null || certificate || windows || transport.HttpVersion == ReplayHttpVersion.Http2))
-            {
-                throw ManagedRouteUnsupported();
-            }
-
-            if (transport.ManagedRoute != null &&
-                !drafts.All(draft => Uri.TryCreate(draft.Url, UriKind.Absolute, out Uri uri) && ManagedReplayHop.IsManagedScope(uri)))
-            {
-                throw new ReplayInputException(
-                    ManagedRouteScopeCode,
-                    "Sending through a running XMAT capture reaches only http:// URLs whose host is a loopback IP address " +
-                        "(such as 127.0.0.1 or [::1]); nothing was sent.");
-            }
-
+            CheckManagedRoute(drafts, intent);
             if (transport.ManagedRoute is { } route &&
                 drafts.Any(draft => Uri.TryCreate(draft.Url, UriKind.Absolute, out Uri uri) &&
                     ProxySelfTarget.IsOwnListener(uri.Host, uri.Port, route.ListenAddress, route.Proxy.Port)))
@@ -1108,6 +1170,50 @@ namespace XMAT.Operations.Replay
                         "send it back to itself; nothing was sent.");
             }
 
+            CheckTransportData(drafts, intent);
+        }
+
+        private static void CheckPreviewTransport(IEnumerable<RequestReplayDraft> drafts, ReplayPreviewTransportIntent transport)
+        {
+            CheckManagedProxy(transport);
+            CheckManagedRoute(drafts, transport);
+            CheckTransportData(drafts, transport);
+        }
+
+        private static void CheckManagedProxy(ReplayPreviewTransportIntent transport)
+        {
+            if (transport.ManagedRoute && transport.Proxy != null)
+            {
+                throw new ReplayInputException(
+                    ManagedRouteInvalidCode,
+                    "An XMAT-managed proxy route cannot be combined with a separately selected proxy; nothing was sent.");
+            }
+        }
+
+        private static void CheckManagedRoute(IEnumerable<RequestReplayDraft> drafts, ReplayPreviewTransportIntent transport)
+        {
+            if (transport.ManagedRoute &&
+                (transport.ConnectTo != null || transport.ClientCertificate || transport.WindowsAuth ||
+                    transport.HttpVersion == ReplayHttpVersion.Http2))
+            {
+                throw ManagedRouteUnsupported();
+            }
+
+            if (transport.ManagedRoute &&
+                !drafts.All(draft => Uri.TryCreate(draft.Url, UriKind.Absolute, out Uri uri) && ManagedReplayHop.IsManagedScope(uri)))
+            {
+                throw new ReplayInputException(
+                    ManagedRouteScopeCode,
+                    "Sending through a running XMAT capture reaches only http:// URLs whose host is a loopback IP address " +
+                        "(such as 127.0.0.1 or [::1]); nothing was sent.");
+            }
+        }
+
+        private static void CheckTransportData(IEnumerable<RequestReplayDraft> drafts, ReplayPreviewTransportIntent transport)
+        {
+            bool certificate = transport.ClientCertificate;
+            bool windows = transport.WindowsAuth;
+            bool proxy = transport.Proxy != null;
             if (proxy && transport.ConnectTo != null)
             {
                 throw new ReplayInputException(
@@ -1245,7 +1351,16 @@ namespace XMAT.Operations.Replay
         // depth: admission is the image's type), the options that Raw mode never takes, connect-to's own rules, and a target
         // that no request may go to. Nothing is resolved, connected or written before every stage has passed.
         private void CheckRawValues(
-            RawRequestImage image, ReplayEdits edits, ReplayOptions options, CancellationToken cancellationToken)
+            RawRequestImage image, ReplayEdits edits, ReplayOptions options, CancellationToken cancellationToken) =>
+            CheckRawValues(
+                image, edits, options, ReplayPreviewTransportIntent.Of(options.EffectiveTransport), cancellationToken);
+
+        private void CheckRawValues(
+            RawRequestImage image,
+            ReplayEdits edits,
+            ReplayOptions options,
+            ReplayPreviewTransportIntent transport,
+            CancellationToken cancellationToken)
         {
             string digest = RawDigest != null ? RawDigest(image, cancellationToken) : image.ComputeSha256(cancellationToken);
             if (!string.Equals(digest, image.Sha256, StringComparison.Ordinal))
@@ -1253,15 +1368,14 @@ namespace XMAT.Operations.Replay
                 throw RawRefusal(RawCodes.Changed);
             }
 
-            ReplayTransportOptions transport = options.EffectiveTransport;
-            if (transport.ManagedRoute != null)
+            if (transport.ManagedRoute)
             {
                 throw ManagedRouteUnsupported();
             }
 
             string refused =
                 transport.Proxy != null ? RawCodes.Proxy :
-                transport.ClientCertificate != null ? RawCodes.ClientCert :
+                transport.ClientCertificate ? RawCodes.ClientCert :
                 transport.WindowsAuth ? RawCodes.WindowsAuth :
                 transport.HttpVersion != ReplayHttpVersion.Http11 ? RawCodes.HttpVersion :
                 options.MaxRedirects != 0 ? RawCodes.Redirects :

@@ -435,6 +435,8 @@ not apply and the replays are not captured), without
   `--allow-client-cert`, `--allow-windows-auth`, `--allow-managed-proxy` and `--allow-raw`) are unchanged.
   `xmat save-request` and `xmat curl` send nothing, but neither is a preview of a send: neither takes a send's route,
   redirect, timeout or response-limit options, and neither shows the plan that a send of the request would check.
+  Agent Access's [`xmat_preview_replay`](agent-access.md#replay-preview) checks a supplied candidate without sending it,
+  as an MCP tool only: it adds no preview or dry-run flag to the command line.
 - `xmat replay-routes [--instance ID]` lists, in `managedReplayRoutes`, the captures of running desktop XMAT instances
   that managed replay can send through, each with its `instanceId`, `captureId`, `runId` and `proxyUrl` (where the
   capture's proxy listens, for reference only: managed replay never connects to it); `--instance` lists only that

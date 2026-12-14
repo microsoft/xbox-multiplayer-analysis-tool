@@ -17,6 +17,7 @@ using ModelContextProtocol.Server;
 using XMAT.AgentConnection;
 using XMAT.ApplicationServices;
 using XMAT.Models;
+using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
 
 namespace XMAT.AgentAccess
@@ -58,9 +59,8 @@ namespace XMAT.AgentAccess
         // M2 classification cannot survive connection cleanup.
         internal bool HasReplyClassification(AgentSession session) => _data.HasReplyClassification(session);
 
-        // initialLimits, summaryInputs and timeProvider are internal construction dependencies: every session's initial limits
-        // (by default the AgentLimits defaults), the input registry that replay summaries are admitted and read through (by
-        // default the model's own) and the clock of the replay-summary deadlines (by default the system's).
+        // Test seams: initialLimits, summaryInputs, timeProvider, routeObserver, and replayPreview.
+        // Production uses default limits, model inputs/routes, the system clock, and a new preview operation.
         internal AgentAccessHost(
             CaptureAppModel model,
             Dispatcher dispatcher,
@@ -72,7 +72,9 @@ namespace XMAT.AgentAccess
             Guid? instanceId = null,
             AgentLimits initialLimits = null,
             ICaptureFileInputs summaryInputs = null,
-            TimeProvider timeProvider = null)
+            TimeProvider timeProvider = null,
+            IManagedReplayRouteObserver routeObserver = null,
+            ReplayOperation replayPreview = null)
         {
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(dispatcher);
@@ -88,7 +90,8 @@ namespace XMAT.AgentAccess
             _captureQueries = model.CaptureQueries;
             _queries = new AgentQueryApplication(Runtime, _captureQueries, () => IsAccepting, model.CaptureFileExports);
             _data = new AgentDataApplication(Runtime, model.CaptureInvestigation, () => IsAccepting,
-                model.CaptureFileExports, model, summaryInputs ?? model.CaptureFileInputs, timeProvider);
+                model.CaptureFileExports, model, summaryInputs ?? model.CaptureFileInputs, timeProvider,
+                routeObserver ?? new ManagedReplayRouteObserver(model, dispatcher), replayPreview);
             _scripts = new AgentScriptApplication(Runtime, model.CaptureScripts, () => IsAccepting,
                 model.CaptureFileExports, model.CaptureFileInputs);
             _devices = new AgentDeviceApplication(Runtime, devices ?? model.CaptureDevices, _catalog, () => IsAccepting);

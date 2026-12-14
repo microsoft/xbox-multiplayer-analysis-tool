@@ -234,13 +234,19 @@ namespace XMAT.Operations.Replay
 
         internal TimeSpan EffectiveTimeout => Timeout ?? ReplaySendOptions.DefaultTimeout;
 
-        // How the requests reach the server; never null. Windows authentication needs HTTP/1.1, so a run with it whose
-        // version is chosen automatically asks for exactly HTTP/1.1; one that asked for HTTP/2 only keeps it, and the
-        // operation refuses it (ReplayOperation.WindowsAuthHttp2Code).
-        internal ReplayTransportOptions EffectiveTransport =>
-            Transport is { WindowsAuth: true, HttpVersion: ReplayHttpVersion.Auto }
-                ? Transport with { HttpVersion = ReplayHttpVersion.Http11 }
-                : Transport ?? ReplayTransportOptions.Default;
+        internal ReplayTransportOptions EffectiveTransport
+        {
+            get
+            {
+                ReplayTransportOptions transport = Transport ?? ReplayTransportOptions.Default;
+                ReplayHttpVersion version = EffectiveHttpVersion(transport.HttpVersion, transport.WindowsAuth);
+                return version == transport.HttpVersion ? transport : transport with { HttpVersion = version };
+            }
+        }
+
+        // Windows authentication resolves Auto to HTTP/1.1; explicit HTTP/2 remains a refusal.
+        internal static ReplayHttpVersion EffectiveHttpVersion(ReplayHttpVersion version, bool windowsAuth) =>
+            windowsAuth && version == ReplayHttpVersion.Auto ? ReplayHttpVersion.Http11 : version;
 
         // AllowOriginChange applies to the requests the caller edits: replay never follows a redirect to another origin.
         internal ReplaySendOptions ToSendOptions() =>
@@ -302,6 +308,53 @@ namespace XMAT.Operations.Replay
             Raw != null ? ReplaySource.FromRaw(Raw, RawTextSource ?? CaptureTextSource.Unknown, ProvenanceOrigin) :
             Sequence == null ? ReplaySource.FromDraft(Template) : ReplaySource.FromTemplate(Template, Sequence);
     }
+
+    // Data-only transport intent holds no authority, credential, lease, or opener.
+    internal sealed record ReplayPreviewTransportIntent(
+        ReplayHttpVersion HttpVersion = ReplayHttpVersion.Auto,
+        ReplayConnectTo ConnectTo = null,
+        ReplayProxy Proxy = null,
+        bool ManagedRoute = false,
+        bool ClientCertificate = false,
+        bool WindowsAuth = false)
+    {
+        internal ReplayPreviewTransportIntent Effective =>
+            this with { HttpVersion = ReplayOptions.EffectiveHttpVersion(HttpVersion, WindowsAuth) };
+
+        internal ReplayPreviewConsents Consents =>
+            (ConnectTo != null ? ReplayPreviewConsents.ConnectTo : ReplayPreviewConsents.None) |
+            (Proxy != null ? ReplayPreviewConsents.Proxy : ReplayPreviewConsents.None) |
+            (ManagedRoute ? ReplayPreviewConsents.ManagedProxy : ReplayPreviewConsents.None) |
+            (ClientCertificate ? ReplayPreviewConsents.ClientCertificate : ReplayPreviewConsents.None) |
+            (WindowsAuth ? ReplayPreviewConsents.WindowsAuth : ReplayPreviewConsents.None);
+
+        internal static ReplayPreviewTransportIntent Of(ReplayTransportOptions transport) =>
+            new(
+                transport.HttpVersion,
+                transport.ConnectTo,
+                transport.Proxy,
+                transport.ManagedRoute != null,
+                transport.ClientCertificate != null,
+                transport.WindowsAuth);
+    }
+
+    // Descriptive consent categories confer no authority.
+    [Flags]
+    internal enum ReplayPreviewConsents
+    {
+        None = 0,
+        UnsafeMethod = 1,
+        Raw = 2,
+        ConnectTo = 4,
+        Proxy = 8,
+        ManagedProxy = 16,
+        ClientCertificate = 32,
+        WindowsAuth = 64,
+    }
+
+    // Data-only preview summary contains no request/image/credential/consent capable of sending.
+    internal sealed record ReplayPreviewSummary(
+        int Sends, bool UsesUnsafeMethod, ReplayHttpVersion HttpVersion, ReplayPreviewConsents Consents);
 
     // One send, without its messages. Id numbers the sends of a run from 1, in plan order: every selected request once per
     // iteration, iterations in turn. DeviceId and RequestNumber are null for a composed request. SourceIndex is the

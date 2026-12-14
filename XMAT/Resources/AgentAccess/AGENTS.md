@@ -79,6 +79,11 @@ After MCP connection, discover tool schemas and call `xmat_get_session`. Tools i
    referenced files are never opened, and unknown stays unknown.
    A confirmation that would not fit the session's response limit is withdrawn (`Cancelled`) with `LimitExceeded`;
    that key then returns the withdrawn operation, so ask again with a new key.
+6. `xmat_preview_replay` checks one explicit replay candidate (a whole parsed or raw request, or a record of an owned Web
+   Proxy result, which is always `insufficientProjectedData`) as a send would check it, under the configured global
+   policy only. It sends nothing, resolves no name, loads no credential, never acquires a capture's route and keeps
+   nothing; route, credential and TLS checks stay `deferred` for a real send, and its consents are descriptive only. The
+   command line has no preview or dry-run flag.
 
 SQL remains read-only in Full control. Under redaction, a fresh projected database is created before
 arbitrary SQL; pages, exact value chunks and CSV/JSON exports all read that same projected result.

@@ -341,6 +341,72 @@ Request and mock-response pauses never reach the origin, but at the `OriginRespo
 already received each matching request, and revocation does not undo its effects. For a local test capture,
 `xmat_get_proxy_options` reports `localTestCapture` and offers only `127.0.0.1` as its source address.
 
+### Replay preview
+
+Under the configured global policy, `xmat_preview_replay` checks one replay candidate as a send would check it before
+anything is sent, and sends nothing; a host without that policy has no such tool. It never resolves a name, loads a
+credential, acquires or opens a capture's route, reads a file, a capture or a record's details, or keeps the candidate:
+there is no draft or result to release, and a retry checks again. Its one argument, `request`, holds exactly one source,
+a `route` and optional `options`:
+
+```json
+{ "request": {
+    "candidate": { "parsed": { "method": "GET", "url": "http://127.0.0.1:8080/items/#",
+      "headers": [ { "name": "Accept", "value": "application/json" } ],
+      "body": { "encoding": "utf8", "value": "" }, "sequence": "1-3" } },
+    "options": { "repeat": 2, "unconditional": true },
+    "route": { "kind": "direct" } } }
+```
+
+- `candidate.parsed` is a whole new request: `method`, `url`, `headers` (in order, repeated names kept) and `body`
+  (`encoding` `utf8` or `base64`). An empty header list and an empty body are a request's own; a missing part is refused.
+  A header name or value with a line break or NUL, or a name with `:`, is refused rather than joined. `sequence` is
+  `START-END`, as `xmat compose --sequence` takes it, and only its widest request is checked, never every number.
+- `candidate.raw` is `{targetOrigin, requestBase64, fixContentLength}`: a raw request's bytes and target origin, admitted
+  as `xmat compose --raw` admits them, Fix Content-Length included when asked for (off by default). A raw request takes
+  no sequence, redirects, verification, unconditional edit, proxy, managed route or credential, as with `--raw`.
+- `projectedRecord` is `{resultId, rowOffset, expectedSourceId, expectedSnapshotId, expectedCaptureEpoch}` for a record of
+  this connection's own Web Proxy search or analysis result, with exact-source SummaryRead. A record never holds its
+  request's URL, headers or body, in any data-sharing view or action level, so the reply is always
+  `insufficientProjectedData`, and the record's details are never read. The result's source, snapshot and, when given,
+  capture epoch must be the expected ones, or `SourceChanged`, also for an epoch that the result does not hold. A replay
+  summary's result has no records.
+- `options` are `repeat`, `parallelism`, `timeoutSeconds`, `maxResponseBytes`, `maxRedirects`, `verify`, `verifyDiff`,
+  `unconditional` and `httpVersion` (`auto`, `1.1` or `2`), with replay's own defaults and ranges: 1 and 1 (at most 1,000
+  and 16), 30 seconds (at most 10 minutes), 16 MiB (at most 512 MiB, and `parallelism` times it at most 1 GiB), no
+  redirects (at most 10), no verification, and `auto`, or `1.1` for a raw request; never a capture's or a preference. Out
+  of range gives `replay.options.invalid`. `verifyDiff` alone asks for verification too; with `verify: false` it
+  contradicts it. A supplied candidate has no captured response to compare with, so asking for verification gives
+  `replay.preview.baseline-required` once every other check passed.
+- `route.kind` is `direct`, `connectTo` (with `connectTo`, `IP:PORT`), `explicitProxy` (with `proxy`, `http://HOST[:PORT]`)
+  or `managed` (with `managedCapture`), and a target given for another kind is refused. `clientCertificateConfigured` and
+  `windowsAuthConfigured` (false by default) say that a send would use a client certificate or Windows authentication;
+  neither is ever named, loaded or used.
+- `managedCapture` is `{sourceId, captureId, expectedCaptureRevision, expectedRunId}`: the capture's `id` from
+  `xmat_list_captures` and the source that holds it, which needs exact-source SummaryRead. Its route is observed on this
+  host only, never another instance's: `available`, `staleRun` (a current route of another run than `expectedRunId`),
+  `unavailable` (stopped, read-only or not a Web Proxy capture), `ineligibleListener` or `unobservable`. It is observed
+  again before the reply; a capture that changed meanwhile, such as a new run, gives `SourceChanged`. An observation is
+  neither a lease nor permission to send.
+
+The reply holds `state`: `previewed`, `invalid` with a fixed replay `code`, or `insufficientProjectedData`. It also holds
+`sends` (every send, repeats included); `sequence` (`start`, `end`, `width`, `count`); `unsafeMethod`; `originChange` and
+`verification.baseline`, `notApplicable` for a supplied candidate, which inherits neither, and `unknown` for a record;
+`requiredConsents` (`unsafeMethod`, `raw`, `connectTo`, `proxy`, `managedProxy`, `clientCertificate`, `windowsAuth`), what
+a send would need consent for, never a consent; `undeterminedChecks`, what a record cannot settle; the HTTP version,
+redirects, timeout and response limit that a send would use; `body` (`encoding`, the decoded body's or the raw request's
+entity `bytes`, and whether the request was supplied whole); `route` with its `observation`; `binding`, the candidate's
+kind or the record's checked references; and `executionChecks`: `routeBinding`, `selfLoop`, `credentials` and
+`tlsNetworkReachability`, each `deferred`, `unobservable` or `notApplicable`, never passed, because only a send can check
+them. A reply never holds the method, URL, headers, body, target or a hash of any of them.
+
+A request of another shape (an unknown, repeated or null required member, another type, an unsupported value, a number
+out of range or a malformed GUID) gives `InvalidRequest`. A method over 64 characters, a URL over 64 Ki characters, more
+than 256 headers or 256 KiB of header text, a body over 256 KiB decoded, or a raw request over 256 KiB as it would be
+sent gives `LimitExceeded`. A preview takes at most 60 seconds, or the session's query timeout when that is shorter
+(`QueryTimeout`), and every reply, errors included, is counted as complete JSON-RPC output against the session's response
+limit and never more than 1 MiB.
+
 ## Tool categories, paging and ownership
 
 After connecting, call `xmat_get_session` and discover the server's live schemas. The MCP schema is
@@ -354,6 +420,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Search and analyze evidence | `xmat_search_captures`, `xmat_get_data_page`, `xmat_get_data_details`, `xmat_run_analysis`, `xmat_get_finding_evidence` |
 | Preview AutoResponder match order and action offline | `xmat_preview_autoresponder` |
 | Read recorded replay results | `xmat_open_replay_summary`, `xmat_get_data_page` (section `ReplayResults`), `xmat_release_data_result` |
+| Check a replay candidate without sending it | `xmat_preview_replay` |
 | Inspect the breakpoint pauses of a local test capture | `xmat_get_breakpoints` |
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
