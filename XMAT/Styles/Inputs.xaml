@@ -254,7 +254,11 @@
                     <Grid>
                         <Border x:Name="Bd" Background="{TemplateBinding Background}"
                                 Padding="4,2" SnapsToDevicePixels="True">
-                            <ContentPresenter/>
+                            <ContentPresenter>
+                                <ContentPresenter.Resources>
+                                    <Style TargetType="TextBlock"/>
+                                </ContentPresenter.Resources>
+                            </ContentPresenter>
                         </Border>
                         <Border x:Name="HoverOutline" BorderThickness="1" Visibility="Collapsed"
                                 BorderBrush="{DynamicResource HoverOutlineBrush}" IsHitTestVisible="False"/>

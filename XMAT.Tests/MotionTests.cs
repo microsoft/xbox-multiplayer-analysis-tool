@@ -99,7 +99,23 @@ namespace XMAT.Tests
                 window.DataContext = model;
                 var announced = new List<UIElement>();
                 void Announced(UIElement element) => announced.Add(element);
+                var shown = new Stopwatch();
+                var skeletonProperty = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+                    CaptureAnalysisControl.ShowsSkeletonProperty, typeof(CaptureAnalysisControl));
+                void SkeletonChanged(object sender, EventArgs args)
+                {
+                    if (view.ShowsSkeleton)
+                    {
+                        shown.Restart();
+                    }
+                    else
+                    {
+                        shown.Stop();
+                    }
+                }
+
                 LiveRegion.Announced += Announced;
+                skeletonProperty.AddValueChanged(view, SkeletonChanged);
                 try
                 {
                     MotionSettings.Current.Override = true;
@@ -130,7 +146,6 @@ namespace XMAT.Tests
                     run.IsProcessing = true;
                     PumpUntil(() => skeleton.IsVisible, TimeSpan.FromSeconds(5));
                     Assert.True(clock.Elapsed >= TimeSpan.FromMilliseconds(250), $"Shown after {clock.Elapsed}");
-                    var shown = Stopwatch.StartNew();
                     Assert.Equal(Visibility.Hidden, results.Visibility);
                     Assert.Equal(Localization.GetLocalizedString("ANALYSIS_LOADING"), label.Text);
                     var peer = Assert.Single(new FrameworkElementAutomationPeer(skeleton).GetChildren());
@@ -141,7 +156,6 @@ namespace XMAT.Tests
                     // Once processing ends, it stays up long enough not to flash, then the results fade in.
                     run.IsProcessing = false;
                     WpfTestHost.Pump();
-                    Assert.True(skeleton.IsVisible);
                     PumpUntil(() => !skeleton.IsVisible, TimeSpan.FromSeconds(5));
                     Assert.True(shown.Elapsed >= TimeSpan.FromMilliseconds(300), $"Hidden after {shown.Elapsed}");
                     Assert.Equal(Visibility.Visible, results.Visibility);
@@ -162,6 +176,7 @@ namespace XMAT.Tests
                     LookState.Current.IsNewLook = true;
                     MotionSettings.Current.Override = null;
                     LiveRegion.Announced -= Announced;
+                    skeletonProperty.RemoveValueChanged(view, SkeletonChanged);
                     window.DataContext = null;
                 }
             });

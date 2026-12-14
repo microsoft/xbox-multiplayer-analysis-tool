@@ -81,5 +81,15 @@ namespace XMAT.Tests
             Assert.False(CaptureSearch.Parse("   ").IsActive);
             Assert.True(CaptureSearch.Parse("-telemetry").IsActive);
         }
+
+        [Fact]
+        public void TooManyProcessSelectors_AreReportedInsteadOfThrowing()
+        {
+            string[] terms = Enumerable.Range(0, 65).Select(index => $"process:game{index}").ToArray();
+            Assert.Empty(CaptureSearch.Parse(string.Join(" ", terms.Take(64))).Problems);
+            Assert.Equal("Search supports at most 64 included and 64 excluded processes",
+                Assert.Single(CaptureSearch.Parse(string.Join(" ", terms)).Problems));
+            Assert.Empty(CaptureSearch.Parse(string.Join(" ", Enumerable.Repeat(terms[0], 65))).Problems);
+        }
     }
 }

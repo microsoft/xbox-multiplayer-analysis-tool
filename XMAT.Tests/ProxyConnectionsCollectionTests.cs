@@ -71,6 +71,21 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void FilterRevisionChangesForRecordAndProcessUpdates()
+        {
+            var model = new ProxyConnectionModel(new Record(rowId: 1, requestNumber: 9, connectionId: 1000));
+            int revision = model.FilterRevision;
+            model.UpdateFromDataRecord(new Record(rowId: 1, requestNumber: 9, connectionId: 1000, status: "500"));
+            Assert.NotEqual(revision, model.FilterRevision);
+            revision = model.FilterRevision;
+            var changed = new List<string>();
+            model.PropertyChanged += (_, args) => changed.Add(args.PropertyName);
+            model.SetClientProcess(new ClientProcessInfo("game.exe", 123, null, ClientProcessStatus.Local));
+            Assert.NotEqual(revision, model.FilterRevision);
+            Assert.Contains(nameof(ProxyConnectionModel.FilterRevision), changed);
+        }
+
+        [Fact]
         public void UpdateBeforeAddSnapshotCannotDowngradeResolvedProcess()
         {
             var connections = new ProxyConnectionsCollection();

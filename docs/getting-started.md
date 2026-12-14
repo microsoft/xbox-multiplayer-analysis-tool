@@ -153,7 +153,7 @@ which the link above the topics opens.
 ## Keyboard and screen readers
 
 - **Ctrl+F4** or **Ctrl+W** closes the selected capture or analysis tab.
-- **Ctrl+Shift+Page Up** and **Ctrl+Shift+Page Down** move the selected capture tab
+- With **New look** on, **Ctrl+Shift+Page Up** and **Ctrl+Shift+Page Down** move the selected capture tab
   one place left or right, and screen readers announce its new position.
 - A table is one Tab stop. The arrow keys move between its rows and cells, and
   **Tab** moves on to the next control, stopping first at any buttons in the

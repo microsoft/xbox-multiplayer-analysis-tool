@@ -25,9 +25,8 @@ namespace XMAT.WebServiceCapture
                 ? row.State.HasFlag(ProcessRowState.Included)
                 : _processMatcher.Matches(model.ClientProcess);
 
-        // Live filtering re-evaluates one row when a property its filter reads changes: its process while a process filter
-        // is set, and also its status, host, path and method while a search is. It is on only while one of them is set,
-        // and only on the grid's own view.
+        // A single revision tracks changes to any field the process filter or search reads, so WPF needs only one
+        // live-filtering binding per row.
         private void SetLiveFiltering(bool process, bool search)
         {
             ListCollectionView view = _connectionsView;
@@ -35,16 +34,7 @@ namespace XMAT.WebServiceCapture
             {
                 return;
             }
-            string[] searched =
-            {
-                nameof(ProxyConnectionModel.Status), nameof(ProxyConnectionModel.Host), nameof(ProxyConnectionModel.Path),
-                nameof(ProxyConnectionModel.Method),
-            };
-            Set(nameof(ProxyConnectionModel.ClientProcess), process || search);
-            foreach (string property in searched)
-            {
-                Set(property, search);
-            }
+            Set(nameof(ProxyConnectionModel.FilterRevision), process || search);
             bool live = process || search;
             if (view.IsLiveFiltering != live)
             {

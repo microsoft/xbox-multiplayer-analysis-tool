@@ -597,6 +597,7 @@ namespace XMAT.Tests
                 var owned = Assert.IsAssignableFrom<ICollectionViewLiveShaping>(grid.ItemsSource);
                 Assert.NotSame(shared, owned);
                 Assert.True(owned.IsLiveFiltering);
+                Assert.Equal(new[] { nameof(ProxyConnectionModel.FilterRevision) }, owned.LiveFilteringProperties);
 
                 view.DataContext = null;
                 WpfTestHost.Pump();

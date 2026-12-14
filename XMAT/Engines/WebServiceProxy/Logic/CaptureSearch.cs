@@ -171,13 +171,35 @@ namespace XMAT.WebServiceCapture
                         _methods.Add(value, hide);
                         break;
                     case "process" when TryProcessSelector(value, out string selector):
-                        (hide ? _hiddenProcesses : _processes).Add(selector);
+                        if (!AddProcessSelector(selector, hide))
+                        {
+                            _problems.Add(Localization.GetLocalizedString("CAPTURE_SEARCH_PROCESS_LIMIT", ProcessFilter.MaximumSelectors));
+                        }
+
                         break;
                     default:
                         _problems.Add(Localization.GetLocalizedString("CAPTURE_SEARCH_PROBLEM_" + name.ToUpperInvariant(), value));
                         break;
                 }
             }
+        }
+
+        private bool AddProcessSelector(string selector, bool hide)
+        {
+            List<string> selectors = hide ? _hiddenProcesses : _processes;
+            if (selectors.Contains(selector, StringComparer.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            selectors.Add(selector);
+            if (ProcessFilter.Parse(_processes, _hiddenProcesses).Succeeded)
+            {
+                return true;
+            }
+
+            selectors.RemoveAt(selectors.Count - 1);
+            return false;
         }
 
         // A process selector as the Process filter reads it: a process ID, a name with *, or a name it contains.

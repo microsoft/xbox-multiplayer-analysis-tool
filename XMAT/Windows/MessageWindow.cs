@@ -432,13 +432,21 @@ namespace XMAT
             DispatcherOperation<MessageBoxResult> operation = dispatcher.InvokeAsync(
                 () => ShowOnUiThread(owner, text, caption, button, icon, defaultResult, labels, details),
                 DispatcherPriority.Send);
-            if (operation.Wait(UiStartTimeout) == DispatcherOperationStatus.Pending && operation.Abort())
+            try
+            {
+                if (operation.Wait(UiStartTimeout) == DispatcherOperationStatus.Pending && operation.Abort())
+                {
+                    return ShowWindowsMessageBox(null, text, caption, button, icon, defaultResult);
+                }
+
+                operation.Wait();
+            }
+            catch (OperationCanceledException) when (operation.Status == DispatcherOperationStatus.Aborted)
             {
                 return ShowWindowsMessageBox(null, text, caption, button, icon, defaultResult);
             }
 
             // An exception that goes on from the UI thread's window goes on here.
-            operation.Wait();
             return operation.Status == DispatcherOperationStatus.Completed
                 ? operation.Task.GetAwaiter().GetResult()
                 : ShowWindowsMessageBox(null, text, caption, button, icon, defaultResult);

@@ -420,6 +420,7 @@
 	"CAPTURE_SEARCH_COUNT": "{0} of {1}",
 	"CAPTURE_SEARCH_PROBLEM_STATUS": "status:{0} isn't a status",
 	"CAPTURE_SEARCH_PROBLEM_PROCESS": "process:{0} isn't a process",
+	"CAPTURE_SEARCH_PROCESS_LIMIT": "Search supports at most {0} included and {0} excluded processes",
 	"A11Y_SCRIPT_EDITOR_HELP": "Tab inserts spaces. Press Ctrl+Tab to move to the next control.",
 	"A11Y_BLOCK_ENTRY_NAME": "Host, IP address or pattern to block",
 	"A11Y_BYPASS_ENTRY_NAME": "Host, IP address or pattern to bypass",

@@ -45,14 +45,14 @@
              the original look keeps them side by side. -->
         <Grid Grid.Row="1">
             <Grid.RowDefinitions>
-                <RowDefinition Height="{app:Look New=2*, Original=*}"/>
+                <RowDefinition x:Name="MessagesRow" Height="{app:Look New=2*, Original=*}"/>
                 <RowDefinition Height="{app:Look New=12, Original=0}"/>
-                <RowDefinition Height="{app:Look New=3*, Original=0}"/>
+                <RowDefinition x:Name="PayloadRow" Height="{app:Look New=3*, Original=0}"/>
             </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="{app:Look New=*, Original=2*}"/>
+                <ColumnDefinition x:Name="MessagesColumn" Width="{app:Look New=*, Original=2*}"/>
                 <ColumnDefinition Width="{app:Look New=0, Original=4}"/>
-                <ColumnDefinition Width="{app:Look New=0, Original=3*}"/>
+                <ColumnDefinition x:Name="PayloadColumn" Width="{app:Look New=0, Original=3*}"/>
             </Grid.ColumnDefinitions>
 
             <DataGrid x:Name="MessagesGrid" Grid.Row="0" Grid.Column="0"

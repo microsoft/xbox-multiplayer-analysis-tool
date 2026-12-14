@@ -19,6 +19,7 @@ namespace XMAT.Tests.HeadlessParity
             CapabilityKeys.Click(CaptureViewXaml, "ApplyProcessFilter_Click"),
             CapabilityKeys.Click(CaptureViewXaml, "HideSvchost_Click"),
             CapabilityKeys.Click(CaptureViewXaml, "ShowAllProcesses_Click"),
+            CapabilityKeys.Click(CaptureViewXaml, "ClearFilters_Click"),
             CapabilityKeys.Command(ProxyCommands + "ShowOnlyProcess"),
             CapabilityKeys.Command(ProxyCommands + "HideProcess"),
             CapabilityKeys.Command(ProxyCommands + "ShowAllProcesses"),

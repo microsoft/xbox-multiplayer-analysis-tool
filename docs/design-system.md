@@ -1,5 +1,7 @@
 # Design system
 
+[Back to README](../README.md)
+
 XMAT's views take their colors from a small set of named roles, so that every view looks consistent in the Light,
 Dark and High Contrast themes and a color can be changed in one place. Their controls take their styles from one file
 per component. Tests in `XMAT.Tests/DesignSystem` and `XMAT.Tests/HighContrastThemeTests.cs` check the rules on this
@@ -32,7 +34,7 @@ Colors come in three layers:
 2. **The palette**, in [`XMAT/Themes/Palette.xaml`](../XMAT/Themes/Palette.xaml), generated from the base colors. Each
    base color becomes a ramp of steps from light to dark: `Gray1` (white) to `Gray16`, and `Blue1` to `Blue12`, and so
    on. Each base color is one of the steps of its ramp, such as `Blue8`.
-3. **Roles**, in `XMAT/Themes/LightTheme.xaml`, `DarkTheme.xaml` and `HighContrastTheme.xaml`: 31 named uses, such as
+3. **Roles**, in `XMAT/Themes/LightTheme.xaml`, `DarkTheme.xaml` and `HighContrastTheme.xaml`: 32 named uses, such as
    `TextPrimaryBrush` or `SurfacePanelBrush`. The Light and Dark themes give each role a palette step; the High
    Contrast theme gives it a Windows system color, so it follows the user's contrast theme.
 

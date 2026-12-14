@@ -190,6 +190,33 @@ namespace XMAT.Tests
         }
 
         [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void SelectedDropdownTextInheritsItsItemForeground(bool newLook)
+        {
+            _application.Run(window =>
+            {
+                ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                window.Resources = look;
+                var combo = new ComboBox { ItemsSource = new[] { "Light", "Dark" }, SelectedIndex = 1 };
+                WpfTestHost.Show(window, combo);
+                combo.IsDropDownOpen = true;
+                try
+                {
+                    WpfTestHost.Pump();
+                    var item = (ComboBoxItem)combo.ItemContainerGenerator.ContainerFromIndex(1);
+                    var text = Assert.Single(Descendants(item).OfType<TextBlock>());
+                    Assert.Equal(((SolidColorBrush)item.Foreground).Color, ((SolidColorBrush)text.Foreground).Color);
+                }
+                finally
+                {
+                    combo.IsDropDownOpen = false;
+                }
+            });
+        }
+
+        [Theory]
         [InlineData("Light")]
         [InlineData("Dark")]
         public void ScriptEditorButtons_EnabledTextMeetsMinimumContrast(string theme)

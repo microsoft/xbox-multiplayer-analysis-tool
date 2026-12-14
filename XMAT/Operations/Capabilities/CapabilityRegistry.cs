@@ -262,6 +262,7 @@ namespace XMAT.Operations.Capabilities
                     Click(CaptureViewXaml, "ApplyProcessFilter_Click"),
                     Click(CaptureViewXaml, "HideSvchost_Click"),
                     Click(CaptureViewXaml, "ShowAllProcesses_Click"),
+                    Click(CaptureViewXaml, "ClearFilters_Click"),
                     Command(ProxyCommandsPrefix + "ShowOnlyProcess"),
                     Command(ProxyCommandsPrefix + "HideProcess"),
                     Command(ProxyCommandsPrefix + "ShowAllProcesses"),
@@ -649,8 +650,7 @@ namespace XMAT.Operations.Capabilities
                     Click(TrafficOverviewXaml, "Hide_Click"),
                     Click(TrafficOverviewXaml, "Show_Click"),
                     Preference("XMAT.Models.AppPreferencesModel", "ShowTrafficOverview"),
-                    // Clear filters only changes what the capture views show.
-                    Click(CaptureViewXaml, "ClearFilters_Click"),
+                    // The network trace's Clear filters only changes what its view shows.
                     Click(NetworkTraceViewXaml, "ClearFilters_Click"),
                 }),
             Capability.GuiOnly(

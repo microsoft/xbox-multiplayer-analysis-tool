@@ -62,7 +62,7 @@ namespace XMAT
             {
                 SelectedDeviceType = DeviceType.XboxConsole;
                 SelectedDeviceKind = CaptureDeviceKind.XboxConsole;
-                SelectedDeviceName = ConsoleIpOrHostname.Text;
+                SelectedDeviceName = ConsoleIpOrHostname.Text.Trim();
             }
             else if (DefaultConsole.IsChecked.GetValueOrDefault())
             {

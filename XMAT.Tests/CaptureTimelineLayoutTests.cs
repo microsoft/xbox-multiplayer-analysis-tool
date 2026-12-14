@@ -11,6 +11,18 @@ namespace XMAT.Tests
 {
     public class CaptureTimelineLayoutTests
     {
+        [Fact]
+        public void VolumeSelectionFindsRequestsByInstant()
+        {
+            DateTime first = new(2026, 11, 1, 8, 30, 0, DateTimeKind.Utc);
+            DateTime second = first.AddHours(1);
+            var before = Create(1, first.ToLocalTime());
+            var after = Create(2, second.ToLocalTime());
+            var layout = new CaptureTimelineLayout();
+            layout.Reset([before, after]);
+            Assert.Same(after, layout.FirstRequestBetween(second, second.AddSeconds(1)));
+        }
+
         private readonly ITestOutputHelper _output;
 
         public CaptureTimelineLayoutTests(ITestOutputHelper output) => _output = output;

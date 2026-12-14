@@ -5,6 +5,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture
 {
@@ -94,9 +95,9 @@ namespace XMAT.WebServiceCapture
             internal double Average(int index, int total) => (double)total / (EndOf(index) - StartOf(index));
         }
 
-        internal static long SecondOf(DateTime time) => time.Ticks / TimeSpan.TicksPerSecond;
+        internal static long SecondOf(DateTime time) => ProxyConnectionModel.InstantOf(time).Ticks / TimeSpan.TicksPerSecond;
 
-        internal static DateTime TimeOf(long second) => new(second * TimeSpan.TicksPerSecond);
+        internal static DateTime TimeOf(long second) => new(second * TimeSpan.TicksPerSecond, DateTimeKind.Utc);
 
         internal int CountAt(long second) => _counts.TryGetValue(second, out var count) ? count : 0;
 

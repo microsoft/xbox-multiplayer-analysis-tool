@@ -19,8 +19,6 @@ namespace XMAT.Tests
     [Collection(CaptureUiApplicationCollection.Name)]
     public class NewCaptureWindowTests
     {
-        private const string DefaultConsoleAddress = "192.168.1.30";
-
         private readonly CaptureUiApplicationFixture _application;
 
         public NewCaptureWindowTests(CaptureUiApplicationFixture application) => _application = application;
@@ -192,6 +190,15 @@ namespace XMAT.Tests
                 Assert.Equal(Visibility.Collapsed, window.AddressErrorOutline.Visibility);
                 Assert.Equal(Visibility.Visible, window.AddressValidIcon.Visibility);
 
+                foreach (string invalid in new[] { "192.168.1", "fe80::1", "192.168.1.20:4600", "http://devkit" })
+                {
+                    window.AddressBox.Text = invalid;
+                    Assert.False(window.AddButton.IsEnabled);
+                }
+
+                window.AddressBox.Text = " 192.168.1.20 ";
+                Assert.True(window.AddButton.IsEnabled);
+
                 window.AddressBox.Text = string.Empty;
                 Assert.False(window.AddButton.IsEnabled);
                 Assert.Equal(Visibility.Collapsed, window.AddressValidIcon.Visibility);
@@ -223,7 +230,7 @@ namespace XMAT.Tests
         [Theory]
         [InlineData("ThisPc", false, DeviceType.LocalPC, "Local PC", CaptureType.WebProxy, CaptureDeviceKind.LocalPC)]
         [InlineData("ThisPc", true, DeviceType.LocalPC, "Local PC", CaptureType.NetworkTrace, CaptureDeviceKind.LocalPC)]
-        [InlineData("DefaultConsole", true, DeviceType.XboxConsole, DefaultConsoleAddress, CaptureType.NetworkTrace, CaptureDeviceKind.DefaultXboxConsole)]
+        [InlineData("DefaultConsole", true, DeviceType.XboxConsole, null, CaptureType.NetworkTrace, CaptureDeviceKind.DefaultXboxConsole)]
         [InlineData("ConsoleByAddress", false, DeviceType.XboxConsole, "devkit07", CaptureType.WebProxy, CaptureDeviceKind.XboxConsole)]
         [InlineData("GenericDevice", false, DeviceType.GenericProxyDevice, "Generic Device", CaptureType.WebProxy, CaptureDeviceKind.GenericProxyDevice)]
         [InlineData("HandheldOrRemotePc", false, DeviceType.GenericProxyDevice, "Windows Handheld or Remote Windows Device", CaptureType.WebProxy, CaptureDeviceKind.WindowsHandheldOrRemoteDevice)]
@@ -248,22 +255,6 @@ namespace XMAT.Tests
                 Assert.Equal(capture, window.SelectedCaptureType);
                 Assert.Equal(new CaptureDeviceRequest(kind, capture,
                     kind == CaptureDeviceKind.XboxConsole ? name : null), ((INewCaptureDialog)window).Request);
-            });
-        }
-
-        [Fact]
-        public void AddCapture_WithoutADefaultConsole_Fails()
-        {
-            _application.Run(_ =>
-            {
-                (bool? added, NewCaptureWindow window) = ShowDialog(window =>
-                {
-                    window.DefaultConsoleCard.IsChecked = true;
-                    Click(window.AddButton);
-                }, defaultConsoleAddress: () => string.Empty);
-
-                Assert.False(added);
-                Assert.Equal(AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole, window.Result);
             });
         }
 
@@ -363,11 +354,11 @@ namespace XMAT.Tests
         }
         private static string Text(string key) => Localization.GetLocalizedString(key);
 
-        private static NewCaptureWindow CreateWindow(bool gdkInstalled, Func<string> defaultConsoleAddress)
+        private static NewCaptureWindow CreateWindow(bool gdkInstalled)
         {
             ResourceDictionary look = ThemeManager.CreateLook(newLook: true);
             ThemeManager.LoadTheme(look, "Light", newLook: true, highContrast: false);
-            return new NewCaptureWindow(gdkInstalled, defaultConsoleAddress ?? (() => DefaultConsoleAddress))
+            return new NewCaptureWindow(gdkInstalled)
             {
                 WindowStartupLocation = WindowStartupLocation.Manual,
                 Left = -12000,
@@ -379,7 +370,7 @@ namespace XMAT.Tests
 
         private static void WithWindow(bool gdkInstalled, Action<NewCaptureWindow> test)
         {
-            NewCaptureWindow window = CreateWindow(gdkInstalled, null);
+            NewCaptureWindow window = CreateWindow(gdkInstalled);
             window.Show();
             try
             {
@@ -394,9 +385,9 @@ namespace XMAT.Tests
 
         // Shows the dialog as New Capture does, runs CHOOSE in it, and returns what ShowDialog returned.
         private static (bool? Added, NewCaptureWindow Window) ShowDialog(
-            Action<NewCaptureWindow> choose, Func<string> defaultConsoleAddress = null)
+            Action<NewCaptureWindow> choose)
         {
-            NewCaptureWindow window = CreateWindow(gdkInstalled: true, defaultConsoleAddress);
+            NewCaptureWindow window = CreateWindow(gdkInstalled: true);
             Exception failure = null;
             window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(() =>
             {

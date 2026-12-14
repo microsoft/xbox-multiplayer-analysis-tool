@@ -33,6 +33,7 @@ namespace XMAT
 
         private bool _allNoneProcessing = false;
         private bool _ignoreIsCheckedEvent = false;
+        private IEnumerable _lastItemsSource;
 
         public static readonly RoutedEvent FiltersChangedEvent = EventManager.RegisterRoutedEvent(
             "FiltersChanged", RoutingStrategy.Bubble, typeof(RoutedEventHandler), typeof(CheckBoxFilters));
@@ -457,9 +458,14 @@ namespace XMAT
                 CollectionChangedEventManager.AddHandler(newValues, filters.Values_CollectionChanged);
             }
 
-            // A list that replaces another holds new values, so in the new look the values picked before don't carry over:
-            // the filter turns off.
-            if (e.OldValue != null && LookState.Current.IsNewLook && filters.IsFilterEnabled)
+            bool replaced = e.NewValue != null && filters._lastItemsSource != null &&
+                !ReferenceEquals(e.NewValue, filters._lastItemsSource);
+            if (e.NewValue != null)
+            {
+                filters._lastItemsSource = (IEnumerable)e.NewValue;
+            }
+
+            if (replaced && LookState.Current.IsNewLook && filters.IsFilterEnabled)
             {
                 filters.ShowAll();
             }

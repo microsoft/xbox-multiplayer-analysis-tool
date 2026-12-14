@@ -23,6 +23,21 @@ namespace XMAT.Tests
     [Collection(CaptureUiApplicationCollection.Name)]
     public class CaptureVolumeViewTests
     {
+        [Fact]
+        public void VolumeBucketsUseInstantsRatherThanLocalClockTicks()
+        {
+            DateTime utc = new(2026, 11, 1, 8, 30, 0, DateTimeKind.Utc);
+            DateTime later = utc.AddHours(1);
+            var series = new CaptureVolumeSeries();
+            series.Add(utc.ToLocalTime());
+            series.Add(later.ToLocalTime());
+
+            Assert.Equal(1, series.CountAt(CaptureVolumeSeries.SecondOf(utc)));
+            Assert.Equal(1, series.CountAt(CaptureVolumeSeries.SecondOf(later)));
+            Assert.Equal(3600, series.LastSecond - series.FirstSecond);
+            Assert.Equal(utc, CaptureVolumeSeries.TimeOf(CaptureVolumeSeries.SecondOf(utc)));
+        }
+
         private const string KeyboardHelp = ". The connections list shows the same requests and works with the keyboard.";
         private readonly CaptureUiApplicationFixture _application;
 

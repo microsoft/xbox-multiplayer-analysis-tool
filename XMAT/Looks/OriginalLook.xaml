@@ -278,6 +278,9 @@
     </Style>
 
     <Style TargetType="ListBox">
+        <Style.Resources>
+            <Style TargetType="TextBlock"/>
+        </Style.Resources>
         <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource PrimaryForegroundBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
@@ -375,7 +378,11 @@
                 <ControlTemplate TargetType="ComboBoxItem">
                     <Border x:Name="Bd" Background="{TemplateBinding Background}"
                             Padding="4,2" SnapsToDevicePixels="True">
-                        <ContentPresenter/>
+                        <ContentPresenter>
+                            <ContentPresenter.Resources>
+                                <Style TargetType="TextBlock"/>
+                            </ContentPresenter.Resources>
+                        </ContentPresenter>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsHighlighted" Value="True">
@@ -392,6 +399,9 @@
     </Style>
 
     <Style TargetType="TreeView">
+        <Style.Resources>
+            <Style TargetType="TextBlock"/>
+        </Style.Resources>
         <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource PrimaryForegroundBrush}"/>
     </Style>

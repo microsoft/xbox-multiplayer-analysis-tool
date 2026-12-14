@@ -62,8 +62,18 @@ namespace XMAT.WebServiceCapture
             AutomationProperties.SetName(MessagesSplitter, Localization.GetLocalizedString("A11Y_SPLITTER_MESSAGES"));
             AutomationProperties.SetName(PayloadJsonTree, Localization.GetLocalizedString("A11Y_JSON_TREE"));
             DataGridColumnInfo.SetDescription(MessagesGrid.Columns[1], Localization.GetLocalizedString("A11Y_COLUMN_REQUEST_NUMBER"));
+            PropertyChangedEventManager.AddHandler(LookState.Current, LookStateChanged, nameof(LookState.IsNewLook));
             Loaded += (_, _) => StartPreviews();
             Unloaded += (_, _) => StopPreview();
+        }
+
+        private void LookStateChanged(object sender, PropertyChangedEventArgs e)
+        {
+            bool newLook = LookState.Current.IsNewLook;
+            MessagesRow.Height = new GridLength(newLook ? 2 : 1, GridUnitType.Star);
+            PayloadRow.Height = newLook ? new GridLength(3, GridUnitType.Star) : new GridLength(0);
+            MessagesColumn.Width = new GridLength(newLook ? 1 : 2, GridUnitType.Star);
+            PayloadColumn.Width = newLook ? new GridLength(0) : new GridLength(3, GridUnitType.Star);
         }
 
         // Runs this view's previews (BodyPreviewPipeline.Runner); tests replace it to decide when previews complete.

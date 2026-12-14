@@ -4,6 +4,7 @@
 
 using System.Drawing;
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
@@ -934,6 +935,7 @@ namespace XMAT.Tests
                 button.IsChecked = true;
                 WpfTestHost.Pump();
                 Assert.True(host.OverflowPopup.IsOpen);
+                Assert.True(((CheckBoxFilters)view.FindName("StatusFilters")).IsFilterEnabled);
                 Assert.False(host.OverflowPopup.Child.IsAncestorOf(indicator));
                 Assert.False(host.OverflowPopup.Child.IsAncestorOf(showAll));
                 Assert.True(host.OverflowPopup.Child.IsAncestorOf(clear));
@@ -941,6 +943,7 @@ namespace XMAT.Tests
                 Assert.True(indicator.IsVisible);
                 button.IsChecked = false;
                 WpfTestHost.Pump();
+                Assert.True(((CheckBoxFilters)view.FindName("StatusFilters")).IsFilterEnabled);
 
                 status.IsChecked = false;
                 controller.SetProcessFilter(ProcessFilterSpec.Empty);
@@ -1032,6 +1035,22 @@ namespace XMAT.Tests
                 Assert.Equal(new[] { failed }, grid.Items.OfType<ProxyConnectionModel>());
                 Assert.Equal("1 of 3", search.Summary);
                 Assert.Equal(new[] { failed.RowKey }, view.ExportSelection(selectedOnly: false).Keys);
+                var liveFiltering = Assert.IsAssignableFrom<ICollectionViewLiveShaping>(grid.ItemsSource);
+                Assert.Equal(new[] { nameof(ProxyConnectionModel.FilterRevision) }, liveFiltering.LiveFilteringProperties);
+
+                LookState.Current.IsNewLook = false;
+                try
+                {
+                    WpfTestHost.Pump();
+                    Assert.False(search.IsVisible);
+                    Assert.Equal(3, grid.Items.Count);
+                    Assert.Null(view.ExportSelection(selectedOnly: false).Keys);
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = true;
+                    WpfTestHost.Pump();
+                }
 
                 search.Text = "status:abc";
                 view.ApplySearch();
@@ -1051,6 +1070,33 @@ namespace XMAT.Tests
                 Assert.True(filters.IsOverflowing);
                 Assert.True(search.IsVisible);
                 Assert.InRange(search.ActualWidth, 200, 360);
+            });
+        }
+
+        [Fact]
+        public void SearchRefiltersWhenARecordedStatusChanges()
+        {
+            _application.Run(window =>
+            {
+                var controller = Controller();
+                var row = CaptureTimelineTestData.Create(1, status: "200");
+                controller.ProxyConnections.Add(row);
+                var view = View(controller);
+                ShowAt(window, view, 1600);
+                var search = (SearchBox)view.FindName("SearchBox");
+                var grid = (DataGrid)view.FindName("ConnectionList");
+                search.Text = "status:5xx";
+                view.ApplySearch();
+                WpfTestHost.Pump();
+                Assert.Empty(grid.Items.OfType<ProxyConnectionModel>());
+
+                CaptureTimelineTestData.Update(row, status: "503");
+                WpfTestHost.Pump();
+                Assert.Equal(new[] { row }, grid.Items.OfType<ProxyConnectionModel>());
+
+                CaptureTimelineTestData.Update(row, status: "200");
+                WpfTestHost.Pump();
+                Assert.Empty(grid.Items.OfType<ProxyConnectionModel>());
             });
         }
 

@@ -72,7 +72,7 @@ namespace XMAT
             };
         }
 
-        // Summarizes ROWS, the ProxyConnectionModel rows a table shows. NOW is the local time, like the rows' request times.
+        // Summarizes ROWS, the ProxyConnectionModel rows a table shows.
         internal static TrafficSummary Compute(IEnumerable rows, bool capturing, DateTime now, int maxPoints)
         {
             if (rows == null)
@@ -102,7 +102,7 @@ namespace XMAT
 
                 if (row.RequestTime != DateTime.MinValue)
                 {
-                    long second = row.RequestTime.Ticks / TimeSpan.TicksPerSecond;
+                    long second = ProxyConnectionModel.InstantOf(row.RequestTime).Ticks / TimeSpan.TicksPerSecond;
                     seconds[second] = seconds.GetValueOrDefault(second) + 1;
                     first = Math.Min(first, second);
                     last = Math.Max(last, second);
@@ -112,7 +112,7 @@ namespace XMAT
             int? lastSecondCount = null;
             if (capturing)
             {
-                last = now.Ticks / TimeSpan.TicksPerSecond - 1;
+                last = ProxyConnectionModel.InstantOf(now).Ticks / TimeSpan.TicksPerSecond - 1;
                 lastSecondCount = seconds.GetValueOrDefault(last);
             }
 

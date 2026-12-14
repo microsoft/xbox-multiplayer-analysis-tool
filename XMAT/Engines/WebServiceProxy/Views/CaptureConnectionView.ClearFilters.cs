@@ -46,6 +46,14 @@ namespace XMAT.WebServiceCapture
             UpdateActiveFilterCount();
         }
 
-        private void LookState_Changed(object sender, PropertyChangedEventArgs e) => UpdateClearFilters();
+        private void LookState_Changed(object sender, PropertyChangedEventArgs e)
+        {
+            if (!LookState.Current.IsNewLook && SearchBox != null && !string.IsNullOrEmpty(SearchBox.Text))
+            {
+                SearchBox.Clear();
+            }
+
+            UpdateClearFilters();
+        }
     }
 }

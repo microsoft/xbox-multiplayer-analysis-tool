@@ -328,6 +328,38 @@ namespace XMAT.Tests
             };
         }
 
+        [Fact]
+        public void WebSocketSplitterSizes_ResetWhenSwitchingLooks()
+        {
+            _application.Run(window =>
+            {
+                var view = new WebSocketMessagesView();
+                WpfTestHost.Show(window, view);
+                var messagesRow = (RowDefinition)view.FindName("MessagesRow");
+                var payloadRow = (RowDefinition)view.FindName("PayloadRow");
+                var messagesColumn = (ColumnDefinition)view.FindName("MessagesColumn");
+                var payloadColumn = (ColumnDefinition)view.FindName("PayloadColumn");
+                try
+                {
+                    LookState.Current.IsNewLook = false;
+                    messagesColumn.Width = new GridLength(5, GridUnitType.Star);
+                    payloadColumn.Width = new GridLength(6, GridUnitType.Star);
+                    LookState.Current.IsNewLook = true;
+                    Assert.Equal(new GridLength(1, GridUnitType.Star), messagesColumn.Width);
+                    Assert.Equal(new GridLength(0), payloadColumn.Width);
+                    messagesRow.Height = new GridLength(5, GridUnitType.Star);
+                    payloadRow.Height = new GridLength(6, GridUnitType.Star);
+                    LookState.Current.IsNewLook = false;
+                    Assert.Equal(new GridLength(1, GridUnitType.Star), messagesRow.Height);
+                    Assert.Equal(new GridLength(0), payloadRow.Height);
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = true;
+                }
+            });
+        }
+
         // In the new look, a selected message's fill runs as far as its outline: across the table, past its last column.
         [Fact]
         public void ASelectedMessage_IsFilledAcrossItsWholeRow()

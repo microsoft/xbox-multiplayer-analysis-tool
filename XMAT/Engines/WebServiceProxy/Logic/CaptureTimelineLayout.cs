@@ -236,7 +236,7 @@ namespace XMAT.WebServiceCapture
             while (low < high)
             {
                 var middle = (low + high) / 2;
-                if (_rows[middle].Start < start)
+                if (_rows[middle].At < ProxyConnectionModel.InstantOf(start))
                 {
                     low = middle + 1;
                 }
@@ -245,7 +245,7 @@ namespace XMAT.WebServiceCapture
                     high = middle;
                 }
             }
-            return low < _rows.Count && _rows[low].Start < end ? _rows[low].Model : null;
+            return low < _rows.Count && _rows[low].At < ProxyConnectionModel.InstantOf(end) ? _rows[low].Model : null;
         }
 
         private static void AddVisibleRows(List<Entry> rows, double origin, double top, double bottom, List<Row> result)

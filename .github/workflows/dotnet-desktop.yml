@@ -152,6 +152,14 @@ jobs:
         name: CoverageReport_${{ matrix.configuration }}
         path: ${{ steps.ntfs-worktree.outputs.path }}/TestResults/CoverageReport/
 
+    - name: Upload design system image differences
+      if: failure() && steps.ntfs-worktree.outputs.path != ''
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: DesignSystemDifferences_${{ matrix.configuration }}
+        path: ${{ steps.ntfs-worktree.outputs.path }}/XMAT.Tests/TestResults/DesignSystem/
+        if-no-files-found: ignore
+
     # Ship the command line (xmat.exe) next to the GUI and check that it runs from the artifact folder
     - name: Add xmat.exe to the build artifact
       run: |

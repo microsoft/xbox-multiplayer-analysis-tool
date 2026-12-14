@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.ObjectModel;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -237,7 +238,7 @@ namespace XMAT.Tests
         [Fact]
         public void EveryPart_ReadsAsText_ForScreenReaders()
         {
-            _application.Run(window =>
+            _application.Run(window => InEnglish(() =>
             {
                 window.Width = 1200;
                 TrafficOverview overview = Show(window, SampleRows(), 1000, capturing: true);
@@ -273,13 +274,13 @@ namespace XMAT.Tests
                 TrafficOverviewPart success = overview.State.PartOf(TrafficStatusClass.Success);
                 Assert.Equal("2xx: 201 requests, 99 percent", success.Name);
                 Assert.Equal("2xx: 201 requests (99%). Select to filter.", success.ToolTip);
-            });
+            }));
         }
 
         [Fact]
         public void WhileCapturing_TheOverviewRefreshesOnceASecond_AndChangesInPlace()
         {
-            _application.Run(window =>
+            _application.Run(window => InEnglish(() =>
             {
                 window.Width = 1200;
                 var rows = new ObservableCollection<ProxyConnectionModel>(SampleRows());
@@ -308,7 +309,21 @@ namespace XMAT.Tests
                 rows.Add(Row(5002, Now));
                 WpfTestHost.Pump();
                 Assert.Equal("1,287", overview.State.TotalText);
-            });
+            }));
+        }
+
+        private static void InEnglish(Action action)
+        {
+            CultureInfo previous = CultureInfo.CurrentCulture;
+            try
+            {
+                CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+                action();
+            }
+            finally
+            {
+                CultureInfo.CurrentCulture = previous;
+            }
         }
 
         [Fact]

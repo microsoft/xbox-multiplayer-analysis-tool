@@ -430,12 +430,18 @@
     </Style>
 
     <Style TargetType="ListBox">
+        <Style.Resources>
+            <Style TargetType="TextBlock"/>
+        </Style.Resources>
         <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}"/>
     </Style>
 
     <Style TargetType="TreeView">
+        <Style.Resources>
+            <Style TargetType="TextBlock"/>
+        </Style.Resources>
         <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}"/>

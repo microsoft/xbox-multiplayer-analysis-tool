@@ -2,11 +2,14 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Xunit.Abstractions;
@@ -33,8 +36,15 @@ namespace XMAT.Tests.DesignSystem
 
         private const double PageWidth = 880;
 
+        // WPF's inherited cue state depends on the last keyboard input or Windows accessibility settings.
+        private static readonly DependencyProperty KeyboardCuesProperty =
+            typeof(KeyboardNavigation).GetField("ShowKeyboardCuesProperty", BindingFlags.NonPublic | BindingFlags.Static)
+                ?.GetValue(null) as DependencyProperty
+            ?? throw new InvalidOperationException("WPF's keyboard-cue property was not found.");
+
         // A pixel differs when one of its color channels moves by more than this.
         private const int Tolerance = 24;
+        private const int SurfaceTolerance = 3;
 
         private static readonly string ReferenceFolder =
             Path.Combine(RepositoryPaths.Root, "XMAT.Tests", "DesignSystem", "Reference");
@@ -75,6 +85,21 @@ namespace XMAT.Tests.DesignSystem
 
         public static TheoryData<string> AllVariants() => new(Variants.Keys);
 
+        [Fact]
+        public void ComparisonDetectsBroadSubtleSurfaceChangesButToleratesSmallNoise()
+        {
+            byte[] baseline = new byte[100 * 100 * 4];
+            byte[] actual = new byte[baseline.Length];
+            for (int pixel = 0; pixel < 64; pixel++)
+            {
+                actual[pixel * 4] = 10;
+            }
+
+            Assert.Null(Compare((100, 100, baseline), (100, 100, actual), out _));
+            actual[64 * 4] = 10;
+            Assert.NotNull(Compare((100, 100, baseline), (100, 100, actual), out _));
+        }
+
         [Theory]
         [MemberData(nameof(Pages))]
         public void Page_MatchesItsReferenceImage(int page, string variant)
@@ -94,6 +119,7 @@ namespace XMAT.Tests.DesignSystem
                 host.SetResourceReference(Border.BackgroundProperty, "SurfaceCanvasBrush");
                 host.SetResourceReference(TextElement.ForegroundProperty, "TextPrimaryBrush");
                 host.SetResourceReference(TextElement.FontSizeProperty, "BaseFontSize");
+                host.SetValue(KeyboardCuesProperty, true);
                 // The window never activates, so nothing on the page takes the keyboard focus; the canvas gives the page
                 // its own height.
                 window.ShowActivated = false;
@@ -114,6 +140,7 @@ namespace XMAT.Tests.DesignSystem
             {
                 var story = new MenusStory();
                 ContextMenu menu = story.SessionMenu;
+                menu.SetValue(KeyboardCuesProperty, true);
                 ResourceDictionary look = Look(variant);
                 menu.Resources = look;
                 menu.UseLayoutRounding = true;
@@ -225,32 +252,37 @@ namespace XMAT.Tests.DesignSystem
 
             byte[] marked = new byte[expected.Bytes.Length];
             int differing = 0;
+            int subtleDifferences = 0;
             for (int index = 0; index < expected.Bytes.Length; index += 4)
             {
                 bool differs = false;
+                bool subtlyDiffers = false;
                 for (int channel = 0; channel < 4; channel++)
                 {
-                    differs |= Math.Abs(expected.Bytes[index + channel] - actual.Bytes[index + channel]) > Tolerance;
+                    int delta = Math.Abs(expected.Bytes[index + channel] - actual.Bytes[index + channel]);
+                    differs |= delta > Tolerance;
+                    subtlyDiffers |= delta > SurfaceTolerance;
                 }
 
                 // The expected picture faded, with differing pixels in magenta.
                 int gray = (expected.Bytes[index] + expected.Bytes[index + 1] + expected.Bytes[index + 2]) / 3;
                 byte faded = (byte)(192 + gray / 4);
-                marked[index] = differs ? (byte)255 : faded;
-                marked[index + 1] = differs ? (byte)0 : faded;
-                marked[index + 2] = differs ? (byte)255 : faded;
+                marked[index] = subtlyDiffers ? (byte)255 : faded;
+                marked[index + 1] = subtlyDiffers ? (byte)0 : faded;
+                marked[index + 2] = subtlyDiffers ? (byte)255 : faded;
                 marked[index + 3] = 255;
                 differing += differs ? 1 : 0;
+                subtleDifferences += subtlyDiffers ? 1 : 0;
             }
 
-            if (differing == 0)
+            if (differing == 0 && subtleDifferences <= Math.Max(64, expected.Width * (long)expected.Height / 1000))
             {
                 return null;
             }
 
             differences = BitmapSource.Create(
                 expected.Width, expected.Height, 96, 96, PixelFormats.Bgra32, null, marked, expected.Width * 4);
-            return $"differs in {differing} pixels";
+            return $"differs in {differing} pixels, with {subtleDifferences} exceeding the surface tolerance";
         }
 
         private static (int Width, int Height, byte[] Bytes) Pixels(BitmapSource image)
@@ -282,7 +314,13 @@ namespace XMAT.Tests.DesignSystem
         private static void WithoutAnimations(Action render)
         {
             bool? motion = MotionSettings.Current.Override;
+            CultureInfo culture = CultureInfo.CurrentCulture;
+            CultureInfo uiCulture = CultureInfo.CurrentUICulture;
+            bool newLook = LookState.Current.IsNewLook;
             MotionSettings.Current.Override = false;
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("en-US");
+            CultureInfo.CurrentUICulture = CultureInfo.GetCultureInfo("en-US");
+            LookState.Current.IsNewLook = true;
             try
             {
                 render();
@@ -290,6 +328,9 @@ namespace XMAT.Tests.DesignSystem
             finally
             {
                 MotionSettings.Current.Override = motion;
+                CultureInfo.CurrentCulture = culture;
+                CultureInfo.CurrentUICulture = uiCulture;
+                LookState.Current.IsNewLook = newLook;
             }
         }
 

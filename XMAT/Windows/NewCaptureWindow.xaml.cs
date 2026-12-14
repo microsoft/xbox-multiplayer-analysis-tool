@@ -35,20 +35,16 @@ namespace XMAT
         // How long typing pauses before an address that isn't valid shows its error.
         internal static readonly TimeSpan AddressPause = TimeSpan.FromMilliseconds(800);
 
-        private readonly Func<string> _defaultConsoleAddress;
         private bool _addressErrorShown;
 
         public NewCaptureWindow()
-            : this(GDKXHelper.IsGDKXInstalled(false), XboxClient.XboxClientConnection.GetDefaultConsoleAddress)
+            : this(GDKXHelper.IsGDKXInstalled(false))
         {
         }
 
-        // GDK INSTALLED makes the Xbox consoles available; DEFAULT CONSOLE ADDRESS looks up the default console when
-        // the capture is added.
-        internal NewCaptureWindow(bool gdkInstalled, Func<string> defaultConsoleAddress)
+        internal NewCaptureWindow(bool gdkInstalled)
         {
             InitializeComponent();
-            _defaultConsoleAddress = defaultConsoleAddress;
             AddressPauseTimer = new DispatcherTimer(DispatcherPriority.Input, Dispatcher) { Interval = AddressPause };
             AddressPauseTimer.Tick += (_, _) =>
             {
@@ -298,16 +294,10 @@ namespace XMAT
             {
                 case Device.DefaultConsole:
                     SelectedDeviceType = DeviceType.XboxConsole;
-                    SelectedDeviceName = _defaultConsoleAddress();
-                    if (string.IsNullOrEmpty(SelectedDeviceName))
-                    {
-                        Result = AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole;
-                    }
-
                     break;
                 case Device.ConsoleByAddress:
                     SelectedDeviceType = DeviceType.XboxConsole;
-                    SelectedDeviceName = AddressBox.Text;
+                    SelectedDeviceName = AddressBox.Text.Trim();
                     break;
                 case Device.GenericDevice:
                     SelectedDeviceType = DeviceType.GenericProxyDevice;
