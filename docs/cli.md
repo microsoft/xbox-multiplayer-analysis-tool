@@ -718,7 +718,8 @@ not apply and the replays are not captured), without
   since dates, request ids and cookies differ on every response. A request is not verified when no response was
   captured for it (its captured status is not a number) or when the GUI recorded its captured response without its
   body (`X-XMAT-Response-Body-Not-Kept` on an empty body; the header on a body that was kept changes nothing): its
-  `verify` is null and the run warns `replay.verify.skipped`. The JSON output and `summary.json` hold only request
+  `verify` is null, its `verification` says why (`capturedResponseMissing` or `capturedBodyNotKept`), and the run warns
+  `replay.verify.skipped`. The JSON output and `summary.json` hold only request
   numbers, ordinal device ids, outcomes, status codes, durations, sizes, codes and the options that are numbers or
   switches, never URLs, methods, headers, bodies or the `--body-file` path. Cancelling a run publishes nothing, but
   requests already sent stay sent.
@@ -1060,11 +1061,17 @@ response and for other sends), `managedSendId` and `managedRefusal` (a managed s
 hops record, and why the capture refused its last hop; null for other sends, and `managedRefusal` also for a send that
 was not refused), `code`, `verify` (null without `--verify`, otherwise its `result`, `match` or `mismatch`,
 its `differences`, a list of `status` and `body`, and its `detail`, null without `--verify-diff`, otherwise the `state`
-of its `diff.json` and, once published, its `file`) and, once published, its `files`) and `totals` (`replays`,
+of its `diff.json` and, once published, its `file`), `verification` (what verify made of the send, also when it did
+not compare it, as two fixed words: its `state`, `notRequested` without `--verify`, `match`, `mismatch` or
+`notVerified`, and its `reason`, `none` for the others and, for `notVerified`, `sendIncomplete` when the send got no
+complete response, `noBaseline` without a captured request, `capturedResponseMissing` when no response was captured,
+`capturedBodyNotKept` when the captured response was recorded without its body, or `unknown`; `verify`, the totals and
+the exit codes do not depend on it) and, once published, its `files`) and `totals` (`replays`,
 `completed`, `failed`, `matched` and `mismatched`); `replay` also reports `input` and `limits` like `analyze`.
 `summary.json` of a replay holds `schema` (`xmat-replay/1`), `command`, `runId`, `version`, `status` (as in the JSON
 output: `cancelled` only for a `compose --raw` run published after a cancellation), the same fields, and the run's
-`warnings` and `errors`.
+`warnings` and `errors`. [Agent Access](agent-access.md#replay-results) can read a published `summary.json` with
+`xmat_open_replay_summary`, as descriptive rows only.
 
 For native captures, analyze reports `storedText.semantics` as `literal` or `ambiguousUnmarked`; SAZ input reports
 `notApplicable`. Its policy is `notNeeded`. An unmarked native capture is still analyzed as stored and adds the warning

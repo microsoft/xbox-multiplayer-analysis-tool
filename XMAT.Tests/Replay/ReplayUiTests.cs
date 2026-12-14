@@ -150,6 +150,64 @@ namespace XMAT.Tests.Replay
             }
         });
 
+        // Each row that the active database's table took keeps its send's result, bound to that write (tab, epoch, stamp,
+        // table, row ID) with the run's ordinal and original number; a row in an unread table is bound to nothing.
+        [Fact]
+        public Task Reissue_KeepsEachRowsOwnSendResult_BoundToWhereTheRowWasWritten() => _application.RunAsync(async () =>
+        {
+            await using var server = new LoopbackHttpServer(request => LoopbackResponse.Ok("reply " + request.Target));
+            using SqLtDatabase database = CreateDatabase(out IDataTable table);
+            using SqLtDatabase other = CreateDatabase(out IDataTable otherTable);
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher) { ActiveDatabase = database };
+            var first = Capture(7, server.Port, "/one", responseBody: "reply /one"u8.ToArray());
+            var second = Capture(9, server.Port, "/two", responseBody: "stale"u8.ToArray());
+            first.AddToDataTable(SourceTab, table);
+            second.AddToDataTable(SourceTab, table);
+            ICaptureDeviceContext replays = model.GetOrAddReplayContext();
+            WebServiceDeviceCaptureController controller = UseTable(replays, table);
+            try
+            {
+                ReplayRunResult run = await CaptureConnectionView.ReissueAsync(
+                    ReplaySnapshot.Of(new ReissueRequest(new[] { first, second }, Repeat: 2, Verify: true), SourceTab),
+                    allowUnsafeMethods: false,
+                    Target(model, table));
+
+                Assert.True(run.Result.Succeeded);
+                ProxyConnectionModel[] rows = controller.ProxyConnections.ToArray();
+                ReplayLiveResult[] live = rows.Select(row => row.LiveReplayResult).ToArray();
+                Assert.All(live, result => Assert.NotNull(result));
+                Assert.Equal(new long[] { 1, 2, 3, 4 }, rows.Select(row => row.RequestNumber));
+                Assert.Equal(new[] { 1, 2, 3, 4 }, live.Select(result => result.Row.Ordinal));
+                Assert.Equal(new long?[] { 7, 9, 7, 9 }, live.Select(result => result.Row.RequestNumber));
+                Assert.Equal(
+                    new[] { "match", "mismatch", "match", "mismatch" },
+                    live.Select(result => result.Row.Verification.State));
+                Assert.All(live, result => Assert.Equal(
+                    (ReplayResultProjection.LiveMemoryEvidence, (long?)null), (result.Row.Evidence, result.Row.RecordId)));
+                Assert.Equal(rows.Select(row => row.RecordRowId), live.Select(result => result.Binding.RecordId));
+                long epoch = model.CaptureCatalog.DescribeTarget(replays).CaptureEpoch;
+                Assert.All(live, result =>
+                {
+                    Assert.True(result.Binding.Table.TryGetTarget(out IDataTable bound));
+                    Assert.Same(table, bound);
+                    Assert.Equal((controller.SourceStamp, epoch), (result.Binding.Stamp, result.Binding.CaptureEpoch));
+                });
+
+                ReplayRunResult elsewhere = await CaptureConnectionView.ReissueAsync(
+                    ReplaySnapshot.Of(new ReissueRequest(new[] { first }), SourceTab),
+                    allowUnsafeMethods: false,
+                    Target(model, otherTable));
+
+                Assert.True(elsewhere.Result.Succeeded);
+                Assert.Equal(5, controller.ProxyConnections.Count);
+                Assert.Null(controller.ProxyConnections.Last().LiveReplayResult);
+            }
+            finally
+            {
+                await RemoveAllAsync(model);
+            }
+        });
+
         // The menu's sends traverse ReplayOperation's policy: without permission an unsafe method is refused before
         // anything is sent.
         [Fact]

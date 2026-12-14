@@ -518,6 +518,16 @@ namespace XMAT.Tests.Replay
                 new[] { "", "status", "body", "" },
                 result.Value.Items.Select(item => string.Join(",", item.Verification.Differences)));
             Assert.Equal((2, 2), (result.Value.Matched, result.Value.Mismatched));
+
+            // Each send's disposition is its verdict, and the run did not ask for differences.
+            Assert.Equal(
+                new[]
+                {
+                    ReplayVerificationDisposition.Matched, ReplayVerificationDisposition.Mismatched,
+                    ReplayVerificationDisposition.Mismatched, ReplayVerificationDisposition.Matched,
+                },
+                result.Value.Items.Select(item => item.VerificationDisposition));
+            Assert.All(result.Value.Items, item => Assert.False(item.VerifyDiffRequested));
         }
 
         // Verify decodes each body only up to its limit; beyond it, the bodies are compared as stored.
@@ -602,6 +612,10 @@ namespace XMAT.Tests.Replay
             Assert.Null(sink.Details[2]);
             Assert.Null(result.Value.Items[2].Verification);
             Assert.Equal((1, 1), (result.Value.Matched, result.Value.Mismatched));
+            Assert.All(result.Value.Items, item => Assert.True(item.VerifyDiffRequested));
+            Assert.Equal(
+                ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.CapturedResponseMissing),
+                result.Value.Items[2].VerificationDisposition);
         }
 
         [Fact]
@@ -637,6 +651,55 @@ namespace XMAT.Tests.Replay
             Assert.Equal((1, 0), (result.Value.Matched, result.Value.Mismatched));
             OperationDiagnostic skipped = Assert.Single(result.Diagnostics);
             Assert.Equal(ReplayOperation.VerifySkippedCode, skipped.Code);
+
+            // Each send that was not verified says why, by the same rule that decided it.
+            Assert.Equal(
+                new[]
+                {
+                    ReplayVerificationDisposition.Matched,
+                    ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.CapturedBodyNotKept),
+                    ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.CapturedResponseMissing),
+                },
+                result.Value.Items.Select(item => item.VerificationDisposition));
+        }
+
+        // First rule that applies: not asked, no complete response, or the verdict; no verdict never means not asked.
+        [Fact]
+        public async Task Verify_EverySendSaysWhatVerifyMadeOfIt()
+        {
+            var operation = new ReplayOperation
+            {
+                SenderFactory = () => new ReplaySender(new HttpMessageInvoker(new FailingFirstHandler()), ownsInvoker: true),
+            };
+            ProxyConnectionModel[] captures = new[] { "https://replay.test/boom", "https://replay.test/fine" }
+                .Select((url, index) => Row(index + 1, url))
+                .ToArray();
+
+            OperationResult<ReplayResult> verified = await operation.ExecuteAsync(
+                new ReplayRequest(ReplaySource.FromCaptures(captures), new ReplayOptions(Verify: true)),
+                OperationContext.None,
+                CancellationToken.None);
+            OperationResult<ReplayResult> unverified = await operation.ExecuteAsync(
+                new ReplayRequest(ReplaySource.FromCaptures(captures)), OperationContext.None, CancellationToken.None);
+
+            Assert.True(verified.Succeeded, Describe(verified));
+            Assert.Equal(
+                new[] { ReplayOutcome.Failed, ReplayOutcome.Completed },
+                verified.Value.Items.Select(item => item.Outcome));
+            Assert.Equal(
+                new[]
+                {
+                    ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.SendIncomplete),
+                    ReplayVerificationDisposition.Matched,
+                },
+                verified.Value.Items.Select(item => item.VerificationDisposition));
+            Assert.True(unverified.Succeeded, Describe(unverified));
+            Assert.All(
+                unverified.Value.Items,
+                item => Assert.Equal(ReplayVerificationDisposition.NotRequested, item.VerificationDisposition));
+            Assert.All(
+                verified.Value.Items.Concat(unverified.Value.Items),
+                item => Assert.False(item.VerifyDiffRequested));
         }
 
         [Fact]
@@ -715,6 +778,11 @@ namespace XMAT.Tests.Replay
             ReplayItemResult item = Assert.Single(result.Value.Items);
             Assert.Equal((null, null, null), (item.DeviceId, item.RequestNumber, item.Verification));
             Assert.Equal((ReplayOutcome.Completed, 200), (item.Outcome, item.StatusCode));
+
+            // A composed request has no captured response to verify against.
+            Assert.Equal(
+                ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.NoBaseline),
+                item.VerificationDisposition);
             Assert.Null(result.Value.InputKind);
             Assert.Equal("/composed", Assert.Single(server.Requests).Target);
         }

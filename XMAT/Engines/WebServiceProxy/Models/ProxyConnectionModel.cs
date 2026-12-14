@@ -77,6 +77,9 @@ namespace XMAT.WebServiceCapture.Models
         // View verification differences applies to the row (WebServiceProxyCommands.ViewVerifyDiff).
         public bool IsVerified => Verification != null;
 
+        // Memory-only Agent result joined only while its exact write identity remains current; never saved or copied.
+        internal ReplayLiveResult LiveReplayResult { get; set; }
+
         internal CaptureTextSource CaptureTextSource { get; private set; }
 
         // Trailer lines ("name: value\r\n") that followed the response body; empty when there were none.

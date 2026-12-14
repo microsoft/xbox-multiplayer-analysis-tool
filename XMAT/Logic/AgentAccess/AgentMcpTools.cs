@@ -27,8 +27,13 @@ namespace XMAT.AgentAccess
         AgentAdministrationApplication administration,
         Func<string> clientName,
         AgentHostApplication lifecycle = null,
-        bool headless = false)
+        bool headless = false,
+        Action closeConnection = null) : IAgentReplyClassifier
     {
+        internal const string OpenReplaySummaryTool = "xmat_open_replay_summary";
+
+        private static readonly string[] ClassifyingArguments = ["operationId", "resultId"];
+
         internal McpServerPrimitiveCollection<McpServerTool> Create()
         {
             var tools = new McpServerPrimitiveCollection<McpServerTool>
@@ -82,13 +87,16 @@ namespace XMAT.AgentAccess
                 return tools;
             tools.Add(Tool((Func<Guid, string, bool, Task<CallToolResult>>)ConfirmAsync,
                 "xmat_confirm_operation", "AGENT_TOOL_CONFIRM", false));
+            tools.Add(Tool((Func<string, string, CancellationToken, Task<CallToolResult>>)OpenReplaySummaryAsync,
+                OpenReplaySummaryTool, "AGENT_TOOL_OPEN_REPLAY_SUMMARY", true));
             foreach (var tool in new AgentResourceApplication(runtime).Create(session, Wrap))
                 tools.Add(tool);
             foreach (var tool in new AgentStartupRecoveryApplication(runtime, new()).Create(session, Wrap))
                 tools.Add(tool);
             var protectedTools = new McpServerPrimitiveCollection<McpServerTool>();
+            var responseBytes = AgentMcpServerTool.ResponseBytesOf(runtime, session);
             foreach (var tool in tools)
-                protectedTools.Add(new AgentMcpServerTool(tool, runtime, session));
+                protectedTools.Add(new AgentMcpServerTool(tool, runtime, session, this, closeConnection, responseBytes));
             return protectedTools;
         }
 
@@ -115,7 +123,7 @@ namespace XMAT.AgentAccess
                     "xmat_set_pending_proxy_port" or "xmat_update_preferences" or "xmat_reveal_desktop_target" or
                     "xmat_update_script" or "xmat_take_over_resource" or "xmat_release_query_result" or
                     "xmat_release_query_export" or "xmat_release_data_result" or "xmat_release_script_validation") ||
-                    name is "xmat_get_device" or "xmat_get_proxy_options" or "xmat_get_diagnostics",
+                    name is "xmat_get_device" or "xmat_get_proxy_options" or "xmat_get_diagnostics" or OpenReplaySummaryTool,
                 SerializerOptions = AgentJson.Options
             });
 
@@ -192,6 +200,42 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> ConfirmAsync(Guid operationId, string confirmationToken, bool accept) =>
             Wrap(() => Task.FromResult(AgentJson.Encode(runtime.Confirm(session, operationId, confirmationToken, accept))));
+
+        private Task<CallToolResult> OpenReplaySummaryAsync(
+            string path, string idempotencyKey, CancellationToken cancellationToken = default) =>
+            Wrap(async () =>
+            {
+                var (id, created) = await data.OpenReplaySummaryAsync(session, path, idempotencyKey, cancellationToken);
+                if (created)
+                    AgentSubmissionProvenance.RecordCreated(id);
+                return AgentJson.Encode(runtime.GetOperation(session, id));
+            });
+
+        // The calls whose replies AgentMcpServerTool bounds as M2 replies, from what the server itself holds: the summary
+        // opener, and any call that names an operation or result that this session's own M2 classification holds, also one
+        // whose data is already released, revoked or retired. The client's other arguments never classify a call.
+        bool IAgentReplyClassifier.Classifies(CallToolRequestParams parameters)
+        {
+            if (parameters == null)
+                return false;
+            if (parameters.Name == OpenReplaySummaryTool)
+                return true;
+            if (parameters.Arguments == null)
+                return false;
+            foreach (var name in ClassifyingArguments)
+            {
+                if (parameters.Arguments.TryGetValue(name, out var value) && value.ValueKind == JsonValueKind.String &&
+                    value.TryGetGuid(out var id) && data.ClassifiesReply(session, id))
+                    return true;
+            }
+            return false;
+        }
+
+        bool IAgentReplyClassifier.ClassifiesReply(Guid id) => data.ClassifiesReply(session, id);
+
+        bool IAgentReplyClassifier.ExposePending(Guid operationId) => data.ExposePendingReply(session, operationId);
+
+        Task IAgentReplyClassifier.RetractCreatedAsync(Guid operationId) => data.RetractCreatedAsync(session, operationId);
 
         private async Task<CallToolResult> Wrap(Func<Task<JsonElement>> action)
         {

@@ -6,12 +6,14 @@ using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
@@ -149,6 +151,101 @@ namespace XMAT.Tests.Replay
             Assert.False(rows[2].IsVerified);
             Assert.Null(rows[2].ReplayNote);
             Assert.Equal((0L, 0), (recorder.RetainedVerifyDiffBytes, recorder.OmittedVerifyDiffs));
+        }
+
+        // With liveMemory evidence, the run's ordinal and original number, no record ID, and a detail state saying only
+        // whether differences were kept or asked for; an unbound write, an untabled row and a copy keep none.
+        [Fact]
+        public void ARow_KeepsItsSendsResultForAgentAccess_OnlyThroughTheBindingOfItsOwnWrite()
+        {
+            const string Canary = "XMATLIVERESULTCANARY";
+            var controller = new WebServiceDeviceCaptureController(
+                CaptureAppModel.ReplayContextName, DeviceType.Unknown, true, new ProxyPortPool());
+            using var database = new SqLtDatabase();
+            database.Initialize();
+            IDataTable table = database.CreateTable(WebServiceCaptureMethod.TableName, WebProxyCaptureSchema.CreateFields());
+            var written = new List<long>();
+            ReplayRecordingBinding Bind(long recordId)
+            {
+                written.Add(recordId);
+                return written.Count == 2
+                    ? null
+                    : new ReplayRecordingBinding(
+                        Guid.NewGuid(), Guid.NewGuid(), 3, default, new WeakReference<IDataTable>(table), recordId);
+            }
+
+            var recorder = new ReplayRecorder(
+                controller,
+                table,
+                action => action(),
+                _ => new ReplayProvenance(ReplaySourceKind.Reissued, "Source tab", 7),
+                verifyDiffBudgetBytes: 5000,
+                bindingOf: Bind);
+            Guid send = Guid.NewGuid();
+            VerifyDiff kept = TextDiff(Canary, 3000);
+            Add(recorder, kept);
+            Add(recorder, TextDiff("unbound", 1));
+            Add(recorder, Diff(new ReplayVerification(Array.Empty<string>()), Equal(), 2001));
+            recorder.Add(
+                Sent(null) with
+                {
+                    Id = 4,
+                    RequestNumber = 9,
+                    VerificationDisposition = ReplayVerificationDisposition.NotRequested,
+                    VerifyDiffRequested = false,
+                },
+                Answered());
+            recorder.Add(
+                Sent(null) with
+                {
+                    Id = 5,
+                    Code = Canary,
+                    Transport = ReplayTransportOptions.ManagedName,
+                    ManagedSendId = send,
+                    VerificationDisposition = ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.NoBaseline),
+                    VerifyDiffRequested = true,
+                },
+                Answered());
+
+            ProxyConnectionModel[] rows = controller.ProxyConnections.ToArray();
+            Assert.Equal(rows.Select(row => row.RecordRowId), written);
+            Assert.Null(rows[1].LiveReplayResult);
+            ProxyConnectionModel[] bound = { rows[0], rows[2], rows[3], rows[4] };
+            ReplayLiveResult[] live = bound.Select(row => row.LiveReplayResult).ToArray();
+            Assert.Equal(bound.Select(row => row.RecordRowId), live.Select(result => result.Binding.RecordId));
+            Assert.All(live, result => Assert.Equal(
+                (ReplayResultProjection.LiveMemoryEvidence, (long?)null), (result.Row.Evidence, result.Row.RecordId)));
+            Assert.Equal(new[] { 1, 1, 4, 5 }, live.Select(result => result.Row.Ordinal));
+            Assert.Equal(new long?[] { 7, 7, 9, 7 }, live.Select(result => result.Row.RequestNumber));
+            Assert.Equal(
+                new[]
+                {
+                    ("mismatch", "none", "body", "complete"),
+                    ("match", "none", "", "notRetained"),
+                    ("notRequested", "none", "", "notRequested"),
+                    ("notVerified", "noBaseline", "", "unavailable"),
+                },
+                live.Select(result => (
+                    result.Row.Verification.State,
+                    result.Row.Verification.Reason,
+                    string.Join(",", result.Row.Verification.Differences),
+                    result.Row.Verification.DetailState)));
+            Assert.Equal(
+                (ReplayTransportOptions.DirectName, (string)null, (string)null),
+                (live[0].Row.Transport, live[0].Row.LogicalSendId, live[0].Row.Code));
+            Assert.Equal(
+                (ReplayTransportOptions.ManagedName, send.ToString("N"), ReplayResultProjection.UnknownName),
+                (live[3].Row.Transport, live[3].Row.LogicalSendId, live[3].Row.Code));
+
+            // The row keeps its differences for the window; its result holds neither them nor any other text.
+            Assert.Same(kept, rows[0].Verification.Diff);
+            Assert.DoesNotContain(Canary, JsonSerializer.Serialize(live.Select(result => result.Row)), StringComparison.Ordinal);
+
+            // A copy of a row, and a row that no table took, keep no result.
+            Assert.Null(new ProxyConnectionModel(rows[0]).LiveReplayResult);
+            Add(Recorder(controller, budget: 5000), TextDiff("untabled", 1));
+            Assert.Null(controller.ProxyConnections.Last().LiveReplayResult);
+            Assert.Equal(5, written.Count);
         }
 
         // Reissue and verify asks for the differences of every verified send, and each row keeps those of its own send,

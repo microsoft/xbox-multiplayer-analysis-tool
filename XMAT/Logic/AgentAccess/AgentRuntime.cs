@@ -26,6 +26,7 @@ namespace XMAT.AgentAccess
         private readonly Dictionary<Guid, string> _acceptedScriptVersions = new();
         private readonly AgentAccessPolicyService _policy;
         private readonly AgentBackupStore _backups;
+        private readonly AgentLimits _initialLimits;
         private readonly SemaphoreSlim _policyChanges = new(1, 1);
         private AgentAccessPolicySnapshot _appliedPolicy;
         private bool _accepting;
@@ -40,10 +41,13 @@ namespace XMAT.AgentAccess
         internal long DataRevision => Policy?.DataRevision ?? 0;
         internal AgentDataPolicy DataPolicy { get; }
 
-        internal AgentRuntime(AgentAccessPolicyService policy = null, AgentBackupStore backups = null)
+        // initialLimits is a test seam. A policy runtime never changes a session's limits after creation.
+        internal AgentRuntime(
+            AgentAccessPolicyService policy = null, AgentBackupStore backups = null, AgentLimits initialLimits = null)
         {
             _policy = policy;
             _backups = policy == null ? null : backups ?? new();
+            _initialLimits = initialLimits;
             DataPolicy = new(this);
             _appliedPolicy = policy?.Current;
             if (policy != null)
@@ -87,7 +91,10 @@ namespace XMAT.AgentAccess
                     throw new AgentAccessException(AgentAccessError.AccessDisabled);
                 }
                 session = new AgentSession();
-                _sessions.Add(session, new SessionData(session, declaredClientName));
+                _sessions.Add(session, new SessionData(session, declaredClientName)
+                {
+                    Limits = _initialLimits ?? new AgentLimits()
+                });
             }
             NotifyChanged();
             return session;
@@ -286,8 +293,19 @@ namespace XMAT.AgentAccess
             AgentOperationDescriptor descriptor,
             string idempotencyKey,
             Func<AgentExecutionContext, Task<JsonElement>> execute,
-            Func<CancellationToken, Task<bool>> revalidate)
+            Func<CancellationToken, Task<bool>> revalidate) =>
+            Submit(session, descriptor, idempotencyKey, execute, revalidate, out _);
+
+        // `created` is decided atomically with idempotent admission.
+        internal Guid Submit(
+            AgentSession session,
+            AgentOperationDescriptor descriptor,
+            string idempotencyKey,
+            Func<AgentExecutionContext, Task<JsonElement>> execute,
+            Func<CancellationToken, Task<bool>> revalidate,
+            out bool created)
         {
+            created = false;
             ArgumentNullException.ThrowIfNull(descriptor);
             ArgumentNullException.ThrowIfNull(execute);
             ArgumentNullException.ThrowIfNull(revalidate);
@@ -328,6 +346,7 @@ namespace XMAT.AgentAccess
                 data.Idempotency.Add(idempotencyKey, operation);
                 data.Operations.Add(operation.Id, operation);
                 _operations.Add(operation.Id, operation);
+                created = true;
                 if (!confirmationRequired)
                 {
                     Start(operation);

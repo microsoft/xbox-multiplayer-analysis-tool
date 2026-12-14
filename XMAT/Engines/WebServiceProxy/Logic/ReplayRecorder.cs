@@ -114,6 +114,18 @@ namespace XMAT.WebServiceCapture
         int? NotKeptBytes = null,
         long BudgetBytes = VerifyDiffLimits.MaxRetainedBytes);
 
+    // Frozen write identity held weakly so replay provenance never keeps its database alive or follows a later query.
+    internal sealed record ReplayRecordingBinding(
+        Guid SourceId,
+        Guid CaptureId,
+        long CaptureEpoch,
+        CaptureSourceStamp Stamp,
+        WeakReference<IDataTable> Table,
+        long RecordId);
+
+    // Memory-only normalized Agent result; its binding alone supplies record identity and it retains no payloads.
+    internal sealed record ReplayLiveResult(ReplayResultRow Row, ReplayRecordingBinding Binding);
+
     // Frozen, pre-consent batch whose prepared requests and acquired lease are exactly what execution consumes.
     internal sealed class ReplayMenuPlan
     {
@@ -318,6 +330,7 @@ namespace XMAT.WebServiceCapture
         private readonly Func<bool> _isOpen;
         private readonly Action _stop;
         private readonly Action<ProxyConnectionModel> _recorded;
+        private readonly Func<long, ReplayRecordingBinding> _bindingOf;
         private long _retainedBodyBytes;
         private long _retainedVerifyDiffBytes;
         private long _lastNumber;
@@ -329,7 +342,8 @@ namespace XMAT.WebServiceCapture
         // rows (UI types pass their dispatcher). isOpen says, on the UI thread, whether the tab still takes rows, and stop
         // ends the run once it does not. Replay rows are numbered after the rows the tab already has, whose bodies and
         // verification differences count against the budgets. recorded is told, on the UI thread, of each row once it is in
-        // the tab and counted, and never of a send that was not recorded (the composer's history, ReplayHistory).
+        // the tab; bindingOf attaches its exact write identity for Agent Access.
+        // A row without a binding exposes no Agent result.
         internal ReplayRecorder(
             WebServiceDeviceCaptureController controller,
             IDataTable table,
@@ -340,7 +354,8 @@ namespace XMAT.WebServiceCapture
             long bodyBudgetBytes = DefaultBodyBudgetBytes,
             long verifyDiffBudgetBytes = VerifyDiffLimits.MaxRetainedBytes,
             Action<ProxyConnectionModel> recorded = null,
-            ManagedReplayRouteSelection managedRoute = null)
+            ManagedReplayRouteSelection managedRoute = null,
+            Func<long, ReplayRecordingBinding> bindingOf = null)
         {
             _controller = controller ?? throw new ArgumentNullException(nameof(controller));
             _table = table;
@@ -350,6 +365,7 @@ namespace XMAT.WebServiceCapture
             _isOpen = isOpen ?? (() => true);
             _stop = stop;
             _recorded = recorded;
+            _bindingOf = bindingOf;
             ArgumentOutOfRangeException.ThrowIfNegative(bodyBudgetBytes);
             ArgumentOutOfRangeException.ThrowIfNegative(verifyDiffBudgetBytes);
             BodyBudgetBytes = bodyBudgetBytes;
@@ -675,6 +691,11 @@ namespace XMAT.WebServiceCapture
             if (_table != null)
             {
                 row.AddToDataTable(_controller.DeviceName, _table);
+
+                if (_bindingOf?.Invoke(row.RecordRowId) is ReplayRecordingBinding binding)
+                {
+                    row.LiveReplayResult = new ReplayLiveResult(LiveRow(result, row.Verification), binding);
+                }
             }
 
             // The table took the row, which goes into the tab's rows now (LastItemRecorded).
@@ -717,6 +738,15 @@ namespace XMAT.WebServiceCapture
         {
             Interlocked.Increment(ref _notRecorded);
             _stop?.Invoke();
+        }
+
+        // Verification state derives from retained metadata, never difference content.
+        internal static ReplayResultRow LiveRow(ReplayItemResult result, RecordedVerification verification)
+        {
+            ArgumentNullException.ThrowIfNull(result);
+            string detailState = ReplayResultProjection.DetailStateOf(
+                result.VerifyDiffRequested, verification?.Diff?.State, verification?.NotKeptBytes != null);
+            return ReplayResultProjection.FromItem(result, null, detailState, ReplayResultProjection.LiveMemoryEvidence);
         }
 
         // Keeps a body when it fits what is left of the budget; an empty body always fits.
@@ -973,9 +1003,10 @@ namespace XMAT.WebServiceCapture
             {
                 ICaptureDeviceContext destination = _model.GetOrAddReplayContext();
                 var controller = (WebServiceDeviceCaptureController)destination.CaptureController;
+                IDataTable table = _tableOf(controller);
                 var recorder = new ReplayRecorder(
                     controller,
-                    _tableOf(controller),
+                    table,
                     OnUiThreadUntilShutdown,
                     provenanceOf,
                     () => !_model.IsShuttingDown && _model.CaptureDeviceContexts.Contains(destination),
@@ -983,7 +1014,8 @@ namespace XMAT.WebServiceCapture
                     _bodyBudgetBytes,
                     _verifyDiffBudgetBytes,
                     row => _model.ReplayHistory.Add(destination, row),
-                    managedRoute);
+                    managedRoute,
+                    recordId => _model.BindReplayRecording(destination, table, recordId));
                 if (show)
                 {
                     _model.SelectedDeviceContext = destination;

@@ -32,12 +32,14 @@ namespace XMAT.ApplicationServices
                     ".xmatcap" => CaptureInputKind.CaptureDatabase,
                     ".saz" => CaptureInputKind.FiddlerSaz,
                     ".etl" => CaptureInputKind.NetworkTraceEtl,
+                    ".json" => CaptureInputKind.ReplaySummary,
                     _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath)
                 };
                 using var directory = new WindowsExportFolder(Path.GetDirectoryName(path));
                 var fileName = Path.GetFileName(path);
                 await using var file = directory.OpenInput(fileName, out var identity);
-                DemandLimit(file, maximumBytes);
+                // Before the hash: a replay summary is never registered over its own bound, whatever the caller allows.
+                DemandLimit(file, LimitOf(kind, maximumBytes));
                 var hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken));
                 lock (_gate)
                 {
@@ -97,6 +99,17 @@ namespace XMAT.ApplicationServices
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
             CopyAsync(inputId, CaptureInputKind.NetworkTraceEtl, destination, maximumBytes, cancellationToken);
 
+        public Task<T> ReadReplaySummaryAsync<T>(
+            Guid inputId, long maximumBytes, Func<InputFileDescriptor, Stream, CancellationToken, Task<T>> read,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(read);
+            return WithFileAsync(inputId, maximumBytes, (descriptor, file, _) =>
+                descriptor.Kind == CaptureInputKind.ReplaySummary
+                    ? read(descriptor, file, cancellationToken)
+                    : throw new CaptureFileException(CaptureFileFailure.InvalidPath), cancellationToken);
+        }
+
         private Task<InputFileDescriptor> CopyAsync(
             Guid inputId, CaptureInputKind kind, Stream destination, long maximumBytes, CancellationToken cancellationToken) =>
             WithFileAsync(inputId, maximumBytes, async (descriptor, file, path) =>
@@ -129,7 +142,7 @@ namespace XMAT.ApplicationServices
                 await using var file = directory.OpenInput(entry.Descriptor.FileName, out var identity);
                 if (identity != entry.FileIdentity || file.Length != entry.Descriptor.Length)
                     throw new CaptureFileException(CaptureFileFailure.InputChanged);
-                DemandLimit(file, maximumBytes);
+                DemandLimit(file, LimitOf(entry.Descriptor.Kind, maximumBytes));
                 var hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken));
                 if (hash != entry.Descriptor.Sha256)
                     throw new CaptureFileException(CaptureFileFailure.InputChanged);
@@ -143,6 +156,11 @@ namespace XMAT.ApplicationServices
             if (file.Length > maximumBytes)
                 throw new QueryException(QueryError.ResultLimit, "The input exceeds the approved data limit.");
         }
+
+        private static long LimitOf(CaptureInputKind kind, long maximumBytes) =>
+            kind == CaptureInputKind.ReplaySummary
+                ? Math.Min(maximumBytes, Operations.Replay.ReplaySummaryReader.MaximumInputBytes)
+                : maximumBytes;
 
         private sealed record Entry(
             InputFileDescriptor Descriptor, string Directory,

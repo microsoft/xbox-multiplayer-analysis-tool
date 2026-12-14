@@ -318,7 +318,11 @@ namespace XMAT.Operations.Replay
     // all of it was ("none", "partial", "uncertain" or "complete"), and ResponseFraming ("content-length", "chunked", "close"
     // or "none", null without a response); all three are null for other sends. A managed send (Transport "managed") has
     // ManagedSendId, the identity under which its capture recorded each of its hops, and, when the capture refused its last
-    // hop, ManagedRefusal (ReplayExchange.ManagedRefusal); both are null for other sends.
+    // hop, ManagedRefusal (ReplayExchange.ManagedRefusal); both are null for other sends. VerificationDisposition is what
+    // verify made of the send, set by ReplayOperation, which knows the options, the captured response and the outcome; it
+    // is null for a result made elsewhere, whose disposition is only what its other fields prove
+    // (ReplayResultProjection.DispositionOf). VerifyDiffRequested says whether the run asked for verification differences
+    // (ReplayOptions.VerifyDiff); null when that is not known, never taken for false.
     internal sealed record ReplayItemResult(
         int Id,
         string DeviceId,
@@ -344,7 +348,51 @@ namespace XMAT.Operations.Replay
         string RequestWrite = null,
         string ResponseFraming = null,
         Guid? ManagedSendId = null,
-        string ManagedRefusal = null);
+        string ManagedRefusal = null,
+        ReplayVerificationDisposition VerificationDisposition = null,
+        bool? VerifyDiffRequested = null);
+
+    internal enum ReplayVerificationState
+    {
+        NotRequested,
+        Match,
+        Mismatch,
+        NotVerified,
+        Unavailable,
+        Unknown,
+    }
+
+    internal enum ReplayVerificationReason
+    {
+        None,
+
+        NoBaseline,
+
+        CapturedResponseMissing,
+
+        CapturedBodyNotKept,
+
+        SendIncomplete,
+
+        MetadataUnavailable,
+
+        Unknown,
+    }
+
+    internal sealed record ReplayVerificationDisposition(ReplayVerificationState State, ReplayVerificationReason Reason)
+    {
+        internal static ReplayVerificationDisposition NotRequested { get; } =
+            new(ReplayVerificationState.NotRequested, ReplayVerificationReason.None);
+
+        internal static ReplayVerificationDisposition Matched { get; } =
+            new(ReplayVerificationState.Match, ReplayVerificationReason.None);
+
+        internal static ReplayVerificationDisposition Mismatched { get; } =
+            new(ReplayVerificationState.Mismatch, ReplayVerificationReason.None);
+
+        internal static ReplayVerificationDisposition NotVerified(ReplayVerificationReason reason) =>
+            new(ReplayVerificationState.NotVerified, reason);
+    }
 
     // InputKind and InputSha256 describe a capture file and are null for other sources. StoredText is how the file's stored
     // text was used, as summaries report it: literal or ambiguousUnmarked for an XMAT capture, notApplicable for a SAZ

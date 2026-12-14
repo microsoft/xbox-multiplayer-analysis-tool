@@ -55,6 +55,12 @@ namespace XMAT.AgentAccess
         internal bool IsAccepting => IsEnabled && !_paused && !_disposed;
         internal event EventHandler Changed;
 
+        // M2 classification cannot survive connection cleanup.
+        internal bool HasReplyClassification(AgentSession session) => _data.HasReplyClassification(session);
+
+        // initialLimits, summaryInputs and timeProvider are internal construction dependencies: every session's initial limits
+        // (by default the AgentLimits defaults), the input registry that replay summaries are admitted and read through (by
+        // default the model's own) and the clock of the replay-summary deadlines (by default the system's).
         internal AgentAccessHost(
             CaptureAppModel model,
             Dispatcher dispatcher,
@@ -63,7 +69,10 @@ namespace XMAT.AgentAccess
             ICaptureProxyOperations proxyOperations = null,
             ICaptureEtlImports etlImports = null,
             AgentAccessPolicyService policy = null,
-            Guid? instanceId = null)
+            Guid? instanceId = null,
+            AgentLimits initialLimits = null,
+            ICaptureFileInputs summaryInputs = null,
+            TimeProvider timeProvider = null)
         {
             ArgumentNullException.ThrowIfNull(model);
             ArgumentNullException.ThrowIfNull(dispatcher);
@@ -71,7 +80,7 @@ namespace XMAT.AgentAccess
             InstanceId = instanceId ?? Guid.NewGuid();
             if (InstanceId == Guid.Empty)
                 throw new ArgumentOutOfRangeException(nameof(instanceId));
-            Runtime = new(policy);
+            Runtime = new(policy, initialLimits: initialLimits);
             _model = model;
             _catalog = model.CaptureCatalog;
             _application = new AgentCaptureApplication(Runtime, _catalog, operations ?? model.CaptureOperations,
@@ -79,7 +88,7 @@ namespace XMAT.AgentAccess
             _captureQueries = model.CaptureQueries;
             _queries = new AgentQueryApplication(Runtime, _captureQueries, () => IsAccepting, model.CaptureFileExports);
             _data = new AgentDataApplication(Runtime, model.CaptureInvestigation, () => IsAccepting,
-                model.CaptureFileExports, model);
+                model.CaptureFileExports, model, summaryInputs ?? model.CaptureFileInputs, timeProvider);
             _scripts = new AgentScriptApplication(Runtime, model.CaptureScripts, () => IsAccepting,
                 model.CaptureFileExports, model.CaptureFileInputs);
             _devices = new AgentDeviceApplication(Runtime, devices ?? model.CaptureDevices, _catalog, () => IsAccepting);
@@ -359,10 +368,12 @@ namespace XMAT.AgentAccess
         {
             try
             {
+                // Open classification before serving; only this connection's cleanup retires it.
+                _data.OpenReplyClassification(connection.Session);
                 await using var bounded = new BoundedMcpInputStream(pipe);
                 McpServer server = null;
                 var tools = new AgentMcpTools(Runtime, connection.Session, _application, _queries, _data, _scripts, _devices, _proxy, _captureFiles, _clear, _administration,
-                    () => server?.ClientInfo?.Name ?? "MCP client", _lifecycle, _model.IsHeadless);
+                    () => server?.ClientInfo?.Name ?? "MCP client", _lifecycle, _model.IsHeadless, () => CloseConnection(connection));
                 server = McpServer.Create(new StreamServerTransport(bounded, pipe), new McpServerOptions
                 {
                     ServerInfo = new Implementation { Name = "XMAT", Version = "0.3.0" },
@@ -390,6 +401,8 @@ namespace XMAT.AgentAccess
                 catch (AgentAccessException exception) when (exception.Error == AgentAccessError.SessionClosed) { }
                 finally
                 {
+                    // Retire classification before late work can publish another reply.
+                    _data.ForgetReplyClassification(connection.Session);
                     lock (_gate)
                     { _connections.Remove(connection.Session.Id); }
                     connection.Cancellation.Dispose();
@@ -402,6 +415,18 @@ namespace XMAT.AgentAccess
             try
             { await connection.Cancellation.CancelAsync(); }
             catch (ObjectDisposedException) { }
+        }
+
+        // Cancel server and transport before a closing request can write again.
+        private static void CloseConnection(Connection connection)
+        {
+            try
+            { connection.Cancellation.Cancel(); }
+            catch (ObjectDisposedException) { }
+            catch (AggregateException)
+            {
+                Trace.TraceError("An XMAT agent connection did not close cleanly.");
+            }
         }
 
         public async ValueTask DisposeAsync()

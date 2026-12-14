@@ -10,7 +10,8 @@ using System.Threading.Tasks;
 
 namespace XMAT.SharedInterfaces
 {
-    public enum CaptureInputKind { ScriptSource, CaptureDatabase, FiddlerSaz, NetworkTraceEtl }
+    // ReplaySummary is its own xmat-replay/1 input kind, never a capture.
+    public enum CaptureInputKind { ScriptSource, CaptureDatabase, FiddlerSaz, NetworkTraceEtl, ReplaySummary }
     public sealed record InputFileDescriptor(
         Guid Id, CaptureInputKind Kind, string FileName, long Length, string Sha256);
     public sealed record ScriptFileInput(InputFileDescriptor File, string Source);
@@ -30,6 +31,12 @@ namespace XMAT.SharedInterfaces
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default);
         Task<InputFileDescriptor> CopyEtlAsync(
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        // Revalidate identity, length, and hash before exposing the held file, never its path.
+        Task<T> ReadReplaySummaryAsync<T>(
+            Guid inputId, long maximumBytes, Func<InputFileDescriptor, Stream, CancellationToken, Task<T>> read,
+            CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }
 }

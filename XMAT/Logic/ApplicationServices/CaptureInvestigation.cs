@@ -45,6 +45,9 @@ namespace XMAT.ApplicationServices
             model.InitializeInvestigationTracking();
         }
 
+        // Test seam.
+        internal Func<CancellationToken, Task> SnapshotAcquired { get; set; }
+
         private static readonly string[] WebMetadataFields =
         [
             "id", Web.FieldKey_DeviceName, Web.FieldKey_RequestNumber, Web.FieldKey_RequestTimestamp,
@@ -187,15 +190,26 @@ namespace XMAT.ApplicationServices
 
         public Task<CaptureDataResult> SearchAsync(
             Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options,
-            CancellationToken cancellationToken = default) => RunAsync(sourceId, kind, filter, options, false, cancellationToken);
+            CancellationToken cancellationToken = default) => SearchAsync(sourceId, kind, filter, options, false, cancellationToken);
 
         public Task<CaptureDataResult> AnalyzeAsync(
             Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options,
-            CancellationToken cancellationToken = default) => RunAsync(sourceId, kind, filter, options, true, cancellationToken);
+            CancellationToken cancellationToken = default) => AnalyzeAsync(sourceId, kind, filter, options, false, cancellationToken);
+
+        // Host policy alone controls whether live replay overlays are copied, joined, and charged.
+        internal Task<CaptureDataResult> SearchAsync(
+            Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options, bool replayResults,
+            CancellationToken cancellationToken) =>
+            RunAsync(sourceId, kind, filter, options, false, replayResults, cancellationToken);
+
+        internal Task<CaptureDataResult> AnalyzeAsync(
+            Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options, bool replayResults,
+            CancellationToken cancellationToken) =>
+            RunAsync(sourceId, kind, filter, options, true, replayResults, cancellationToken);
 
         private async Task<CaptureDataResult> RunAsync(
             Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options,
-            bool analyze, CancellationToken cancellationToken)
+            bool analyze, bool replayResults, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(options);
             filter ??= new();
@@ -211,14 +225,25 @@ namespace XMAT.ApplicationServices
                         throw new CaptureDataException(CaptureDataError.UnsupportedData);
                     return await ReadWebSocketsAsync(sourceId, filter, options, deadline.Token);
                 }
-                var acquisition = await CreateSnapshotAsync(sourceId, deadline.Token);
+                var acquisition = await CreateSnapshotAsync(
+                    sourceId, kind, options.MaximumResultBytes, replayResults, deadline.Token);
                 snapshot = acquisition.Snapshot;
+                if (SnapshotAcquired is { } acquired)
+                    await acquired(deadline.Token);
                 await using var preparation = analyze
                     ? await PrepareAnalysisAsync(sourceId, kind, filter, deadline.Token)
                     : null;
                 var result = await ReadSnapshotAsync(snapshot, acquisition.Source, kind, filter, options, analyze, preparation,
-                    null, null, null, null, acquisition.Captures, null, acquisition.TextSource, null, deadline.Token);
+                    null, null, null, null, acquisition.Captures, null, acquisition.TextSource, null, acquisition.Overlay,
+                    deadline.Token);
                 snapshot = null;
+                // Refuse publication if the replay association changed after the join.
+                if (acquisition.Overlay is { } overlay &&
+                    !await InvokeAsync(() => Task.FromResult(_model.IsReplayOverlayCurrent(overlay.Association))))
+                {
+                    await result.DisposeAsync();
+                    throw new CaptureDataException(CaptureDataError.SourceChanged);
+                }
                 return result;
             }
             catch (QueryException exception)
@@ -256,7 +281,7 @@ namespace XMAT.ApplicationServices
                     source.CaptureId, source.CaptureEpoch, run.Id, outputDirectory,
                     _model.GetInvestigationCaptureReferences(source.Source.Id), null,
                     (controller as WebServiceDeviceCaptureController)?.ExportTextSource ?? CaptureTextSource.Unknown,
-                    run.ProcessFilter, cancellationToken);
+                    run.ProcessFilter, null, cancellationToken);
                 retained = true;
                 _model.RegisterDesktopInvestigation(run, result);
                 return result;
@@ -282,7 +307,7 @@ namespace XMAT.ApplicationServices
                 var result = await ReadSnapshotAsync(source.Snapshot, source.Source, CaptureDataKind.NetworkTrace, source.Filter,
                     new QueryExecutionOptions(TimeSpan.FromSeconds(60)), true, new Preparation(null, null, networkOptions, _dispatcher),
                     source.CaptureId, source.CaptureEpoch, run.Id, null,
-                    _model.GetInvestigationCaptureReferences(source.Source.Id), ids, null, null, cancellationToken);
+                    _model.GetInvestigationCaptureReferences(source.Source.Id), ids, null, null, null, cancellationToken);
                 retained = true;
                 _model.RegisterDesktopInvestigation(run, result);
                 return result;
@@ -299,7 +324,7 @@ namespace XMAT.ApplicationServices
             QueryExecutionOptions options, bool analyze, Preparation preparation, Guid? captureId, long? captureEpoch,
             long? desktopRunId, string desktopOutputDirectory, IReadOnlyList<CaptureDescriptor> captureReferences,
             IReadOnlySet<long> selectedRecordIds, CaptureTextSource textSource, ProcessFilterSpec processFilter,
-            CancellationToken cancellationToken)
+            CaptureAppModel.ReplayOverlaySnapshot overlay, CancellationToken cancellationToken)
         {
             var fields = kind == CaptureDataKind.WebProxy ? analyze ? WebAnalysisFields : WebMetadataFields : PacketFields;
             var table = kind == CaptureDataKind.WebProxy ? Web.TableName : NetworkTraceCaptureMethod.TableName;
@@ -359,6 +384,10 @@ namespace XMAT.ApplicationServices
                     malformed++;
                     continue;
                 }
+                if (overlay != null && overlay.Rows.TryGetValue(summary.RecordId, out var replay) &&
+                    !reader.Cell(row, Web.FieldKey_DeviceName).IsTruncated &&
+                    string.Equals(reader.Text(row, Web.FieldKey_DeviceName), overlay.Association.DeviceName, StringComparison.Ordinal))
+                    summary = summary with { Replay = replay };
                 if (summary.Timestamp == null || malformedMetadata)
                 {
                     malformed++;
@@ -475,20 +504,26 @@ namespace XMAT.ApplicationServices
             return result;
         }
 
-        private Task<(IQuerySession Snapshot, IReadOnlyList<CaptureDescriptor> Captures, QuerySourceDescriptor Source, CaptureTextSource TextSource)> CreateSnapshotAsync(
-            Guid sourceId, CancellationToken cancellationToken) =>
+        // Copy overlay and database snapshot under the same source lease.
+        private Task<(IQuerySession Snapshot, IReadOnlyList<CaptureDescriptor> Captures, QuerySourceDescriptor Source, CaptureTextSource TextSource, CaptureAppModel.ReplayOverlaySnapshot Overlay)> CreateSnapshotAsync(
+            Guid sourceId, CaptureDataKind kind, long overlayBytes, bool replayResults, CancellationToken cancellationToken) =>
             _queries is CaptureQueries applicationQueries
                 ? applicationQueries.ReadSourceAsync(sourceId, async source =>
                 {
                     var descriptor = (await _queries.GetSourcesAsync(cancellationToken)).Single(source => source.Id == sourceId);
                     var snapshot = await source.CreateQuerySessionAsync(cancellationToken);
                     try
-                    { return (snapshot, _model.GetInvestigationCaptureReferences(sourceId), descriptor, CaptureTextSource.Of(source)); }
+                    {
+                        var overlay = kind == CaptureDataKind.WebProxy && replayResults
+                            ? _model.CopyReplayOverlays(source, sourceId, overlayBytes, cancellationToken)
+                            : null;
+                        return (snapshot, _model.GetInvestigationCaptureReferences(sourceId), descriptor, CaptureTextSource.Of(source), overlay);
+                    }
                     catch { await snapshot.DisposeAsync(); throw; }
                 }, cancellationToken)
                 : CreateUnregisteredSnapshotAsync(sourceId, cancellationToken);
 
-        private async Task<(IQuerySession Snapshot, IReadOnlyList<CaptureDescriptor> Captures, QuerySourceDescriptor Source, CaptureTextSource TextSource)> CreateUnregisteredSnapshotAsync(
+        private async Task<(IQuerySession Snapshot, IReadOnlyList<CaptureDescriptor> Captures, QuerySourceDescriptor Source, CaptureTextSource TextSource, CaptureAppModel.ReplayOverlaySnapshot Overlay)> CreateUnregisteredSnapshotAsync(
             Guid sourceId, CancellationToken cancellationToken)
         {
             var snapshot = await _queries.CreateSessionAsync(sourceId, cancellationToken);
@@ -496,7 +531,7 @@ namespace XMAT.ApplicationServices
             {
                 var descriptor = (await _queries.GetSourcesAsync(cancellationToken)).SingleOrDefault(source => source.Id == sourceId)
                     ?? new QuerySourceDescriptor(sourceId, QuerySourceKind.Active, Localization.GetLocalizedString("AGENT_SOURCE_ACTIVE"));
-                return (snapshot, Array.Empty<CaptureDescriptor>(), descriptor, CaptureTextSource.Unknown);
+                return (snapshot, Array.Empty<CaptureDescriptor>(), descriptor, CaptureTextSource.Unknown, null);
             }
             catch { await snapshot.DisposeAsync(); throw; }
         }

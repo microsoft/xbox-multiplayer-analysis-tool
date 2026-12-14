@@ -1523,7 +1523,9 @@ namespace XMAT.Operations.Replay
                         exchange.RequestWrite,
                         exchange.ResponseFraming,
                         exchange.ManagedSendId,
-                        exchange.ManagedRefusal);
+                        exchange.ManagedRefusal,
+                        Disposition(options, step.Item, exchange.Outcome, verification),
+                        options.VerifyDiff);
                     lock (gate)
                     {
                         // A raw send that began is always recorded, even when the run is being cancelled: it
@@ -1582,6 +1584,37 @@ namespace XMAT.Operations.Replay
             }
         }
 
+        // Verification disposition follows first provable state and never invents a match.
+        internal static ReplayVerificationDisposition Disposition(
+            ReplayOptions options, ReplayItem item, ReplayOutcome outcome, ReplayVerification verification)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            ArgumentNullException.ThrowIfNull(item);
+            if (!options.Verify)
+            {
+                return ReplayVerificationDisposition.NotRequested;
+            }
+
+            if (outcome != ReplayOutcome.Completed)
+            {
+                return ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.SendIncomplete);
+            }
+
+            if (item.Original == null)
+            {
+                return ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.NoBaseline);
+            }
+
+            if (item.UnverifiableReason is ReplayVerificationReason reason)
+            {
+                return ReplayVerificationDisposition.NotVerified(reason);
+            }
+
+            return verification == null
+                ? ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.Unknown)
+                : verification.Matches ? ReplayVerificationDisposition.Matched : ReplayVerificationDisposition.Mismatched;
+        }
+
         private static OperationResult<ReplayResult> Failure(
             OperationOutcome outcome, string code, OperationDiagnosticSeverity severity, string message) =>
             OperationResult<ReplayResult>.Failure(outcome, new OperationDiagnostic(code, severity, message));
@@ -1620,6 +1653,14 @@ namespace XMAT.Operations.Replay
                 int.TryParse(Original.Status, NumberStyles.None, CultureInfo.InvariantCulture, out _) &&
                 !(Original.ResponseHeaders.ContainsKey(RequestReplayDraft.ResponseBodyNotKeptHeader) &&
                     (Original.ResponseBody?.Length ?? 0) == 0);
+
+            // Baseline is unavailable when status is missing or GUI omitted the captured body.
+            internal ReplayVerificationReason? UnverifiableReason =>
+                Original == null || Verifiable
+                    ? null
+                    : int.TryParse(Original.Status, NumberStyles.None, CultureInfo.InvariantCulture, out _)
+                        ? ReplayVerificationReason.CapturedBodyNotKept
+                        : ReplayVerificationReason.CapturedResponseMissing;
         }
 
         // StoredText is how a capture file's stored text was used (ReplayResult.StoredText); null for other sources.

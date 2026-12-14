@@ -769,7 +769,8 @@ namespace XMAT.Tests.Cli
                         ClientCertificate: certificate,
                         AllowClientCertificate: origin,
                         WindowsAuth: true,
-                        AllowWindowsAuth: origin),
+                        AllowWindowsAuth: origin,
+                        Verify: true),
                     CliLimits.Default)
                 {
                     InputKind = "saz",
@@ -824,7 +825,7 @@ namespace XMAT.Tests.Cli
                     "id", "device", "request", "sequence", "iteration", "outcome", "status", "durationMs", "responseBytes",
                     "redirects", "transport", "httpVersion", "responseVersion", "authHeaderSchemeObserved", "raw",
                     "requestWrite", "requestBytesWritten", "responseFraming", "managedSendId", "managedRefusal", "code", "verify",
-                    "files",
+                    "verification", "files",
                 },
                 replays[0].EnumerateObject().Select(property => property.Name));
             Assert.All(
@@ -843,6 +844,17 @@ namespace XMAT.Tests.Cli
                     replays[1].GetProperty("responseVersion").ValueKind, replays[1].GetProperty("authHeaderSchemeObserved").ValueKind));
             Assert.Equal(("completed", 200, 12L), (replays[0].GetProperty("outcome").GetString(), replays[0].GetProperty("status").GetInt32(), replays[0].GetProperty("durationMs").GetInt64()));
             Assert.Equal("mismatch", replays[0].GetProperty("verify").GetProperty("result").GetString());
+
+            // What verify made of each send, as fixed words: the verdict, or why the send was not verified.
+            Assert.Equal(
+                new[] { ("mismatch", "none"), ("notVerified", "sendIncomplete") },
+                replays.Select(replay => VerificationOf(replay)));
+            Assert.Equal(
+                new[] { "state", "reason" },
+                replays[0].GetProperty("verification").EnumerateObject().Select(property => property.Name));
+            Assert.Equal(
+                replays.Select(replay => VerificationOf(replay)),
+                summary.RootElement.GetProperty("replays").EnumerateArray().Select(replay => VerificationOf(replay)));
             Assert.Equal("replays/00001/response.http", replays[0].GetProperty("files").GetProperty("response").GetString());
             Assert.Equal(JsonValueKind.Null, replays[1].GetProperty("status").ValueKind);
             Assert.Equal(JsonValueKind.Null, replays[1].GetProperty("files").GetProperty("response").ValueKind);
@@ -850,6 +862,46 @@ namespace XMAT.Tests.Cli
             Assert.False(unpublished.RootElement.GetProperty("replays")[0].TryGetProperty("files", out _));
             JsonElement totals = published.RootElement.GetProperty("totals");
             Assert.Equal((2, 1, 1, 0, 1), (totals.GetProperty("replays").GetInt32(), totals.GetProperty("completed").GetInt32(), totals.GetProperty("failed").GetInt32(), totals.GetProperty("matched").GetInt32(), totals.GetProperty("mismatched").GetInt32()));
+        }
+
+        // A result without a disposition says only what its fields and run options prove (a verdict, a run that did not
+        // ask, an incomplete response), else an unknown reason: never a match, never a request that was not made.
+        [Fact]
+        public void ReplayJson_Verification_IsTheOperationsDisposition_OrOnlyWhatTheResultProves()
+        {
+            var completed = new ReplayItemResult(1, "d1", 7, 1, ReplayOutcome.Completed, 200, TimeSpan.Zero, 5, 0, null, null);
+            ReplayItemResult failed = completed with
+            {
+                Id = 2, Outcome = ReplayOutcome.Failed, StatusCode = 0, Code = "replay.send.failed",
+            };
+            ReplayItemResult notKept = completed with
+            {
+                Id = 3,
+                VerificationDisposition = ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.CapturedBodyNotKept),
+            };
+
+            Assert.Equal(
+                new[] { ("notVerified", "unknown"), ("notVerified", "sendIncomplete"), ("notVerified", "capturedBodyNotKept") },
+                ReplayRows(true, completed, failed, notKept).Select(replay => VerificationOf(replay)));
+            Assert.Equal(
+                new[] { ("notRequested", "none"), ("notRequested", "none") },
+                ReplayRows(false, completed, failed).Select(replay => VerificationOf(replay)));
+        }
+
+        private static JsonElement[] ReplayRows(bool verify, params ReplayItemResult[] items)
+        {
+            var report = new CliReport(CliCommands.Replay, "run")
+            {
+                Replay = new CliReplayReport(new CliReplay(Selection: "1", Verify: verify), CliLimits.Default) { Items = items },
+            };
+            using JsonDocument json = JsonDocument.Parse(CliJson.Serialize(report));
+            return json.RootElement.GetProperty("replays").EnumerateArray().Select(replay => replay.Clone()).ToArray();
+        }
+
+        private static (string State, string Reason) VerificationOf(JsonElement replay)
+        {
+            JsonElement verification = replay.GetProperty("verification");
+            return (verification.GetProperty("state").GetString(), verification.GetProperty("reason").GetString());
         }
 
         // Each send also gets the identity its hops were recorded under and, when the capture refused its last hop, why;

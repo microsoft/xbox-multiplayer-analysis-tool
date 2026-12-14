@@ -13,7 +13,7 @@ namespace XMAT.SharedInterfaces
 {
     public enum CaptureDataKind { WebProxy, NetworkTrace, WebSocket }
     public enum CaptureFindingSeverity { Info, Warning, Error }
-    public enum CaptureDataSection { Records, Metrics, Findings, Reports }
+    public enum CaptureDataSection { Records, Metrics, Findings, Reports, ReplayResults }
     public enum CaptureDataError { InvalidFilter, UnsupportedData, SourceBusy, SourceChanged, LimitExceeded, Timeout, DetailNotFound }
     public enum CaptureDetailKind { Record, Finding, Report }
     public enum CaptureAnalysisScope { ExplicitFilter, DesktopVisibleRecords }
@@ -132,6 +132,10 @@ namespace XMAT.SharedInterfaces
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? ManagedHop { get; init; }
+
+        // Memory-only live result joined only while its exact recording identity remains current.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public ReplayResultRow Replay { get; init; }
     }
 
     public sealed record CaptureWebSocketAvailability(

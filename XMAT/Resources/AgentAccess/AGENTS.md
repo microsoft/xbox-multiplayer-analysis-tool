@@ -72,6 +72,13 @@ After MCP connection, discover tool schemas and call `xmat_get_session`. Tools i
 3. Poll `xmat_get_operation`, then `xmat_get_result`. Acceptance is not completion. Continue bounded
    pages/chunks using returned cursors; use exact immutable-result CSV/JSON export, not rerun SQL.
 4. Release owned results/downloads when finished. Treat IDs/cursors as connection-owned.
+5. `xmat_open_replay_summary` with an absolute `summary.json` path of an `xmat replay`/`compose` run and a stable
+   `idempotencyKey` reads its rows after a confirmation that names the exact file; page them with `xmat_get_data_page`
+   section `ReplayResults`. On a desktop host, records of its **XMAT Replays** tab carry `replay`. Both are offered only
+   under the configured global policy, and both only describe recorded runs: nothing is sent or compared again,
+   referenced files are never opened, and unknown stays unknown.
+   A confirmation that would not fit the session's response limit is withdrawn (`Cancelled`) with `LimitExceeded`;
+   that key then returns the withdrawn operation, so ask again with a new key.
 
 SQL remains read-only in Full control. Under redaction, a fresh projected database is created before
 arbitrary SQL; pages, exact value chunks and CSV/JSON exports all read that same projected result.
@@ -93,6 +100,8 @@ read-only files, preferences, navigation, or new projected-query exports.
 Actual loss/replacement of data, file overwrite, new C# activation, disruptive external changes,
 cross-client interference/takeover, broad host-list edits and raw output under Redacted can require
 negotiated MCP form elicitation or a request/session/policy-bound continuation for `xmat_confirm_operation`.
+Reading a local replay summary into the session (`xmat_open_replay_summary`) always asks for that confirmation, naming
+the file, its size and SHA-256.
 Only ask when a consequential confirmation or explicit unsaved-state decision is required. Accepted
 script ID/hash versions are remembered within the host across clients, not across access/data-policy
 changes or restarts; unchanged accepted code does not need another capture-start confirmation.

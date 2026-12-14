@@ -16,12 +16,20 @@ namespace XMAT.AgentAccess
 {
     internal sealed partial class AgentDataApplication(
         AgentRuntime runtime, ICaptureInvestigation investigation, Func<bool> accepting,
-        ICaptureFileExports fileExports = null, CaptureAppModel navigationModel = null)
+        ICaptureFileExports fileExports = null, CaptureAppModel navigationModel = null, ICaptureFileInputs inputs = null,
+        TimeProvider timeProvider = null)
     {
         private AgentRuntime Runtime => runtime;
         private ICaptureInvestigation Investigation => investigation;
         private ICaptureFileExports FileExports => fileExports;
         private CaptureAppModel NavigationModel => navigationModel;
+        private ICaptureFileInputs Inputs => inputs;
+        private TimeProvider Clock => timeProvider ?? TimeProvider.System;
+        private bool IsAccepting => accepting();
+
+        // Only policy hosts expose liveMemory replay overlays because only they classify every related reply as M2.
+        private bool LiveReplayResults => runtime.Policy != null;
+
         private readonly object _gate = new();
         private readonly Dictionary<Guid, Entry> _results = new();
         private readonly Dictionary<AgentSession, int> _reserved = new();
@@ -48,82 +56,117 @@ namespace XMAT.AgentAccess
             var action = analyze ? "data.analyze" : "data.search";
             var hash = AgentOperationDescriptor.Hash(new { sourceId, kind, filter, timeoutSeconds, maximumResultBytes });
             var descriptor = new AgentOperationDescriptor(action, [permission], AgentOperationEffects.None, hash);
-            return runtime.Submit(session, descriptor, idempotencyKey, async context =>
+            // Execution may classify replies before Submit returns its ID.
+            var submitted = new TaskCompletionSource<Guid>(TaskCreationOptions.RunContinuationsAsynchronously);
+            try
             {
-                var limits = runtime.GetResponseLimits(session);
-                var seconds = timeoutSeconds ?? limits.QueryTimeoutSeconds;
-                var bytes = maximumResultBytes ?? limits.MaximumQueryResultBytes;
-                if (seconds <= 0 || seconds > limits.QueryTimeoutSeconds ||
-                    bytes < 16 * 1024 || bytes > limits.MaximumQueryResultBytes)
-                    throw new AgentAccessException(AgentAccessError.LimitExceeded);
-                Reserve(session, limits.MaximumQueryResults);
-                CaptureDataResult result = null;
-                var stored = false;
-                try
+                var id = runtime.Submit(session, descriptor, idempotencyKey, async context =>
                 {
+                    var limits = runtime.GetResponseLimits(session);
+                    var seconds = timeoutSeconds ?? limits.QueryTimeoutSeconds;
+                    var bytes = maximumResultBytes ?? limits.MaximumQueryResultBytes;
+                    if (seconds <= 0 || seconds > limits.QueryTimeoutSeconds ||
+                        bytes < 16 * 1024 || bytes > limits.MaximumQueryResultBytes)
+                        throw new AgentAccessException(AgentAccessError.LimitExceeded);
+                    var dataRevision = runtime.DataRevision;
+                    Reserve(session, limits.MaximumQueryResults);
+                    CaptureDataResult result = null;
+                    var stored = false;
                     try
                     {
-                        var options = new QueryExecutionOptions(TimeSpan.FromSeconds(seconds), bytes);
-                        var resolvedFilter = runtime.DataPolicy.Resolve(filter);
-                        result = analyze
-                            ? await investigation.AnalyzeAsync(sourceId, kind, resolvedFilter, options, context.CancellationToken)
-                            : await investigation.SearchAsync(sourceId, kind, resolvedFilter, options, context.CancellationToken);
+                        try
+                        {
+                            var options = new QueryExecutionOptions(TimeSpan.FromSeconds(seconds), bytes);
+                            var resolvedFilter = runtime.DataPolicy.Resolve(filter);
+                            result = await InvestigateAsync(sourceId, kind, resolvedFilter, options, analyze, context.CancellationToken);
+                        }
+                        catch (CaptureDataException exception)
+                        {
+                            throw new AgentAccessException(Map(exception.Error));
+                        }
+                        ValidateResult(result, sourceId, kind, analyze);
+                        // Recheck exact-source permission and policy revision after reading, before publication.
+                        DemandAccepting();
+                        runtime.Demand(session, permission);
+                        if (runtime.DataRevision != dataRevision)
+                            throw new AgentAccessException(AgentAccessError.SourceChanged);
+                        var entry = new Entry(session, sourceId, result);
+                        // Classify liveMemory results before publication; legacy hosts omit them.
+                        if (LiveReplayResults && result.Records.Any(record => record.Replay != null))
+                            ClassifyReplayReply(session, await submitted.Task.WaitAsync(context.CancellationToken), result.Id);
+                        lock (_gate)
+                        { _results.Add(result.Id, entry); }
+                        context.OwnResource(new AgentResourceKey(AgentResourceKind.CaptureData, result.Id),
+                            sourceId.ToString("D"), () => RemoveAsync(entry));
+                        stored = true;
+                        return AgentJson.Encode(new
+                        {
+                            resultId = result.Id,
+                            sourceId,
+                            result.SnapshotId,
+                            result.CapturedAt,
+                            result.Kind,
+                            result.IsAnalysis,
+                            result.ScannedRecords,
+                            result.MatchedRecords,
+                            result.MalformedRecords,
+                            result.EligibleServiceCalls,
+                            recordCount = result.Records.Count,
+                            metricCount = result.Metrics.Count,
+                            findingCount = result.Findings.Count,
+                            result.FirstTimestamp,
+                            result.LastTimestamp,
+                            result.CaptureId,
+                            result.CaptureEpoch,
+                            result.SnapshotKind,
+                            reportId = result.Report?.Id,
+                            reportDocumentCount = result.Report?.Documents.Count ?? 0
+                        });
                     }
-                    catch (CaptureDataException exception)
-                    {
-                        throw new AgentAccessException(Map(exception.Error));
-                    }
-                    ValidateResult(result, sourceId, kind, analyze);
-                    var entry = new Entry(session, sourceId, result);
-                    lock (_gate)
-                    { _results.Add(result.Id, entry); }
-                    context.OwnResource(new AgentResourceKey(AgentResourceKind.CaptureData, result.Id),
-                        sourceId.ToString("D"), () => RemoveAsync(entry));
-                    stored = true;
-                    return AgentJson.Encode(new
-                    {
-                        resultId = result.Id,
-                        sourceId,
-                        result.SnapshotId,
-                        result.CapturedAt,
-                        result.Kind,
-                        result.IsAnalysis,
-                        result.ScannedRecords,
-                        result.MatchedRecords,
-                        result.MalformedRecords,
-                        result.EligibleServiceCalls,
-                        recordCount = result.Records.Count,
-                        metricCount = result.Metrics.Count,
-                        findingCount = result.Findings.Count,
-                        result.FirstTimestamp,
-                        result.LastTimestamp,
-                        result.CaptureId,
-                        result.CaptureEpoch,
-                        result.SnapshotKind,
-                        reportId = result.Report?.Id,
-                        reportDocumentCount = result.Report?.Documents.Count ?? 0
-                    });
-                }
-                finally
-                {
-                    lock (_gate)
-                    {
-                        if (--_reserved[session] == 0)
-                            _reserved.Remove(session);
-                    }
-                    if (!stored && result != null)
+                    finally
                     {
                         lock (_gate)
-                        { _results.Remove(result.Id); }
-                        await result.DisposeAsync();
+                        {
+                            if (--_reserved[session] == 0)
+                                _reserved.Remove(session);
+                        }
+                        if (!stored && result != null)
+                        {
+                            lock (_gate)
+                            { _results.Remove(result.Id); }
+                            await result.DisposeAsync();
+                        }
                     }
-                }
-            }, _ => Task.FromResult(accepting()));
+                }, _ => Task.FromResult(accepting()));
+                submitted.TrySetResult(id);
+                return id;
+            }
+            catch
+            {
+                submitted.TrySetCanceled();
+                throw;
+            }
+        }
+
+        // Legacy application providers never copy/join/charge overlays; arbitrary providers retain prior behavior.
+        private Task<CaptureDataResult> InvestigateAsync(
+            Guid sourceId, CaptureDataKind kind, CaptureDataFilter filter, QueryExecutionOptions options, bool analyze,
+            CancellationToken cancellationToken)
+        {
+            if (investigation is ApplicationServices.CaptureInvestigation concrete)
+                return analyze
+                    ? concrete.AnalyzeAsync(sourceId, kind, filter, options, LiveReplayResults, cancellationToken)
+                    : concrete.SearchAsync(sourceId, kind, filter, options, LiveReplayResults, cancellationToken);
+            return analyze
+                ? investigation.AnalyzeAsync(sourceId, kind, filter, options, cancellationToken)
+                : investigation.SearchAsync(sourceId, kind, filter, options, cancellationToken);
         }
 
         internal JsonElement ReadPage(AgentSession session, Guid resultId, CaptureDataSection section, string cursor)
         {
             DemandAccepting();
+            if (section == CaptureDataSection.ReplayResults)
+                return ReadReplaySummaryPage(session, resultId, cursor);
             var entry = GetEntry(session, resultId);
             using var lease = Use(entry, false);
             var result = entry.Result;
@@ -131,7 +174,8 @@ namespace XMAT.AgentAccess
             var offset = ReadOffset(session, resultId, key, cursor);
             return section switch
             {
-                CaptureDataSection.Records => Page(session, result, result.Records, offset, key),
+                CaptureDataSection.Records => Page(session, result, result.Records, offset, key,
+                    shape: LiveReplayResults ? null : WithoutReplay),
                 CaptureDataSection.Metrics => Page(session, result, result.Metrics, offset, key),
                 CaptureDataSection.Findings => Page(session, result, result.Findings, offset, key),
                 CaptureDataSection.Reports => Page(session, result,
@@ -158,6 +202,8 @@ namespace XMAT.AgentAccess
         internal async Task<JsonElement> ReleaseAsync(AgentSession session, Guid resultId)
         {
             DemandAccepting();
+            if (FindReplaySummary(session, resultId) is { } summary)
+                return await ReleaseReplaySummaryAsync(session, summary);
             var entry = GetEntry(session, resultId);
             Task binding;
             lock (_gate)
@@ -182,13 +228,23 @@ namespace XMAT.AgentAccess
         internal async Task DisposeResultsAsync()
         {
             Entry[] entries;
+            ReplaySummaryEntry[] summaries;
             lock (_gate)
-            { entries = _results.Values.ToArray(); }
-            await Task.WhenAll(entries.Select(RemoveAsync));
+            {
+                entries = _results.Values.ToArray();
+                summaries = _replaySummaries.Values.ToArray();
+                _replyClassifications.Clear();
+            }
+            await Task.WhenAll(entries.Select(RemoveAsync).Concat(summaries.Select(RemoveReplaySummaryAsync)));
         }
 
+        // Legacy projection strips overlays only from the page, not retained navigation/detail state.
+        private static readonly Func<CaptureRecordSummary, CaptureRecordSummary> WithoutReplay =
+            row => row.Replay == null ? row : row with { Replay = null };
+
         private JsonElement Page<T>(
-            AgentSession session, CaptureDataResult result, IReadOnlyList<T> rows, long offset, string key, bool retained = true)
+            AgentSession session, CaptureDataResult result, IReadOnlyList<T> rows, long offset, string key, bool retained = true,
+            Func<T, T> shape = null)
         {
             if (offset > rows.Count)
                 throw new AgentAccessException(AgentAccessError.OperationNotFound);
@@ -199,6 +255,8 @@ namespace XMAT.AgentAccess
             for (var index = offset; index < rows.Count && values.Count < limits.ResponseRows; index++)
             {
                 var row = rows[checked((int)index)];
+                if (shape != null)
+                    row = shape(row);
                 var size = JsonSerializer.SerializeToUtf8Bytes(row, AgentJson.Options).Length;
                 if (used + size > budget)
                 {
@@ -236,12 +294,14 @@ namespace XMAT.AgentAccess
             return page;
         }
 
+        // All retained and pending result kinds share one per-session count.
         private void Reserve(AgentSession session, int maximum)
         {
             lock (_gate)
             {
                 var pending = _reserved.GetValueOrDefault(session);
-                if (_results.Values.Count(entry => ReferenceEquals(entry.Owner, session)) + pending >= maximum)
+                if (_results.Values.Count(entry => ReferenceEquals(entry.Owner, session)) +
+                    _replaySummaries.Values.Count(entry => ReferenceEquals(entry.Owner, session)) + pending >= maximum)
                     throw new AgentAccessException(AgentAccessError.LimitExceeded);
                 _reserved[session] = pending + 1;
             }

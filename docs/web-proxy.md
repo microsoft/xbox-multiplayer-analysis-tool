@@ -1618,6 +1618,9 @@ then clears what it shows and keeps none of the tab's requests or their differen
 it still names the tab and the request, to say why. You can select and
 copy the window's text, as you can a body in the request details: copying puts the
 captured content that you copy on the clipboard, where other applications can read it.
+[Agent Access](agent-access.md#replay-results) sees only a row's verdict, why it was not
+verified, which of the status and body differed and whether the differences were kept, never
+the differences themselves.
 
 ## Streaming and large responses
 
