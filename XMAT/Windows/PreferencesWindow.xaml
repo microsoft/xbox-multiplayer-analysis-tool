@@ -44,6 +44,9 @@
                     <TextBlock x:Name="ThemeLabel" Margin="{local:Look NewToken='HeadingDescriptionGap', Original='0,0,0,4'}"/>
                     <ComboBox x:Name="ThemeChoice" Margin="{local:Look NewToken='0,0,0,SpaceM', Original='0,0,0,12'}"/>
                     <TextBlock x:Name="LanguageRestart" TextWrapping="Wrap"/>
+                    <CheckBox x:Name="VimKeysCheck" Margin="{local:Look NewToken='0,SpaceM,0,0', Original='0,12,0,0'}">
+                        <TextBlock x:Name="VimKeysLabel" TextWrapping="Wrap"/>
+                    </CheckBox>
                 </StackPanel>
             </TabItem>
         </TabControl>

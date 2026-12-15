@@ -294,6 +294,275 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void PreferencesWindowShowsTheSavedVimKeysChoice()
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                setup.Model.PreferencesModel.VimKeys = true;
+                var window = OpenPreferences(owner, setup);
+                try
+                {
+                    Assert.True(((CheckBox)window.FindName("VimKeysCheck")).IsChecked);
+                    Assert.Equal(Localization.GetLocalizedString("CTRL_PREF_VIM_KEYS"),
+                        ((TextBlock)window.FindName("VimKeysLabel")).Text);
+                }
+                finally { window.Close(); }
+            });
+        }
+
+        // The service writes the other preferences, then the window writes Vim keys, only when they changed; they take effect
+        // when Save returns.
+        [Fact]
+        public void PreferencesWindowSavesVimKeysRightAfterTheOtherPreferencesAndAppliesThemAtOnce()
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                bool wasEnabled = VimSettings.Current.IsEnabled;
+                var writes = new List<AppPreferencesModel>();
+                setup.Save = () =>
+                {
+                    setup.Model.PreferencesModel.Serialized();
+                    writes.Add(JsonSerializer.Deserialize<CaptureAppSettings.AppSettings>(
+                        JsonSerializer.Serialize(new CaptureAppSettings.AppSettings(setup.Model))).Preferences);
+                    return Task.CompletedTask;
+                };
+                var window = OpenPreferences(owner, setup);
+                try
+                {
+                    VimSettings.Current.IsEnabled = false;
+                    var check = (CheckBox)window.FindName("VimKeysCheck");
+                    Assert.False(check.IsChecked);
+                    check.IsChecked = true;
+                    ((ComboBox)window.FindName("ThemeChoice")).SelectedItem = "Dark";
+
+                    var saved = Complete(window.SaveDraftAsync());
+
+                    Assert.True(saved.Committed && saved.Persisted);
+                    Assert.Equal(1, setup.SaveCount);
+                    Assert.Collection(writes,
+                        service => Assert.Equal(("Dark", false), (service.Theme, service.VimKeys)),
+                        vim => Assert.Equal(("Dark", true), (vim.Theme, vim.VimKeys)));
+                    Assert.True(setup.Model.PreferencesModel.VimKeys);
+                    Assert.True(VimSettings.Current.IsEnabled);
+                    Assert.True(check.IsChecked);
+
+                    writes.Clear();
+                    check.IsChecked = false;
+                    Assert.True(Complete(window.SaveDraftAsync()).Persisted);
+                    Assert.False(setup.Model.PreferencesModel.VimKeys);
+                    Assert.False(VimSettings.Current.IsEnabled);
+                    Assert.Equal([true, false], writes.Select(write => write.VimKeys));
+
+                    writes.Clear();
+                    Assert.True(Complete(window.SaveDraftAsync()).Persisted);
+                    Assert.Equal([false], writes.Select(write => write.VimKeys));
+                }
+                finally
+                {
+                    VimSettings.Current.IsEnabled = wasEnabled;
+                    window.Close();
+                }
+            });
+        }
+
+        // Another save while the window's is in flight, such as an agent's preference change, writes the settings as they
+        // are: the window's Vim keys choice is not in them until the window's own save goes through.
+        [Fact]
+        public void AnotherSaveDuringPreferencesWindowSaveDoesNotWriteItsVimKeysChoice()
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                bool wasEnabled = VimSettings.Current.IsEnabled;
+                var writes = new List<bool>();
+                setup.Save = () =>
+                {
+                    writes.Add(setup.Model.PreferencesModel.VimKeys);
+                    return Task.CompletedTask;
+                };
+                var agentChange = new ChangeBeforeApply(setup.Preferences, async () =>
+                {
+                    var current = await setup.Preferences.InspectAsync();
+                    await setup.Preferences.ApplyAsync(current.Revision, current.Values with { MaximumMtu = 1460 });
+                });
+                var window = OpenPreferences(owner, setup, agentChange);
+                try
+                {
+                    VimSettings.Current.IsEnabled = false;
+                    ((CheckBox)window.FindName("VimKeysCheck")).IsChecked = true;
+
+                    Assert.Equal(AdministrationFailure.SourceChanged,
+                        Assert.Throws<AdministrationException>(() => Complete(window.SaveDraftAsync())).Failure);
+
+                    Assert.Equal(1460, ApplicationPreferences.ReadValues(setup.Model.PreferencesModel).MaximumMtu);
+                    Assert.Equal([false], writes);
+                    Assert.False(setup.Model.PreferencesModel.VimKeys);
+                    Assert.False(VimSettings.Current.IsEnabled);
+                }
+                finally
+                {
+                    VimSettings.Current.IsEnabled = wasEnabled;
+                    window.Close();
+                }
+            });
+        }
+
+        [Fact]
+        public void PreferencesWindowClosedWithoutSavingLeavesVimKeysAlone()
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                bool wasEnabled = VimSettings.Current.IsEnabled;
+                var window = OpenPreferences(owner, setup);
+                try
+                {
+                    VimSettings.Current.IsEnabled = false;
+                    ((CheckBox)window.FindName("VimKeysCheck")).IsChecked = true;
+                    window.Close();
+
+                    Assert.False(setup.Model.PreferencesModel.VimKeys);
+                    Assert.False(VimSettings.Current.IsEnabled);
+                    Assert.Equal(0, setup.SaveCount);
+                }
+                finally
+                {
+                    VimSettings.Current.IsEnabled = wasEnabled;
+                    window.Close();
+                }
+            });
+        }
+
+        // The window keeps the choice for another try, but nothing has been turned on or saved.
+        [Fact]
+        public void PreferencesWindowRefusedSaveDoesNotTurnVimKeysOn()
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                bool wasEnabled = VimSettings.Current.IsEnabled;
+                var window = OpenPreferences(owner, setup);
+                try
+                {
+                    VimSettings.Current.IsEnabled = false;
+                    // A preference changed after the window opened, so the service refuses the window's old revision.
+                    setup.Model.PreferencesModel.Theme = "Dark";
+                    var check = (CheckBox)window.FindName("VimKeysCheck");
+                    check.IsChecked = true;
+
+                    Assert.Equal(AdministrationFailure.SourceChanged,
+                        Assert.Throws<AdministrationException>(() => Complete(window.SaveDraftAsync())).Failure);
+
+                    Assert.False(setup.Model.PreferencesModel.VimKeys);
+                    Assert.False(VimSettings.Current.IsEnabled);
+                    Assert.True(check.IsChecked);
+                    Assert.Equal(0, setup.SaveCount);
+                }
+                finally
+                {
+                    VimSettings.Current.IsEnabled = wasEnabled;
+                    window.Close();
+                }
+            });
+        }
+
+        // Like the other preferences, a choice that could not be written to the file still applies for this session. The
+        // window writes the whole of the settings, so when only the service's write failed, everything was saved after all.
+        [Theory]
+        [InlineData(true, false, true)]
+        [InlineData(false, true, false)]
+        [InlineData(true, true, false)]
+        public void PreferencesWindowAppliesVimKeysEvenWhenTheFileCannotBeWritten(
+            bool serviceWriteFails, bool vimKeysWriteFails, bool persisted)
+        {
+            application.Run(owner =>
+            {
+                using var setup = new AdministrationTestData();
+                bool wasEnabled = VimSettings.Current.IsEnabled;
+                int writes = 0;
+                setup.Save = () => (++writes == 1 ? serviceWriteFails : vimKeysWriteFails)
+                    ? throw new IOException("The settings file is locked.")
+                    : Task.CompletedTask;
+                var window = OpenPreferences(owner, setup);
+                try
+                {
+                    VimSettings.Current.IsEnabled = false;
+                    ((CheckBox)window.FindName("VimKeysCheck")).IsChecked = true;
+
+                    var saved = Complete(window.SaveDraftAsync());
+
+                    Assert.Equal(2, writes);
+                    Assert.True(saved.Committed);
+                    Assert.Equal(persisted, saved.Persisted);
+                    Assert.Equal(persisted ? null : AdministrationFailure.PersistenceFailed, saved.Failure);
+                    Assert.True(setup.Model.PreferencesModel.VimKeys);
+                    Assert.True(VimSettings.Current.IsEnabled);
+                }
+                finally
+                {
+                    VimSettings.Current.IsEnabled = wasEnabled;
+                    window.Close();
+                }
+            });
+        }
+
+        // Vim keys are a person's editing choice: agents can neither read nor change them through the preference service.
+        [Fact]
+        public void AgentPreferenceUpdatesLeaveVimKeysAlone()
+        {
+            application.Run(_ =>
+            {
+                using var setup = new AdministrationTestData();
+                Assert.DoesNotContain(nameof(AppPreferencesModel.VimKeys),
+                    typeof(ApplicationPreferenceValues).GetProperties().Select(property => property.Name));
+                setup.Model.PreferencesModel.VimKeys = true;
+                var before = Complete(setup.Preferences.InspectAsync());
+
+                var change = Complete(setup.Preferences.ApplyAsync(before.Revision, before.Values with { MaximumMtu = 1460 }));
+
+                Assert.True(change.Changed);
+                Assert.True(setup.Model.PreferencesModel.VimKeys);
+            });
+        }
+
+        private static PreferencesWindow OpenPreferences(
+            System.Windows.Window owner, AdministrationTestData setup, IApplicationPreferences preferences = null)
+        {
+            WpfTestHost.Show(owner, new Grid());
+            var window = new PreferencesWindow(setup.Model, preferences ?? setup.Preferences, () => setup.Save()) { Owner = owner };
+            window.Show();
+            PumpUntil(() => window.DataContext is AppPreferencesModel draft &&
+                !ReferenceEquals(draft, setup.Model.PreferencesModel));
+            return window;
+        }
+
+        // Runs another change just before the window's own reaches the service.
+        private sealed class ChangeBeforeApply(IApplicationPreferences inner, Func<Task> before) : IApplicationPreferences
+        {
+            public Task<ApplicationPreferenceSnapshot> InspectAsync(CancellationToken cancellationToken = default) =>
+                inner.InspectAsync(cancellationToken);
+
+            public Task<ApplicationPreferencePlan> PrepareAsync(
+                long expectedRevision, ApplicationPreferenceValues values, CancellationToken cancellationToken = default) =>
+                inner.PrepareAsync(expectedRevision, values, cancellationToken);
+
+            public async Task<ApplicationPreferenceChange> ApplyAsync(
+                long expectedRevision, ApplicationPreferenceValues values, CancellationToken cancellationToken = default)
+            {
+                await before();
+                return await inner.ApplyAsync(expectedRevision, values, cancellationToken);
+            }
+
+            public Task<ApplicationPreferenceChange> ExecuteAsync(
+                ApplicationPreferencePlan plan, CancellationToken cancellationToken = default) =>
+                inner.ExecuteAsync(plan, cancellationToken);
+
+            public Task DrainAsync() => inner.DrainAsync();
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]

@@ -37,7 +37,8 @@ The local AvalonEdit editor provides syntax highlighting, line numbers, schema s
 table/column insertion, generated `SELECT` examples, preview queries, basic alias-aware completion,
 and sample query templates. Select a table or column in **Database schema**, then use **Insert**;
 double-clicking a table or column can insert it too. **Generate SELECT** and **Preview table** update
-the editor with an example query; they do not execute it automatically.
+the editor with an example query; they do not execute it automatically. To edit queries with Vim's
+Normal, Insert and Visual modes, see [Vim keys](scripting.md#vim-keys).
 
 For example, summarize the status returned for each host:
 
