@@ -48,8 +48,6 @@ namespace XMAT.Tests
                 }
             });
 
-        // The mode indicator and the caret.
-
         [Fact]
         public void TurningVimOn_StartsInNormalMode_WithABlockCaretAndNoInputMethod() => Run("abc", editor =>
         {
@@ -130,8 +128,6 @@ namespace XMAT.Tests
             Assert.Equal("Vim visual line mode", VimKeys.GetModeName(editor));
             Assert.True(area.OverstrikeMode);
         });
-
-        // Normal mode.
 
         [Fact]
         public void NormalMode_TakesATypedCharacterAsACommand_AndNeverInsertsIt() => Run("one two three", editor =>
@@ -283,8 +279,6 @@ namespace XMAT.Tests
             Assert.Equal("abc\ndef", editor.Text);
             Assert.Equal(NormalText, Mode(editor));
         });
-
-        // Insert mode.
 
         [Fact]
         public void InsertMode_InsertsWhatIsTyped_AndEscapeMovesTheCaretBackOntoTheLastCharacter() => Run("abc", editor =>
@@ -742,8 +736,6 @@ namespace XMAT.Tests
             Assert.Equal("abc\nghi", editor.Text);
             Assert.Equal(4, editor.CaretOffset);
         });
-
-        // The editor leaving and entering the window.
 
         [Fact]
         public void AnEditorLeavingTheWindow_GetsItsOwnCaretBack_AndHasTheBlockCaretOnComingBack() => _application.Run(window =>

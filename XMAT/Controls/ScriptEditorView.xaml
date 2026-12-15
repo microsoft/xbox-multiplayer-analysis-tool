@@ -98,7 +98,6 @@
                                        Padding="{local:Look NewToken='SpaceXS', Original='4'}"
                                        local:VimKeys.IsEnabled="{Binding IsEnabled, Source={x:Static local:VimSettings.Current}, Mode=OneWay}"
                                        PreviewKeyDown="ScriptEditor_PreviewKeyDown" TextChanged="ScriptEditor_TextChanged"/>
-                    <!-- The mode of the Vim keys, while they are on. -->
                     <TextBlock x:Name="ScriptVimMode" Grid.Row="1" Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,2,0,0'}"
                                Foreground="{DynamicResource TextSecondaryBrush}"
                                Text="{Binding Path=(local:VimKeys.ModeText), ElementName=ScriptEditor}"

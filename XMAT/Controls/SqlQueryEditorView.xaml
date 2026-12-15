@@ -26,7 +26,6 @@
         AutomationProperties.Name="{sql:SqlText SQL_EDITOR_LABEL}"
         ToolTip="{sql:SqlText SQL_EDITOR_TOOLTIP}"/>
     </Border>
-    <!-- The mode of the Vim keys, while they are on. -->
     <TextBlock x:Name="SqlVimMode" Grid.Row="1" Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,2,0,0'}"
       Foreground="{DynamicResource TextSecondaryBrush}"
       Text="{Binding Path=(local:VimKeys.ModeText), ElementName=Editor}"

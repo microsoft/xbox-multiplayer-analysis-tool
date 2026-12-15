@@ -139,10 +139,6 @@ namespace XMAT.Tests
             }
         }
 
-        // The SQL editor.
-
-        // F5 runs the query: the view takes it before the editor does, and Vim, which gets what is left, must change
-        // neither that nor the text.
         [Fact]
         public void SqlEditor_F5RunsTheQuery_InNormalAndInInsertMode_AndChangesNothing() => RunSql((view, _, _) =>
         {
@@ -160,8 +156,6 @@ namespace XMAT.Tests
             Assert.Equal(InsertText, Mode(view.Editor));
         });
 
-        // A dot lists what the thing before it has, but only a dot that is typed into the code: in Normal mode it is a
-        // command, and nothing is typed.
         [Fact]
         public void SqlEditor_ADotInNormalMode_OpensNoCompletion_ButInInsertModeItDoes() => RunSql((view, _, _) =>
         {
@@ -193,7 +187,6 @@ namespace XMAT.Tests
             Assert.Equal(NormalText, Mode(view.Editor));
         });
 
-        // Esc closes the popup, as the view does it, and only the next Esc leaves Insert mode.
         [Fact]
         public void SqlEditor_EscWithThePopupOpenInInsertMode_ClosesThePopup_AndTheNextEscLeavesInsertMode() => RunSql((view, _, _) =>
         {
@@ -210,8 +203,7 @@ namespace XMAT.Tests
             Assert.Equal(Query, view.Editor.Text);
         });
 
-        // The popup puts its item into the text outside of what Vim records, so that is a step of its own: u takes back
-        // what was typed after it, and then the item.
+        // Completion edits occur outside the engine's undo group.
         [Fact]
         public void SqlEditor_ACompletionTakenInInsertMode_IsAnUndoStepOfItsOwn() => RunSql((view, document, _) =>
         {
@@ -232,7 +224,6 @@ namespace XMAT.Tests
             Assert.Equal(Query, view.Editor.Text);
         });
 
-        // What is typed reaches the document, which the workspace runs, and so do u and Ctrl+R.
         [Fact]
         public void SqlEditor_AnEditMadeInInsertMode_ReachesTheDocument_AndUndoAndRedoFollow() => RunSql((view, document, _) =>
         {
@@ -252,8 +243,6 @@ namespace XMAT.Tests
             Assert.Equal("SELECT 1;", document.Text);
         });
 
-        // The document may be given another text at any time, as when a query is loaded; the editor, which then drops its
-        // own history, shows it, and the keys carry on, in the mode they were in.
         [Fact]
         public void SqlEditor_ADocumentGivenAnotherText_InInsertMode_KeepsVimWorking() => RunSql((view, document, _) =>
         {
@@ -276,8 +265,6 @@ namespace XMAT.Tests
             Assert.Equal("SELECT 2", document.Text);
         });
 
-        // The editor shows the document that is selected; changing to another one, in Insert mode, drops the history of
-        // the first, and what is typed goes to the second only.
         [Fact]
         public void SqlEditor_AnotherDocumentShown_InInsertMode_KeepsVimWorking_AndTypesIntoThatDocumentOnly() => RunSql((view, document, workspace) =>
         {
@@ -296,8 +283,6 @@ namespace XMAT.Tests
             Assert.Equal("ab", document.Text);
         });
 
-        // The workspace puts a query into the editor from the history, and some SQL from the table list at the caret,
-        // outside of what Vim records: each is a step of its own that u takes back, with the mode left as it was.
         [Fact]
         public void SqlEditor_SqlPutInByTheWorkspace_InNormalMode_IsAnUndoStepOfItsOwn() => RunSql((view, document, _) =>
         {
@@ -323,10 +308,6 @@ namespace XMAT.Tests
             Assert.Equal("SELECT 1", document.Text);
         });
 
-        // The script editor.
-
-        // A selection that the editor makes, as it does for an error picked from the list, is what Visual mode has;
-        // commands act on exactly that.
         [Fact]
         public void ScriptEditor_AnErrorPickedFromTheList_IsASelectionInVisualMode_ThatCommandsActOn() => RunScript(TestScript, (view, _, model) =>
         {
@@ -349,7 +330,6 @@ namespace XMAT.Tests
             Assert.Equal(NormalText, Mode(view.ScriptEditor));
         });
 
-        // What is typed reaches the script, which is what gets compiled, and so do u and Ctrl+R.
         [Fact]
         public void ScriptEditor_AnEditMadeInInsertMode_ReachesTheScript_AndUndoAndRedoFollow() => RunScript("int a = 1;", (view, _, model) =>
         {
@@ -366,8 +346,6 @@ namespace XMAT.Tests
             Assert.Equal("int a = 1; // x", model.Script);
         });
 
-        // Picking another event shows its script and drops the editor's history; the keys carry on with that script, in the
-        // mode they were in, and the first script is left as it was.
         [Fact]
         public void ScriptEditor_AnotherEventPicked_InInsertMode_ShowsItsScript_AndKeepsVimWorking() => RunScript("int a = 1;", (view, scripts, model) =>
         {
@@ -392,8 +370,6 @@ namespace XMAT.Tests
             Assert.Equal("int a = 1;x", model.Script);
         });
 
-        // Enter on a member of the type tree puts its path into the script at the caret, outside of what Vim records; in
-        // Normal mode that is a step of its own, which u takes back.
         [Fact]
         public void ScriptEditor_ATypePathFromTheTree_InNormalMode_IsAnUndoStepOfItsOwn() => RunScript(TestScript, (view, _, model) =>
         {
@@ -417,8 +393,6 @@ namespace XMAT.Tests
             Assert.Equal(TestScript, view.ScriptEditor.Text);
             Assert.Equal(TestScript, model.Script);
         }, withTypes: true);
-
-        // The mode under each editor.
 
         [Fact]
         public void SqlEditor_ShowsItsMode_OnlyWhileTheSettingIsOn() => RunSql((view, _, _) => CheckIndicator(view.Editor, view.SqlVimMode));
@@ -478,7 +452,6 @@ namespace XMAT.Tests
             Assert.Equal(NormalText, indicator.Text);
         }
 
-        // Turning the keys on shows the mode, and announces it once.
         [Fact]
         public void TurningTheKeysOn_ShowsAndAnnouncesTheModeOfTheEditor() => RunSql((view, _, _) =>
         {
@@ -503,7 +476,6 @@ namespace XMAT.Tests
             }
         }, vim: false);
 
-        // Editors that are built while the setting is on, as when the app starts with it, begin in Normal mode.
         [Fact]
         public void EditorsBuiltWithTheSettingOn_StartInNormalMode() => _application.Run(window =>
         {
@@ -532,8 +504,6 @@ namespace XMAT.Tests
                 VimSettings.Current.IsEnabled = wasEnabled;
             }
         });
-
-        // Lifetime.
 
         // The setting is one object for the whole app, and each handler listens to its editor: neither may keep an editor
         // alive once its window is closed.

@@ -11,13 +11,7 @@ using ICSharpCode.AvalonEdit.Editing;
 
 namespace XMAT
 {
-    // Connects a VimEngine to an AvalonEdit editor. The engine owns the commands, the modes and the register; this class
-    // lets the editor's own keys through where Vim has no use for them, keeps the editor's caret and selection where the
-    // engine has them, and shows the mode.
-    //
-    // It listens on the text area as an ordinary handler, so it sees a key after the editor's own shortcuts above the text
-    // area (the SQL editor's F5 and Ctrl+Space) and after anything stacked on the text area (a completion window): while
-    // either has a use for the key, Vim never sees it.
+    // Text-area handlers run after host shortcuts and completion windows, so those keep their keys.
     internal sealed class VimInputHandler : IDisposable
     {
         private readonly TextEditor _editor;
@@ -400,7 +394,6 @@ namespace XMAT
             }
         }
 
-        // Runs an engine command and makes the editor's caret and selection what the engine now has.
         private bool Execute(Func<bool> command, bool reveal = false)
         {
             _syncing = true;

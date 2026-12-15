@@ -4,7 +4,6 @@
 
 namespace XMAT
 {
-    // The editing modes of the Vim keys in the code editors.
     internal enum VimMode
     {
         Normal,

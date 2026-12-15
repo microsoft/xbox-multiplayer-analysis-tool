@@ -8,9 +8,7 @@ using ICSharpCode.AvalonEdit.Document;
 
 namespace XMAT
 {
-    // Undo and redo. Every command that changes text is one undo step, and an Insert-mode session is one together with the
-    // command that began it ("cw", the typing, and Esc undo as a whole). Vim also decides where the caret goes after an
-    // undo or a redo; AvalonEdit does not, so each step carries a marker that remembers that place.
+    // Vim and AvalonEdit differ on undo grouping and caret position; the marker preserves Vim's caret.
     internal sealed partial class VimEngine
     {
         private static readonly ConditionalWeakTable<TextDocument, CaretSink> Sinks = new();

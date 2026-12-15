@@ -62,7 +62,6 @@ namespace XMAT.Tests
             return this;
         }
 
-        // Moves the caret the way the editor does on its own, such as a click or an arrow key.
         internal VimSession MoveCaret(int offset)
         {
             _caret = offset;
@@ -72,7 +71,6 @@ namespace XMAT.Tests
             return this;
         }
 
-        // Selects text the way the mouse does.
         internal VimSession Select(int anchor, int caret)
         {
             Engine.BeginVisual(anchor, caret);
@@ -92,7 +90,6 @@ namespace XMAT.Tests
             return this;
         }
 
-        // How many undo steps the document has, found by undoing them all.
         internal int UndoSteps()
         {
             int steps = 0;

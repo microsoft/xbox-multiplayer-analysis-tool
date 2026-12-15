@@ -61,7 +61,6 @@ namespace XMAT.Models
         // The edition of What's new that last opened by itself at startup. A newer edition opens once more.
         public int WhatsNewSeen { get; set; }
 
-        // True gives the script and SQL editors Vim-style keys.
         public bool VimKeys { get; set; }
 
         public string Language { get => _language; set => SetValue(ref _language, value); }

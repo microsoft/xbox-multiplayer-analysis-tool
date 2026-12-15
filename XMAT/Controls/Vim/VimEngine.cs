@@ -7,12 +7,8 @@ using ICSharpCode.AvalonEdit.Document;
 
 namespace XMAT
 {
-    // Vim-style modal editing over an AvalonEdit document. It has no WPF types: VimInputHandler feeds it typed text and
-    // keys and mirrors its caret and selection to the editor. It follows Vim's own algorithms (word motions, how an
-    // operator turns a motion into a range, how a delete moves the caret, undo and redo) and a real Vim checks its tests.
-    //
-    // A position is a line number (1-based) and a column (0-based UTF-16 index). The column one past the last character is
-    // Vim's "NUL" position: Insert mode and Visual mode may rest there, Normal mode never does (except on an empty line).
+    // Positions use 1-based lines and 0-based UTF-16 columns. Vim's NUL position is past the last character;
+    // Normal mode can rest there only on an empty line.
     internal sealed partial class VimEngine : IDisposable
     {
         private const int MaxCount = 99999999;
@@ -82,19 +78,16 @@ namespace XMAT
 
         internal VimMode Mode => _mode;
 
-        // True while the caret is on an Insert-mode change that the next typed text must join, so that "cw", typing and
-        // Esc undo together. It is false when the next typed character should start its own undo step.
+        // Keep "cw" and the following inserted text in one undo step.
         internal bool InsertContinuesUndo { get; private set; }
 
-        // The width of one shift (">" and "<") and of a tab, in columns. The engine writes indentation as spaces.
         internal int IndentWidth
         {
             get => _indentWidth;
             set => _indentWidth = Math.Clamp(value, 1, 64);
         }
 
-        // The line break to write in a document that has none yet to copy; a document that has one is followed, like the
-        // editor's own Enter key does.
+        // A document's existing line ending takes precedence.
         internal string NewLine { get; set; } = Environment.NewLine;
 
         internal TextDocument Document
@@ -125,9 +118,7 @@ namespace XMAT
             }
         }
 
-        // The caret, as a document offset. Setting it moves the engine's caret, as the editor does when someone clicks or
-        // Insert-mode typing moves it; the column the caret wants on the next up or down move resets unless the offset is
-        // the one the engine itself last reported.
+        // External caret moves reset the desired column; engine-reported moves do not.
         internal int CaretOffset
         {
             get => _doc == null ? 0 : OffsetOf(_cur);
@@ -228,8 +219,7 @@ namespace XMAT
 
         public void Dispose() => Document = null;
 
-        // Handles typed text. In Insert mode it returns false so the editor inserts the text as usual; in Normal and Visual
-        // mode it returns true: every character is a command or is ignored, and none is inserted.
+        // Insert mode delegates text to the editor; other modes consume it.
         internal bool HandleText(string text)
         {
             if (_doc == null || string.IsNullOrEmpty(text))
@@ -260,7 +250,7 @@ namespace XMAT
             return true;
         }
 
-        // Handles a key that is not typed text. It returns whether the engine used the key; if not, the editor should.
+        // False leaves the key to the editor.
         internal bool HandleKey(VimKey key)
         {
             if (_doc == null)

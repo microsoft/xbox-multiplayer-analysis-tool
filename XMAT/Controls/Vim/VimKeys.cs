@@ -9,15 +9,12 @@ using ICSharpCode.AvalonEdit;
 
 namespace XMAT
 {
-    // Gives an AvalonEdit editor Vim-style keys. Bind IsEnabled to VimSettings.Current.IsEnabled and the editor follows the
-    // preference live. ModeText and ModeName describe the editor's mode for the indicator drawn under it: ModeText is what
-    // is shown, ModeName what a screen reader says.
+    // ModeText is displayed; ModeName is read by screen readers.
     public static class VimKeys
     {
         public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
             "IsEnabled", typeof(bool), typeof(VimKeys), new PropertyMetadata(false, OnIsEnabledChanged));
 
-        // The handler that gives the editor its Vim keys, for as long as IsEnabled is true.
         private static readonly DependencyProperty HandlerProperty = DependencyProperty.RegisterAttached(
             "Handler", typeof(VimInputHandler), typeof(VimKeys), new PropertyMetadata(null));
 
@@ -38,10 +35,8 @@ namespace XMAT
 
         public static void SetIsEnabled(DependencyObject element, bool value) => element.SetValue(IsEnabledProperty, value);
 
-        // For example "-- INSERT --"; empty while the editor has no Vim keys.
         public static string GetModeText(DependencyObject element) => (string)element.GetValue(ModeTextProperty);
 
-        // For example "Vim insert mode".
         public static string GetModeName(DependencyObject element) => (string)element.GetValue(ModeNameProperty);
 
         // The name goes first, so a screen reader that reads the text when it changes already has the name to read.

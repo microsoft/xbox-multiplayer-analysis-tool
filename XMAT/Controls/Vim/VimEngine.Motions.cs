@@ -486,7 +486,6 @@ namespace XMAT
             }
         }
 
-        // Runs a motion in Normal or Visual mode. With an operator pending, the text the motion covers is the operator's.
         private void RunMotion(char key)
         {
             char op = _op;

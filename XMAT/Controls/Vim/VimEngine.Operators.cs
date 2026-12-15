@@ -8,8 +8,7 @@ using ICSharpCode.AvalonEdit.Document;
 
 namespace XMAT
 {
-    // The commands that change text: the operators d, c and y over a motion or a Visual selection, put, join, open line
-    // and the Visual-mode shifts. Each one is a single undo step.
+    // Each text-changing command is a single undo step.
     internal sealed partial class VimEngine
     {
         // A shift never makes an indent wider than this, so that a huge count cannot ask for gigabytes of spaces.
@@ -149,7 +148,6 @@ namespace XMAT
                     break;
                 case 'c':
                     {
-                        // The lines are replaced by one empty line that keeps the indent of the first.
                         YankLines(first, last);
                         IndentColumns(first, out int indent);
                         int from = Ln(first).Offset + indent;

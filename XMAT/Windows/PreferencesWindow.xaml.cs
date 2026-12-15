@@ -66,7 +66,6 @@ namespace XMAT
                 LanguageChoice.SelectedItem = snapshot.Values.Language;
                 ThemeChoice.ItemsSource = snapshot.Options.Themes;
                 ThemeChoice.SelectedItem = snapshot.Values.Theme;
-                // Vim keys are not one of the preferences the service lists, so the draft has no value for them.
                 VimKeysCheck.IsChecked = _model.PreferencesModel.VimKeys;
                 Save.IsEnabled = !_saving;
             }
@@ -87,10 +86,7 @@ namespace XMAT
             _draft.Language = LanguageChoice.SelectedItem as string;
             _draft.Theme = ThemeChoice.SelectedItem as string;
 
-            // Vim keys are not one of the preferences the service applies, so they change only once it has taken the others,
-            // and then go to the file in a write of their own. Until then the live settings keep the old choice, so that
-            // anything else saved meanwhile, such as an agent's preference change, does not write a choice that may yet
-            // be refused.
+            // Apply the shared draft first; another save must not persist a Vim choice that may yet be refused.
             bool vimKeys = VimKeysCheck.IsChecked == true;
             var result = await _preferences.ApplyAsync(
                 _expectedRevision, ApplicationPreferences.ReadValues(_draft));
@@ -102,7 +98,6 @@ namespace XMAT
                 try
                 {
                     await _saveSettings();
-                    // That write is the whole of the live settings, the preferences the service applied included.
                     result = result with { Persisted = true, Failure = null };
                 }
                 catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
