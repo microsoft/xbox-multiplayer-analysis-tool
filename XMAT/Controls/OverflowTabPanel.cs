@@ -19,11 +19,7 @@ using System.Windows.Threading;
 
 namespace XMAT
 {
-    // Lays a tab control's tabs out in one row that never scrolls or wraps. When the tabs don't fit, they first become
-    // compact (IsCompact, which a tab template can use to set a smaller label). Tabs that still don't fit leave the row
-    // and are listed by a TabOverflowButton placed at OverflowButtonOffset. The selected tab always stays in the row, and
-    // the tab that ends it with nothing after it is IsLastInRow, so a template can leave out the divider it would draw.
-    // Wraps instead lays the tabs out in rows exactly as WPF's TabPanel does, for a look that keeps wrapping rows.
+    // Keep the selected tab visible; wrapping follows WPF's TabPanel ordering.
     public sealed class OverflowTabPanel : Panel
     {
         private const double Epsilon = 0.01;
@@ -84,9 +80,6 @@ namespace XMAT
             AddHandler(Selector.UnselectedEvent, new RoutedEventHandler(OnTabSelectionChanged), true);
         }
 
-        // True lays the tabs out in as many rows as they need, every row but a lone one stretched to the full width
-        // and the selected tab's row next to the content, as TabPanel does. No tab is then compact or listed by More,
-        // the row doesn't clip, and the arrow keys move between tabs as they do in a TabPanel.
         public bool Wraps
         {
             get => (bool)GetValue(WrapsProperty);
@@ -98,14 +91,12 @@ namespace XMAT
         // Where the More button goes: just after the last tab in the row.
         public double OverflowButtonOffset => (double)GetValue(OverflowButtonOffsetProperty);
 
-        // The width to keep free for the More button when some tabs don't fit.
         public double OverflowButtonWidth
         {
             get => (double)GetValue(OverflowButtonWidthProperty);
             set => SetValue(OverflowButtonWidthProperty, value);
         }
 
-        // The tabs that are out of the row, in their tab order.
         public IReadOnlyList<UIElement> OverflowItems => _overflowItems;
 
         public static bool GetIsCompact(DependencyObject element) => (bool)element.GetValue(IsCompactProperty);

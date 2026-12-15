@@ -9,11 +9,7 @@ using System.Windows.Controls;
 
 namespace XMAT
 {
-    // Lays its children out side by side, or one below another when the panel is too narrow: narrower than StackBelow,
-    // or, when StackBelow is NaN, too narrow for the children's natural widths. Side by side, a child with a Weight
-    // shares the width that the other children leave, in proportion to its weight. Stacked, StackedHeight sizes a child
-    // like a grid row (Auto, pixels or star), and StackedAlignment can replace its horizontal alignment, for example to
-    // move details that sit at the right of a heading to the left once they wrap below it.
+    // With no explicit breakpoint, stack when the children's natural widths no longer fit.
     public sealed class ReflowPanel : Panel
     {
         private const double Epsilon = 0.01;
@@ -47,14 +43,12 @@ namespace XMAT
             "StackedAlignment", typeof(HorizontalAlignment?), typeof(ReflowPanel),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsParentArrange));
 
-        // The gap between children side by side.
         public double Spacing
         {
             get => (double)GetValue(SpacingProperty);
             set => SetValue(SpacingProperty, value);
         }
 
-        // The gap between stacked children.
         public double StackedSpacing
         {
             get => (double)GetValue(StackedSpacingProperty);

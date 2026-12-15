@@ -9,10 +9,7 @@ using System.Windows.Input;
 
 namespace XMAT
 {
-    // A text box for finding things in a list: a search icon at its start, a hint while it's empty, and at its end a
-    // summary, such as "12 of 340", or a problem with what was typed, and a button that clears it. Escape clears it too.
-    // A problem replaces the summary and is announced to screen readers; the summary, which can change every second, is
-    // not. Styles/Inputs.xaml draws it in the new look.
+    // Announce problems, but not the frequently changing summary.
     [TemplatePart(Name = "PART_Clear", Type = typeof(ButtonBase))]
     public class SearchBox : TextBox
     {

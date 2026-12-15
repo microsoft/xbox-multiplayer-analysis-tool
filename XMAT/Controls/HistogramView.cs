@@ -12,11 +12,7 @@ using System.Windows.Media;
 
 namespace XMAT
 {
-    // A titled histogram in a report, such as the network analysis's packets by source: the HistogramModel in its
-    // DataContext, drawn by the HistogramView style in Styles/DataViz.xaml with a column summary's lanes and bars. It
-    // fills the width it is given. The label lane fits the longest label, between 64 and 200 wide, and the amount and
-    // share lanes fit their widest text; the lanes grow with the text size, and keep their widths when Show all
-    // lists every value. Histograms in a shared size scope take the widest label and amount lanes among them.
+    // Keep lane widths stable when expanding; shared size scopes align lanes across histograms.
     public sealed class HistogramView : Control
     {
         public static readonly DependencyProperty IsExpandedProperty = DependencyProperty.Register(
@@ -54,7 +50,6 @@ namespace XMAT
             DataContextChanged += (sender, e) => Update();
         }
 
-        // Show all: a row for every value, instead of the largest and the rest.
         public bool IsExpanded
         {
             get => (bool)GetValue(IsExpandedProperty);

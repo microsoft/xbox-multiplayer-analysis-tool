@@ -14,11 +14,7 @@ using System.Windows.Media;
 
 namespace XMAT
 {
-    // The info icon at the right end of a column header that opens the column's summary (see ColumnSummary). The new
-    // look's header template has one; it shows in the tables with column summaries, for the columns that have one. A
-    // click, Enter, Space or Alt+Down opens the summary, and a click while it is open closes it; the icon never sorts
-    // its column. A table's icons are one tab stop: Left, Right, Home and End move between them, and Tab moves on to the
-    // rows. Its name and tooltip are "<column> summary", and screen readers hear whether the summary is open.
+    // Summary icons share one tab stop and must not sort their columns.
     public sealed class ColumnSummaryButton : ButtonBase
     {
         private static readonly DependencyPropertyKey IsSummaryOpenPropertyKey = DependencyProperty.RegisterReadOnly(
@@ -47,7 +43,6 @@ namespace XMAT
             IsVisibleChanged += (_, _) => _summaries?.UpdateTabStops();
         }
 
-        // The summary of this icon's column is open.
         public bool IsSummaryOpen
         {
             get => (bool)GetValue(IsSummaryOpenProperty);

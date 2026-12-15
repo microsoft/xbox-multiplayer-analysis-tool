@@ -10,11 +10,7 @@ using System.Windows.Documents;
 
 namespace XMAT
 {
-    // Lays its children out in rows of equal columns: as many columns as fit at ColumnMinWidth with ColumnSpacing
-    // between them, filled from the left. A row is as tall as its tallest child, and rows are RowSpacing apart. The
-    // panel takes the whole width it is offered, so in a host that is only as wide as its content it still fills its
-    // pane, and two panels given the same width line their columns up. ColumnMinWidth is at the base text size, 12, and
-    // grows with the text size.
+    // Fill the offered width so panels of equal width align their columns; scale the minimum width with text size.
     public sealed class ColumnFlowPanel : Panel
     {
         public static readonly DependencyProperty ColumnMinWidthProperty = DependencyProperty.Register(
@@ -56,7 +52,6 @@ namespace XMAT
             set => SetValue(RowSpacingProperty, value);
         }
 
-        // The number of columns that fit WIDTH, at least one.
         internal static int ColumnsFor(double width, double minWidth, double spacing) =>
             double.IsFinite(width) ? Math.Max(1, (int)Math.Floor((width + spacing) / (minWidth + spacing))) : 1;
 

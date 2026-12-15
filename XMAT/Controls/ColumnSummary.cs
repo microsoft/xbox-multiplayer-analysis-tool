@@ -10,11 +10,7 @@ using System.Windows.Media;
 
 namespace XMAT
 {
-    // A table's column summaries, in the new look: the info icon at the right end of a column header
-    // (ColumnSummaryButton) shows how that column's values are spread over the rows that the table shows, the most
-    // common first, and choosing a value can filter the table to it (see ColumnSummaryPopup). IsEnabled turns them on
-    // for a DataGrid. Source describes each column; without one, every column with a sort member is summarized by that
-    // member's text and has no filter.
+    // Without a source, summarize sort-member text without offering a filter.
     public static class ColumnSummary
     {
         public static readonly DependencyProperty IsEnabledProperty = DependencyProperty.RegisterAttached(
@@ -34,7 +30,6 @@ namespace XMAT
 
         public static void SetSource(DataGrid grid, IColumnSummarySource value) => grid.SetValue(SourceProperty, value);
 
-        // The summary popup of GRID, while its summaries are on.
         internal static ColumnSummaryPopup PopupOf(DataGrid grid) => (ColumnSummaryPopup)grid.GetValue(PopupProperty);
 
         // How GRID summarizes COLUMN, or null when the column has no summary.

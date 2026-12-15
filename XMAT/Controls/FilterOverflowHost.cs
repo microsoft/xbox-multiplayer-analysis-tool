@@ -19,20 +19,13 @@ using System.Windows.Threading;
 
 namespace XMAT
 {
-    // Shows a row of filters, the children of Filters, while the row has room for them at their natural widths. When it
-    // doesn't, children marked Compacts, such as Clear filters, take their narrower form first (IsCompact); when it still
-    // doesn't, a Filters button takes the row's place. The button opens a popup that lists the same filters one above
-    // another, in full, and they return to the row when the popup closes, so each filter keeps its state, bindings and name.
-    // Children marked IsInlineOnly, such as the row's label, stay in the row. Children marked IsSummary, such as a
-    // filter's summary and the button that clears it, sit on a line of their own under the row or the Filters button:
-    // they never fold, never count toward folding and never join the popup. While IsOverflowEnabled is false the row
-    // never folds or compacts and keeps its summaries.
+    // Compact children before folding. The popup reuses the filters so their state and bindings survive;
+    // inline-only children stay in the row, while summaries remain on their own line.
     [ContentProperty(nameof(Filters))]
     public sealed class FilterOverflowHost : FrameworkElement
     {
         private const double Epsilon = 0.01;
 
-        // The gap between the row and the summary line under it.
         private const double SummaryGap = 4;
 
         public static readonly DependencyProperty FiltersProperty = DependencyProperty.Register(
@@ -120,14 +113,12 @@ namespace XMAT
             Unloaded += (sender, e) => _button.SetCurrentValue(ToggleButton.IsCheckedProperty, false);
         }
 
-        // The row of filters.
         public Panel Filters
         {
             get => (Panel)GetValue(FiltersProperty);
             set => SetValue(FiltersProperty, value);
         }
 
-        // Whether the row folds into the Filters button when it doesn't fit.
         public bool IsOverflowEnabled
         {
             get => (bool)GetValue(IsOverflowEnabledProperty);
@@ -141,7 +132,6 @@ namespace XMAT
             set => SetValue(ActiveFilterCountProperty, value);
         }
 
-        // Whether the Filters button stands in for the row.
         public bool IsOverflowing => (bool)GetValue(IsOverflowingProperty);
 
         // The width the host asks for while its row doesn't fold: the row at its natural width, or the summary line under
@@ -152,7 +142,6 @@ namespace XMAT
 
         internal Popup OverflowPopup => _popup;
 
-        // The line under the row that holds the summaries.
         internal Panel SummaryLine => _summaryLine;
 
         protected override int VisualChildrenCount => Filters == null ? 2 : 3;
@@ -303,7 +292,6 @@ namespace XMAT
             }
         }
 
-        // Returns the children that Move took out of TO, each to its recorded place.
         private static void Return(List<(UIElement Child, int Index)> moved, Panel holder, Panel to)
         {
             foreach ((UIElement child, int index) in moved)

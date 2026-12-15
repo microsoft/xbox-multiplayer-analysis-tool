@@ -16,13 +16,7 @@ using System.Windows.Threading;
 
 namespace XMAT
 {
-    // The column summary of one table (see ColumnSummary), and the info icons in its headers that open it
-    // (ColumnSummaryButton). A summary opens 4px below its column's header, left-aligned with it, with focus on its
-    // first value: Up and Down move, Enter or a click chooses a value, and Esc closes the summary and returns focus to
-    // its icon. A click on its icon or outside it, or focus moving anywhere but the summary and its icon, closes it.
-    // The counts are those of the rows the table shows as it opens, and they hold still while the pointer or the focus
-    // is in it; otherwise they follow the table at most once a second. The icons are one tab stop: the one used last,
-    // or else the first.
+    // Hold counts still while the pointer or focus is in the popup; otherwise refresh at most once a second.
     internal sealed class ColumnSummaryPopup : Popup
     {
         internal static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(1);
@@ -80,7 +74,6 @@ namespace XMAT
 
         internal ColumnSummaryView View => _view;
 
-        // The info icons that show, in column order.
         internal IReadOnlyList<ColumnSummaryButton> Buttons => Shown();
 
         // Stops following the table, for a table that no longer has column summaries.
@@ -94,7 +87,6 @@ namespace XMAT
             _buttons.Clear();
         }
 
-        // Whether COLUMN has a summary, and so an info icon.
         internal bool HasSummary(DataGridColumn column) => ColumnSummary.Describe(_grid, column) != null;
 
         internal void Add(ColumnSummaryButton button)
@@ -116,11 +108,9 @@ namespace XMAT
             UpdateTabStops();
         }
 
-        // The icon of COLUMN, while it shows.
         internal ColumnSummaryButton ButtonOf(DataGridColumn column) =>
             Shown().FirstOrDefault(button => ReferenceEquals(button.Column, column));
 
-        // Makes BUTTON the icons' tab stop, as when it gets focus.
         internal void SetTabStop(ColumnSummaryButton button)
         {
             _tabStopColumn = button.Column;

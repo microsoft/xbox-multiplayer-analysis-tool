@@ -71,10 +71,8 @@ namespace XMAT
 
         public static string AnalyzingText => Localization.GetLocalizedString("ANALYSIS_LOADING");
 
-        // Whether the selected run's results are hidden while it processes, in the new look.
         public bool IsHoldingResults => (bool)GetValue(IsHoldingResultsProperty);
 
-        // Whether a skeleton of the report stands in for the held results.
         public bool ShowsSkeleton => (bool)GetValue(ShowsSkeletonProperty);
 
         public void AddedAnalysis(AnalysisRunModel analysisRun)

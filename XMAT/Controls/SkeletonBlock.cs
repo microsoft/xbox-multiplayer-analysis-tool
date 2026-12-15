@@ -11,12 +11,8 @@ using System.Windows.Media.Animation;
 
 namespace XMAT
 {
-    // A rounded placeholder bar for content that is on its way; its style is in Styles/Motion.xaml. Each time the block
-    // is shown, a soft band a third of its width sweeps across it twice and the bar then rests in its plain color, since
-    // motion that starts by itself must stop within 5 seconds (WCAG 2.2.2). The sweep runs only while the block is loaded
-    // and visible, Windows animation effects are on and high contrast is off. It starts from code because a template
-    // storyboard can't take the theme's brushes or the block's width. Screen readers skip the block; whatever contains
-    // it says what is loading.
+    // WCAG 2.2.2 requires the automatic sweep to stop within five seconds. Code starts it because a template
+    // storyboard cannot take the theme's brushes or the block's width.
     [TemplatePart(Name = SheenPartName, Type = typeof(FrameworkElement))]
     public sealed class SkeletonBlock : Control
     {
@@ -70,7 +66,6 @@ namespace XMAT
             set => SetValue(CornerRadiusProperty, value);
         }
 
-        // Whether the band is sweeping across the block now.
         public bool IsSweeping => (bool)GetValue(IsSweepingProperty);
 
         public override void OnApplyTemplate()

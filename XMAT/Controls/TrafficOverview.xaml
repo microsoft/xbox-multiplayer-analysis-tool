@@ -3,7 +3,6 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:local="clr-namespace:XMAT"
              x:Name="Overview">
-    <!-- Its looks are in Styles/TrafficOverview.xaml, which only the new look merges. -->
     <UserControl.Resources>
         <BooleanToVisibilityConverter x:Key="VisibleWhenTrue"/>
 
@@ -90,7 +89,6 @@
                     </Grid>
                     <Border Style="{DynamicResource TrafficOverviewDividerStyle}"/>
 
-                    <!-- Status: a bar of the status classes, as wide as the column, over a legend of their counts. -->
                     <StackPanel x:Name="StatusChart" local:TrafficOverviewPanel.Cell="Chart" local:TrafficOverviewPanel.Column="1"
                                 VerticalAlignment="Top">
                         <TextBlock x:Name="StatusLabel" Style="{DynamicResource TrafficOverviewLabelStyle}"/>
@@ -117,7 +115,6 @@
                                       ItemTemplateSelector="{StaticResource LegendTemplates}"/>
                     </StackPanel>
 
-                    <!-- At narrow widths the status is one line of text: successes and errors. -->
                     <StackPanel x:Name="StatusTextCell" local:TrafficOverviewPanel.Cell="Text"
                                 local:TrafficOverviewPanel.Column="1" VerticalAlignment="Top">
                         <TextBlock x:Name="StatusTextLabel" Style="{DynamicResource TrafficOverviewLabelStyle}"/>
@@ -128,7 +125,6 @@
                                       ItemTemplateSelector="{StaticResource TextTemplates}"/>
                     </StackPanel>
 
-                    <!-- The three busiest hosts, each with a bar in proportion to the busiest, as wide as the column allows. -->
                     <Border local:TrafficOverviewPanel.Cell="Hosts" Style="{DynamicResource TrafficOverviewDividerStyle}"/>
                     <DockPanel x:Name="HostsCell" local:TrafficOverviewPanel.Cell="Hosts" local:TrafficOverviewPanel.Column="2"
                                VerticalAlignment="Top">
@@ -144,7 +140,6 @@
             </Grid>
         </Border>
 
-        <!-- While the overview is hidden, this brings it back. -->
         <Button x:Name="ShowButton" Click="Show_Click" Visibility="Collapsed"
                 Style="{DynamicResource TrafficOverviewShowButtonStyle}"/>
     </Grid>

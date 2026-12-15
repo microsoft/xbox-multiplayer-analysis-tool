@@ -25,8 +25,6 @@ namespace XMAT.Tests
             Localization.LoadLanguage("en-us");
         }
 
-        // Counts come largest first, equal ones by label, each with its share of the total. Past seven values, the six
-        // largest show with the rest in one row, whose bar is on the same scale, and Show all lists every value.
         [Fact]
         public void Counts_ComeLargestFirstWithTheirShares_ThenTheRestInOneRow()
         {
@@ -63,7 +61,6 @@ namespace XMAT.Tests
             });
         }
 
-        // Averages don't add up: the totals say what they measure, and there are no shares or row for the rest.
         [Fact]
         public void Averages_SayWhatTheyMeasure_WithoutSharesOrARowForTheRest()
         {
@@ -82,7 +79,6 @@ namespace XMAT.Tests
             });
         }
 
-        // Seven values or fewer are all shown, without Show all; a list without values says so.
         [Fact]
         public void FewValues_AreAllShown_AndAnEmptyListSaysSo()
         {
@@ -101,8 +97,6 @@ namespace XMAT.Tests
             });
         }
 
-        // Show all lists every value without moving the lanes, and histograms in a shared size scope give their bars the
-        // same start and end, though their labels and amounts differ in width.
         [Fact]
         public void View_ShowsEveryValueOnShowAll_AndLinesUpItsBarsWithTheOthersInItsScope()
         {

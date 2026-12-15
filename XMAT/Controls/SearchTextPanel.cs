@@ -8,11 +8,7 @@ using System.Windows.Controls;
 
 namespace XMAT
 {
-    // Lays out a search box's typed text and, after it, its summary or its problem. The summary, such as "12 of 340", is
-    // short and keeps its width. A problem with what was typed can be long, so it takes only the room the typed text
-    // leaves, but at least half, and trims to fit: neither hides the other. Its children, in order: a hidden copy of the
-    // typed text, which tells how wide it is (a text box's own text host reports the width it was last given rather than
-    // its text's); the text host; the summary; and the problem.
+    // A hidden copy measures typed text because the text host reports its allocated width instead.
     public sealed class SearchTextPanel : Panel
     {
         private double _typed;

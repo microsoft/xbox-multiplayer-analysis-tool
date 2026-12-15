@@ -105,8 +105,6 @@ namespace XMAT.Tests
         public void ColumnFlowPanel_FitsAsManyColumnsAsTheWidthHolds(double width, int columns) =>
             Assert.Equal(columns, ColumnFlowPanel.ColumnsFor(width, 320, 32));
 
-        // The panel fills its width with equal columns, filled from the left in rows as tall as their tallest child,
-        // and its columns widen with the text size.
         [Fact]
         public void ColumnFlowPanel_FillsItsWidthWithEqualColumnsThatWidenWithTheTextSize()
         {

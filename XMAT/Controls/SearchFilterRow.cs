@@ -8,10 +8,7 @@ using System.Windows.Controls;
 
 namespace XMAT
 {
-    // Lays out a search box and, after it, a row of filters in a FilterOverflowHost. The filters keep their full width
-    // while that leaves the search box at least SearchMinWidth; the search box takes the rest, up to SearchMaxWidth. When
-    // the filters don't fit beside the narrowest search box, they fold into their Filters button and the search box takes
-    // the room they gave up. A collapsed search box leaves the filters the whole row.
+    // Keep filters at full width until the search box reaches its minimum; then fold them into the overflow button.
     public sealed class SearchFilterRow : Panel
     {
         public static readonly DependencyProperty SearchMinWidthProperty = DependencyProperty.Register(
@@ -40,7 +37,6 @@ namespace XMAT
             set => SetValue(SearchMaxWidthProperty, value);
         }
 
-        // The room between the search box and the filters.
         public double Gap
         {
             get => (double)GetValue(GapProperty);

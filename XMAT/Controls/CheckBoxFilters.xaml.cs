@@ -22,10 +22,7 @@ namespace XMAT
     /// <summary>
     /// Interaction logic for CheckBoxFilters.xaml
     /// </summary>
-    // In the original look, a check box beside the list turns the filter on, and the list's checked values show; every
-    // value starts checked. In the new look the list is the filter: only the values picked show, and with none picked the
-    // filter is off and All is picked. Both read the same state, IsFilterEnabled and each value's IsChecked, so a value
-    // shows as picked while the filter is on and the value is checked, and switching looks keeps the filter.
+    // Both looks share the same filter state; the new look treats no picked values as an inactive filter.
     public partial class CheckBoxFilters : UserControl
     {
         private const int AllNoneIndex = 0;
@@ -93,9 +90,7 @@ namespace XMAT
 
         public static readonly DependencyProperty SummaryProperty = SummaryPropertyKey.DependencyProperty;
 
-        // What the filter shows: its name, and in the new look, while it filters, the values it shows after it, as in
-        // "Status: 404, 503". Screen readers hear it and the dropdown's tooltip says it; the dropdown itself keeps its
-        // name, so it keeps its width, and the view lists the summaries beside its filters.
+        // The dropdown keeps its width; its tooltip and screen-reader summary include the selected values.
         public string Summary => (string)GetValue(SummaryProperty);
 
         public CheckBoxFilters()
@@ -111,10 +106,8 @@ namespace XMAT
         // The name of the check box that turns a filter on, with {0} for the filter's name.
         public static string EnableFilterNameFormat => Localization.GetLocalizedString("A11Y_FILTER_ENABLE_NAME", "{0}");
 
-        // What the new look's list calls All.
         public static string AllText => Localization.GetLocalizedString("FILTER_ALL");
 
-        // The new look's button that turns off every filter in a row.
         public static string ClearFiltersText => Localization.GetLocalizedString("FILTERS_CLEAR");
 
         // Whether a value seen for the first time starts checked. In the original look it always does, so turning the

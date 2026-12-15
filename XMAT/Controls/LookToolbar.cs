@@ -12,18 +12,13 @@ using System.Windows.Data;
 
 namespace XMAT
 {
-    // A toolbar that both looks share, with its items in another order or with other dividers in each look. Its XAML
-    // gives the new look's items in order, and code gives the original look's. The toolbar shows its look's items and
-    // rearranges them when the look changes, so the Tab order follows the order shown. In the new look, a divider shows
-    // only between two items that show: exactly one separates each pair of neighbors, and none starts or ends the
-    // toolbar.
+    // Rearrange shared items so keyboard order follows the active look.
     internal sealed class LookToolbar
     {
         // An item's visibility, bound so that the new look's dividers follow it.
         private static readonly DependencyProperty ShownProperty = DependencyProperty.RegisterAttached(
             "Shown", typeof(Visibility), typeof(LookToolbar), new PropertyMetadata(Visibility.Visible, OnShownChanged));
 
-        // The arrangement of the toolbar that an item is in.
         private static readonly DependencyProperty ArrangementProperty = DependencyProperty.RegisterAttached(
             "Arrangement", typeof(LookToolbar), typeof(LookToolbar));
 

@@ -19,27 +19,13 @@ using System.Windows.Threading;
 
 namespace XMAT
 {
-    // The new look's labels for a message's buttons, each saying what its answer does (BUTTON-1): Action labels Yes or
-    // OK, such as "Restart as administrator", and Decline labels No, such as "Don't save". A question's No says Cancel
-    // unless Decline says otherwise, and then Esc and closing the window answer No, as Cancel does (DIALOG-1). A Decline
-    // label makes No a choice of its own, such as "Leave it on", so the question must be answered, as in Windows. A
-    // notice's only button says Close. IsDestructive marks a question that confirms an action that can't be undone: its
-    // button is red, and the answer that changes nothing is the default (DIALOG-1). The original look keeps the Windows
-    // message box's OK, Yes and No.
+    // Without a distinct Decline label, No acts as Cancel. Destructive questions default to the non-action.
     internal sealed record MessageLabels(string Action, string Decline = null, bool IsDestructive = false);
 
-    // Technical text that a message carries, such as an exception's ToString() or a stack trace. The new look shows it
-    // under Details, closed until people open it, in the code font, and shows Summary as the message when the message's
-    // text includes the technical text. The Windows message box shows the message's text, as it always has.
+    // Summary replaces message text that already includes the technical details.
     internal sealed record MessageDetails(string Text, string Summary = null);
 
-    // A message or a question, as MessageBox.Show asks it. Every message XMAT shows goes through Show (DIALOG-2), which
-    // takes MessageBox.Show's parameters, labels for the new look's buttons and any technical details, and returns its
-    // results. The new look shows it in a ConfirmPanel: an icon for its severity before the caption, the text, which
-    // people can select and copy, the technical details under Details, and the buttons, each with an access key, with
-    // MessageBox's keys and sound. The original look keeps the Windows message box (DIALOG-1), and so does a message that
-    // can't show in the new look: one before MainWindow sets the look, without the application or its resources, or
-    // whose window fails before it is on screen.
+    // Fall back to the Windows message box when the original look is active or the new window cannot be shown.
     internal sealed class MessageWindow : Window
     {
         private const string CopyRule = "---------------------------";
@@ -122,7 +108,6 @@ namespace XMAT
 
         internal MessageBoxImage Severity { get; }
 
-        // The buttons in order, with their answers and their labels, which their content shows with an access key.
         internal IReadOnlyList<(Button Button, MessageBoxResult Result, string Label)> Choices { get; }
 
         internal Button DefaultButton { get; }
@@ -136,7 +121,6 @@ namespace XMAT
 
         internal bool IsAnswered { get; private set; }
 
-        // Whether the window has been on screen: its content has rendered.
         internal bool HasRendered { get; private set; }
 
         internal static MessageBoxResult Show(

@@ -21,11 +21,7 @@ using XMAT.Models;
 
 namespace XMAT
 {
-    // A one-line summary above the capture timeline of the rows the traffic table shows: how many requests and how fast
-    // they arrive, how many fall in each status class, and the busiest hosts. ItemsSource gives it those rows; while
-    // IsCapturing, it refreshes once a second and its numbers change in place. Selecting a status class or a host raises
-    // FilterRequested, and the view that hosts the overview sets its filters; the overview never changes them itself. The
-    // button at its right hides it, and every overview follows that saved choice.
+    // The host applies requested filters; the overview refreshes at most once a second during capture.
     public partial class TrafficOverview : UserControl
     {
         // The 140px requests line keeps its points at least 3px apart.
@@ -116,7 +112,6 @@ namespace XMAT
 
         private static event EventHandler ShownPreferenceChanged;
 
-        // Selecting a status class or a host asks the hosting view to filter the table to it.
         public event EventHandler<TrafficFilterRequestedEventArgs> FilterRequested
         {
             add => AddHandler(FilterRequestedEvent, value);
@@ -137,7 +132,6 @@ namespace XMAT
             set => SetValue(IsCapturingProperty, value);
         }
 
-        // Whether the overview is shown or folded to its Show overview button. Loading takes the saved choice.
         public bool IsExpanded
         {
             get => (bool)GetValue(IsExpandedProperty);

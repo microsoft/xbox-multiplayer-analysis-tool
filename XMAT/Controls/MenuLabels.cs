@@ -27,7 +27,6 @@ namespace XMAT
             set => SetValue(TextProperty, value);
         }
 
-        // What assistive technology reads for the label.
         protected virtual string AccessibleText => Text;
 
         protected override AutomationPeer OnCreateAutomationPeer() => new MenuLabelAutomationPeer(this);
@@ -67,7 +66,6 @@ namespace XMAT
         protected override string AccessibleText => string.IsNullOrEmpty(Subject) ? Text : Text + " " + Subject;
     }
 
-    // Information that can't be chosen, such as why an action is missing or a rule that also applies.
     public sealed class MenuNote : MenuLabel
     {
     }

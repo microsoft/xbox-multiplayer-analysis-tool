@@ -25,7 +25,6 @@ namespace XMAT
             nameof(LineBrush), typeof(Brush), typeof(TrafficSparkline),
             new FrameworkPropertyMetadata(null, FrameworkPropertyMetadataOptions.AffectsRender));
 
-        // How strongly the area under the line shows the line's color.
         public static readonly DependencyProperty FillOpacityProperty = DependencyProperty.Register(
             nameof(FillOpacity), typeof(double), typeof(TrafficSparkline),
             new FrameworkPropertyMetadata(0.12, FrameworkPropertyMetadataOptions.AffectsRender));

@@ -15,14 +15,12 @@ using System.Windows.Data;
 
 namespace XMAT
 {
-    // What a table tells ColumnSummary about its columns.
     public interface IColumnSummarySource
     {
         // How COLUMN is summarized, or null when it has no summary.
         ColumnSummaryColumn Describe(DataGridColumn column);
     }
 
-    // The color of a value's bar: the neutral bar, or the timeline's color for a response status.
     public enum ColumnSummaryBar
     {
         Neutral,
@@ -35,7 +33,6 @@ namespace XMAT
 
     public static class ColumnSummaryBars
     {
-        // The timeline's status colors: none or not a number, 2xx, 3xx, 4xx, and 5xx or above.
         public static ColumnSummaryBar ForHttpStatus(string status) =>
             int.TryParse(status, NumberStyles.Integer, CultureInfo.InvariantCulture, out int code)
                 ? (code / 100) switch
@@ -49,7 +46,6 @@ namespace XMAT
                 : ColumnSummaryBar.NoStatus;
     }
 
-    // One of a column's values, how many of the table's rows have it, and the first of those rows.
     public sealed record ColumnSummaryValue(string Value, int Count, object Row);
 
     // How a summary reads one column and what choosing one of its values does. ValueOf gives a row's value as text,
@@ -57,16 +53,13 @@ namespace XMAT
     // Select the column has no filter.
     public sealed record ColumnSummaryColumn(Func<object, string> ValueOf)
     {
-        // What rows without a value are called, such as "No status".
         public string EmptyValueText { get; init; }
 
-        // The number of rows, such as "1,284 requests".
         public Func<int, string> RowCountText { get; init; }
 
         // The number of different values, such as "14 hosts", or null to leave it out.
         public Func<int, string> ValueCountText { get; init; }
 
-        // The row for the less common values, such as "8 more hosts".
         public Func<int, string> MoreValuesText { get; init; }
 
         // The bar color of each value; the bars are neutral without it.
@@ -78,7 +71,6 @@ namespace XMAT
 
         public Func<ColumnSummaryValue, bool> CanSelect { get; init; }
 
-        // The footer: how to filter by the column, or that it has no filter.
         public string Hint { get; init; }
 
         // A column summarized by the text of its sort member, such as Host or ClientProcess.Name, with no filter. Null
@@ -204,8 +196,6 @@ namespace XMAT
         }
     }
 
-    // A column's summary as shown: its name and totals, one row per shown value and one for the rest, and the footer.
-    // Each refresh makes a new one.
     public sealed class ColumnSummaryModel : INotifyPropertyChanged
     {
         private ColumnSummaryModel(
@@ -236,7 +226,6 @@ namespace XMAT
 
         public IReadOnlyList<ColumnSummaryRow> Rows { get; }
 
-        // The summary of COLUMN, titled TITLE, over ROWS, the rows that the table shows. SELECTEDROW's value is marked.
         internal static ColumnSummaryModel Create(string title, ColumnSummaryColumn column, IEnumerable rows, object selectedRow)
         {
             ColumnSummaryCounts counts = ColumnSummaryCounts.Count(rows, column.ValueOf);

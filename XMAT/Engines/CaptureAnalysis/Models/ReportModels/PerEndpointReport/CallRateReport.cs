@@ -16,8 +16,6 @@ namespace XMAT.XboxLiveCaptureAnalysis.ReportModels.PerEndpointReport
         Sustained,
     }
 
-    // The Per Endpoint report's call frequency section: a row for each set of call frequency limits that counted an
-    // endpoint's calls, charted on one time axis, in the window that the switch picks.
     internal sealed class CallRateReport : INotifyPropertyChanged
     {
         private CallRateWindowKind _window;

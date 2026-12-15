@@ -10,7 +10,6 @@ using System.Windows;
 
 namespace XMAT
 {
-    // One value of a histogram and its amount, such as a source and the packets it sent.
     public sealed record HistogramValue(string Label, long Amount);
 
     // How a histogram names its amounts and its values. AmountText gives an amount with its unit, such as "1,280 packets";
@@ -63,12 +62,10 @@ namespace XMAT
         // What screen readers call the list of rows: "Packets Received by Source: 672 packets, 39 sources".
         public string AccessibleName { get; }
 
-        // The rows while collapsed.
         public IReadOnlyList<HistogramRow> Rows { get; }
 
         public IReadOnlyList<HistogramRow> AllRows { get; }
 
-        // Some values are left out while collapsed, so Show all has more to show.
         public bool CanShowAll => AllRows.Count > Rows.Count(row => !row.IsMore);
 
         // "Show all 39 sources".

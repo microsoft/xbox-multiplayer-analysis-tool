@@ -12,11 +12,7 @@ using System.Windows.Data;
 
 namespace XMAT
 {
-    // An HTTP status in a table's cell, with its meaning (StatusMeanings). The new look (Styles/Status.xaml) shows a
-    // problem's or a warning's code in its color after its icon, a response still streaming as Streaming in secondary
-    // text, and other codes as the row's text. Without a look's style, as in the original look, the code shows as a
-    // table's text columns show text. Screen readers hear the code, and for a problem, a warning or a stream what it
-    // means, since they don't see the color, the icon or the code.
+    // Screen readers hear the status meaning that color and icons convey visually.
     public sealed class StatusText : Control
     {
         public static readonly DependencyProperty StatusProperty = DependencyProperty.Register(
@@ -66,7 +62,6 @@ namespace XMAT
             private set => SetValue(MeaningPropertyKey, value);
         }
 
-        // What the new look shows instead of the code while the response streams.
         public static string StreamingText => Localization.GetLocalizedString("STATUS_TEXT_STREAMING");
 
         // What screen readers hear: the code, and what a problem, a warning or a stream means.

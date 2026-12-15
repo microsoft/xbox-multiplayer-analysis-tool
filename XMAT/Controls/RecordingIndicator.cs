@@ -8,8 +8,7 @@ using System.Windows.Controls;
 
 namespace XMAT
 {
-    // Shows that a capture is running, beside its Stop button: a red dot and the word Capturing, which screen readers
-    // announce when the capture starts. The dot pulses unless animations are off (MotionSettings).
+    // Screen readers announce capture start; the dot pulses only when animations are enabled.
     public sealed class RecordingIndicator : Control
     {
         public static readonly DependencyProperty IsActiveProperty = DependencyProperty.Register(
@@ -34,7 +33,6 @@ namespace XMAT
             set => SetValue(IsActiveProperty, value);
         }
 
-        // Whether the dot pulses: while the capture runs, unless animations are off.
         public bool IsPulsing => (bool)GetValue(IsPulsingProperty);
 
         private void MotionSettings_PropertyChanged(object sender, PropertyChangedEventArgs e) => UpdatePulse();

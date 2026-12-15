@@ -7,9 +7,7 @@ using System.Windows.Automation;
 
 namespace XMAT
 {
-    // What a menu row shows besides its label in the new look, where the new look's MenuItem template draws them: a Segoe
-    // MDL2 Assets glyph in the icon lane, and a description on a second line, which assistive technology reads as the
-    // row's help text.
+    // The description also supplies the accessible help text.
     public static class MenuRow
     {
         public static readonly DependencyProperty GlyphProperty = DependencyProperty.RegisterAttached(
@@ -39,7 +37,6 @@ namespace XMAT
         }
     }
 
-    // Segoe MDL2 Assets glyphs for menu rows.
     internal static class MenuGlyphs
     {
         internal const string Block = "\uF140";

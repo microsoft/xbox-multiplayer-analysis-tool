@@ -567,10 +567,6 @@ namespace XMAT.Tests
             Applying,
         }
 
-        // In the new look, the toolbar starts with Start Capture on every device, the device's setup actions follow it, and
-        // exactly one divider separates each two actions that show. The original look keeps its order, with the setup
-        // actions before Start Capture, and its dividers. An open view rearranges its toolbar when the look changes, either
-        // way, a view made in the original look starts in its order, and Tab follows the order shown.
         [Theory]
         [InlineData(DeviceType.LocalPC, PortChange.None,
             "Start | Shaping | Analyze | Clear",
@@ -1000,9 +996,6 @@ namespace XMAT.Tests
             });
         }
 
-        // The search box filters the table with the other filters and says how many of the capture's requests show while
-        // anything filters it, or why a term can't be used. Escape empties it. Exporting the visible rows exports what the
-        // search shows, and the search box grows into the room the filters leave and stays when they fold.
         [Fact]
         public void Search_FiltersTheTable_CountsWhatShows_AndEscapeEmptiesIt()
         {
@@ -1150,11 +1143,6 @@ namespace XMAT.Tests
             });
         }
 
-        // In the new look the dropdown is the filter, without a check box beside it: picking values shows only those, and
-        // with none picked, All is, and every request shows. The dropdown keeps its name and says what it shows in its
-        // tooltip. A value that appears while the filter is on wasn't picked, so its requests stay hidden. Clear filters
-        // sits in the row, between Method and Process, so the row keeps one line; it is available while anything filters,
-        // and turns off the dropdowns, the process filter and the search.
         [Fact]
         public void Filters_ShowOnlyThePickedValues_AndClearFiltersShowsEveryRequest()
         {

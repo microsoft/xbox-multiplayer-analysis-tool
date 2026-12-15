@@ -12,12 +12,7 @@ using System.Windows.Media;
 
 namespace XMAT
 {
-    // One option of a choice, shown as a card: a picture, a title, a sentence about the option and an optional note,
-    // such as what the option needs or why it isn't available. Cards with the same GroupName make one choice, as radio
-    // buttons do: Tab reaches the chosen card, and the arrow keys choose the next or previous card that is available.
-    // Content, such as a field the option needs, shows under the text from the start, so people see what an option asks
-    // for before choosing it. Using the content chooses the card; Tab reaches the content once the card is chosen.
-    // Styles/ChoiceCards.xaml draws the card.
+    // A card's content stays visible before selection; using it selects the card.
     public class ChoiceCard : RadioButton
     {
         public static readonly DependencyProperty IconProperty = DependencyProperty.Register(
@@ -63,7 +58,6 @@ namespace XMAT
             set => SetValue(DescriptionProperty, value);
         }
 
-        // A line under the description: what the option needs, or why it isn't available.
         public string Note
         {
             get => (string)GetValue(NoteProperty);

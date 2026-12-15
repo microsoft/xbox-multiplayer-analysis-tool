@@ -311,8 +311,6 @@ namespace XMAT.Tests
             }));
         }
 
-        // On a screen shorter than the dialog, such as a 1080p laptop at 150%, the cards scroll and Add capture and Cancel
-        // stay in view.
         [Fact]
         public void OnAShortScreen_TheCardsScroll_AndTheButtonsStayInView()
         {
