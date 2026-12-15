@@ -1386,6 +1386,17 @@ namespace XMAT.Tests.Replay
             return Task.CompletedTask;
         });
 
+        // The parts left out read as a list in a sentence, the last joined with "and".
+        [Fact]
+        public void ThePartsLeftOut_ReadAsAList()
+        {
+            Assert.Equal("the body", RequestComposerWindow.PendingParts(new RequestOmissions(false, false, false, true)));
+            Assert.Equal("the headers and the body", RequestComposerWindow.PendingParts(new RequestOmissions(false, false, true, true)));
+            Assert.Equal(
+                "the method, the URL, the headers and the body",
+                RequestComposerWindow.PendingParts(new RequestOmissions(true, true, true, true)));
+        }
+
         // A parameter's name is whatever its URL decodes to, so the question shows each recognized name on its own line, with
         // every control, separator and format character, such as a line break or a bidirectional control, as \uXXXX, and cut
         // at a fixed length: no name can break, hide or reorder the question. At most 20 names are listed, in an area of
@@ -1647,8 +1658,13 @@ namespace XMAT.Tests.Replay
         private static string Quoted(string value) => value == null ? "null" : "\"" + value + "\"";
 
         // The parts, as the composer names them, in order.
-        private static string Parts(params string[] keys) =>
-            string.Join(", ", keys.Select(key => Localization.GetLocalizedString(key)));
+        private static string Parts(params string[] keys)
+        {
+            var parts = keys.Select(key => Localization.GetLocalizedString(key)).ToArray();
+            return parts.Length < 2
+                ? string.Concat(parts)
+                : Localization.GetLocalizedString("COMPOSER_PART_LIST", string.Join(", ", parts[..^1]), parts[^1]);
+        }
 
         private static string Supplied(string part) =>
             Localization.GetLocalizedString("COMPOSER_SUPPLIED", Localization.GetLocalizedString(part));

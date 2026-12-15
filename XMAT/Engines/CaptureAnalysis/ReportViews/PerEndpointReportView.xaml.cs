@@ -2,7 +2,9 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.ComponentModel;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -25,9 +27,10 @@ namespace XMAT.XboxLiveCaptureAnalysis
         {
             InitializeComponent();
 
-            SummaryLabel.Text = Localization.GetLocalizedString("LTA_ENDPOINT_REPORT_SUMMARY_LABEL");
-            DetailsLabel.Text = Localization.GetLocalizedString("LTA_ENDPOINT_REPORT_DETAILS_LABEL");
+            UpdateTitles();
+            PropertyChangedEventManager.AddHandler(LookState.Current, LookState_Changed, nameof(LookState.IsNewLook));
 
+            AutomationProperties.SetName(EndpointSummary, Localization.GetLocalizedString("LTA_ENDPOINT_SUMMARY_TABLE"));
             EndpointSummary.Columns[0].Header = Localization.GetLocalizedString("LTA_SUMMARY_HEADER_ENDPOINT_NAME");
             EndpointSummary.Columns[1].Header = Localization.GetLocalizedString("LTA_SUMMARY_HEADER_BATCH_FREQ");
             EndpointSummary.Columns[2].Header = Localization.GetLocalizedString("LTA_SUMMARY_HEADER_BURST_DETECT");
@@ -42,6 +45,22 @@ namespace XMAT.XboxLiveCaptureAnalysis
         {
             ContentPresenter endPointElement = GetContentForEndpoint(endpoint);
             endPointElement?.BringIntoView();
+        }
+
+        private void LookState_Changed(object sender, PropertyChangedEventArgs e) => UpdateTitles();
+
+        // The summary's and the details' titles, written in capitals: the new look shows them in title case, as the
+        // section titles they are.
+        private void UpdateTitles()
+        {
+            SummaryLabel.Text = Title("LTA_ENDPOINT_REPORT_SUMMARY_LABEL");
+            DetailsLabel.Text = Title("LTA_ENDPOINT_REPORT_DETAILS_LABEL");
+        }
+
+        private static string Title(string key)
+        {
+            string text = Localization.GetLocalizedString(key);
+            return LookState.Current.IsNewLook ? TitleCaseConverter.TitleCase(text) : text;
         }
 
         // The capture tab that the analysis read, found by its stamp and never by name, while it holds the analyzed sessions.

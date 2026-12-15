@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Net.NetworkInformation;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Input;
@@ -11,14 +12,40 @@ using XMAT.WebServiceCapture.Models;
 namespace XMAT.WebServiceCapture
 {
     /// <summary>
-    /// Interaction logic for SourceAddressWindow.xaml
+    /// Interaction logic for SourceAddressWindow.xaml: asks which of the PC's addresses the proxy uses to reach a
+    /// console, with Ping Device beside each to try it first.
     /// </summary>
     public partial class SourceAddressWindow : Window
     {
         public SourceAddressWindow()
         {
             InitializeComponent();
+            Title = Localization.GetLocalizedString("PROXY_SOURCE_TITLE");
+            SelectLabel.Content = Localization.GetLocalizedString("PROXY_SOURCE_LABEL");
+            OkButton.Content = Localization.GetLocalizedString("PROXY_SOURCE_SELECT");
+            CancelButton.Content = Localization.GetLocalizedString("PROXY_SOURCE_CANCEL");
         }
+
+        // The label of each address's Ping Device button.
+        public static string PingButtonText => Localization.GetLocalizedString("PROXY_SOURCE_PING");
+
+        // How a ping from an address went, in words: that the console answered, and how fast, or why it didn't.
+        internal static string PingResultText(IPStatus status, TimeSpan roundTripTime) => status switch
+        {
+            IPStatus.Success => roundTripTime < TimeSpan.FromMilliseconds(1)
+                ? Localization.GetLocalizedString("PROXY_SOURCE_REACHABLE_FAST")
+                : Localization.GetLocalizedString("PROXY_SOURCE_REACHABLE", (long)roundTripTime.TotalMilliseconds),
+            IPStatus.TimedOut or IPStatus.TtlReassemblyTimeExceeded =>
+                Localization.GetLocalizedString("PROXY_SOURCE_TIMED_OUT"),
+            IPStatus.DestinationHostUnreachable => Localization.GetLocalizedString("PROXY_SOURCE_HOST_UNREACHABLE"),
+            IPStatus.DestinationNetworkUnreachable =>
+                Localization.GetLocalizedString("PROXY_SOURCE_NETWORK_UNREACHABLE"),
+            IPStatus.DestinationUnreachable or IPStatus.DestinationProtocolUnreachable
+                or IPStatus.DestinationPortUnreachable or IPStatus.DestinationScopeMismatch or IPStatus.BadDestination
+                or IPStatus.BadRoute or IPStatus.TtlExpired or IPStatus.TimeExceeded =>
+                Localization.GetLocalizedString("PROXY_SOURCE_UNREACHABLE"),
+            _ => Localization.GetLocalizedString("PROXY_SOURCE_PING_FAILED"),
+        };
 
         internal PingableSourceAddressModel SelectedSourceAddress
         {
@@ -51,7 +78,7 @@ namespace XMAT.WebServiceCapture
         {
             PingableSourceAddressModel pingParameters = e.Parameter as PingableSourceAddressModel;
             pingParameters.CanPing = false;
-            pingParameters.PingStatus = @"Pinging...";
+            pingParameters.PingStatus = Localization.GetLocalizedString("PROXY_SOURCE_PINGING");
             using (var bo = PublicUtilities.BlockingOperation())
             {
                 await Task.Run(() =>
@@ -65,13 +92,11 @@ namespace XMAT.WebServiceCapture
                             pingParameters.SourceAddress,
                             pingParameters.DestinationAddress);
                         InteropPublicUtilities.IcmpInterop.ReleaseIcmpHandle(icmpHandle);
-                        pingResult = reply.Status.ToString();
+                        pingResult = PingResultText(reply.Status, reply.RoundTripTime);
                     }
                     catch (Exception)
                     {
-                        pingResult = @"failure (exception)";
-                        // TODO: handle the exception gracefully and provide
-                        // feedback
+                        pingResult = Localization.GetLocalizedString("PROXY_SOURCE_PING_FAILED");
                     }
                     finally
                     {

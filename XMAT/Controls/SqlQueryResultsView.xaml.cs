@@ -170,6 +170,7 @@ namespace XMAT
         private void ShowExportMenu(Button target, bool selectedOnly)
         {
             var menu = new ContextMenu { PlacementTarget = target, Placement = PlacementMode.Bottom };
+            GroupedMenu.ApplyLook(menu);
             foreach (var format in new[] { QueryExportFormat.Csv, QueryExportFormat.Json })
             {
                 var item = new MenuItem
@@ -188,7 +189,7 @@ namespace XMAT
             if (document == null || !document.CanReadResult)
                 return;
             var count = selectedOnly ? document.SelectedRows.Count : document.RowCount;
-            if (MessageBox.Show(Window.GetWindow(this),
+            if (MessageWindow.Show(Window.GetWindow(this),
                 Localization.GetLocalizedString("SQL_EXPORT_WARNING", count,
                     Localization.GetLocalizedString(selectedOnly ? "SQL_SELECTED_ROWS" : "SQL_ALL_ROWS")),
                 Localization.GetLocalizedString("SQL_EXPORT_TITLE"), MessageBoxButton.OKCancel,

@@ -166,7 +166,7 @@ namespace XMAT.WebServiceCapture
         private void Save_Click(object sender, RoutedEventArgs e)
         {
             if (Rules == null) return;
-            if (MessageBox.Show(Window.GetWindow(this), Text("AUTORESPONDER_SAVE_WARNING"), Text("AUTORESPONDER_TITLE"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (MessageWindow.Show(Window.GetWindow(this), Text("AUTORESPONDER_SAVE_WARNING"), Text("AUTORESPONDER_TITLE"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, new MessageLabels(Text("AUTORESPONDER_SAVE_ACTION"))) != MessageBoxResult.Yes) return;
             var dialog = new SaveFileDialog { Filter = "JSON (*.json)|*.json", FileName = "xmat-rules.json" };
             if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
             try { File.WriteAllText(dialog.FileName, Rules.Export(), new UTF8Encoding(false)); ErrorText.Text = string.Empty; }
@@ -179,7 +179,7 @@ namespace XMAT.WebServiceCapture
             if (Rules == null) return;
             var dialog = new OpenFileDialog { Filter = "JSON (*.json)|*.json" };
             if (dialog.ShowDialog(Window.GetWindow(this)) != true) return;
-            if (MessageBox.Show(Window.GetWindow(this), Text("AUTORESPONDER_LOAD_WARNING"), Text("AUTORESPONDER_TITLE"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+            if (MessageWindow.Show(Window.GetWindow(this), Text("AUTORESPONDER_LOAD_WARNING"), Text("AUTORESPONDER_TITLE"), MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, new MessageLabels(Text("AUTORESPONDER_LOAD_ACTION"), IsDestructive: true)) != MessageBoxResult.Yes) return;
             try
             {
                 byte[] bytes = ReadFile(dialog.FileName, 4 * 1024 * 1024, "AUTORESPONDER_FILE_TOO_LARGE");

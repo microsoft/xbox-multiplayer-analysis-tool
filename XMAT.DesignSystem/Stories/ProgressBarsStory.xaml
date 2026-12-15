@@ -1,0 +1,49 @@
+<ds:Story x:Class="XMAT.DesignSystem.ProgressBarsStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:sys="clr-namespace:System;assembly=mscorlib"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          Title="Progress bars"
+          Summary="A progress bar shows that work goes on while a dialog waits for it, such as an export or the web proxy stopping: a 4px accent bar on a hairline track. Text beside it says what the work is."
+          Section="Components"
+          DefinedIn="XMAT/Styles/ProgressBars.xaml">
+    <StackPanel>
+        <ds:StoryUsage>
+            <ds:StoryUsage.UseFor>
+                <sys:String>Work that a dialog waits for, such as Export Sessions or Stopping Web Proxy Capture, with what the work is in words beside it.</sys:String>
+            </ds:StoryUsage.UseFor>
+            <ds:StoryUsage.NotFor>
+                <sys:String>Content on its way into a view, such as an analysis report: show skeleton placeholders where it will be.</sys:String>
+                <sys:String>A capture that is running: the recording indicator shows it.</sys:String>
+            </ds:StoryUsage.NotFor>
+        </ds:StoryUsage>
+
+        <ds:StorySection Title="Determinate" StyleName="ProgressBar (default style)"
+                         Description="Work whose length is known: the accent bar fills the track from its start as the work goes on.">
+            <ds:StoryExample Caption="Starting">
+                <ProgressBar Width="320" Value="0" AutomationProperties.Name="Progress"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Partway">
+                <ProgressBar Width="320" Value="40" AutomationProperties.Name="Progress"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Done">
+                <ProgressBar Width="320" Value="100" AutomationProperties.Name="Progress"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Indeterminate" StyleName="ProgressBar, IsIndeterminate=&quot;True&quot;"
+                         Description="Work whose length isn't known, such as an export or stopping the web proxy: a segment travels along the track again and again while the bar shows. With Windows animation effects off, it rests in the middle of the track, away from its start, so it doesn't read as an amount.">
+            <ds:StoryExample Caption="Working">
+                <ProgressBar Width="320" IsIndeterminate="True" AutomationProperties.Name="Stopping progress"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="In a dialog, under what the work is">
+                <StackPanel Width="320">
+                    <TextBlock Text="Exporting sessions..." FontWeight="SemiBold"/>
+                    <ProgressBar IsIndeterminate="True" Margin="0,16" AutomationProperties.Name="Export progress"/>
+                    <TextBlock TextWrapping="Wrap"
+                               Text="The original capture stays unchanged. Cancelling leaves any existing destination unchanged."/>
+                </StackPanel>
+            </ds:StoryExample>
+        </ds:StorySection>
+    </StackPanel>
+</ds:Story>

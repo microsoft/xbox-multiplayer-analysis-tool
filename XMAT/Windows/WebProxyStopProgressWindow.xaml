@@ -1,15 +1,29 @@
 <Window x:Class="XMAT.WebProxyStopProgressWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:XMAT"
         Title="Stopping Web Proxy Capture"
         Width="420"
-        Height="210"
+        MinHeight="{local:Look New=0, Original=210}"
+        SizeToContent="Height"
+        FontSize="{DynamicResource BaseFontSize}"
         ResizeMode="NoResize"
         ShowInTaskbar="False"
         WindowStartupLocation="CenterOwner"
         Closing="Window_Closing"
         ContentRendered="Window_ContentRendered">
-  <Grid Margin="20">
+  <!-- The new look shows the dialog on the panel surface, as its other dialogs, with its progress bar
+       (Styles/ProgressBars.xaml) and its spacing from the design tokens. -->
+  <Window.Style>
+    <Style TargetType="Window">
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsNewLook, Source={x:Static local:LookState.Current}}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Style>
+  <Grid Margin="{local:Look NewToken=DialogInset, Original=20}">
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
@@ -19,21 +33,21 @@
     </Grid.RowDefinitions>
 
     <TextBlock Grid.Row="0"
-               FontSize="16"
+               FontSize="{DynamicResource DialogTitleFontSize}"
                FontWeight="SemiBold"
                Text="{Binding PhaseText}"
                TextWrapping="Wrap"/>
     <ProgressBar Grid.Row="1"
-                 Height="18"
-                 Margin="0,18,0,14"
+                 Height="{local:Look New=Auto, Original=18}"
+                 Margin="{local:Look NewToken='0,SpaceL', Original='0,18,0,14'}"
                  IsIndeterminate="True"/>
     <TextBlock Grid.Row="2"
                Text="{Binding ElapsedText}"/>
     <TextBlock Grid.Row="3"
-               Margin="0,6,0,0"
+               Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,6,0,0'}"
                Text="{Binding ActiveCallbacksText}"/>
     <TextBlock Grid.Row="4"
-               Margin="0,6,0,0"
+               Margin="{local:Look NewToken='0,SpaceXS,0,0', Original='0,6,0,0'}"
                Text="{Binding PendingUiUpdatesText}"/>
   </Grid>
 </Window>

@@ -11,23 +11,39 @@
         WindowStyle="SingleBorderWindow"
         ResizeMode="NoResize"
         SizeToContent="Height" Width="320">
-    <StackPanel Orientation="Vertical" Margin="10">
-        <Label x:Name="SelectLabel" FontWeight="Bold">Select analyzer</Label>
+    <!-- In the new look the window sits on the panel surface, as its other dialogs do, with its spacing from the design
+         tokens: the dialog's inset, the label in line with the analyzers under it, and 4 px between analyzers. Each
+         value takes the original look's own with Look. -->
+    <Window.Style>
+        <Style TargetType="Window">
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding IsNewLook, Source={x:Static local:LookState.Current}}" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+                </DataTrigger>
+            </Style.Triggers>
+        </Style>
+    </Window.Style>
+    <StackPanel Orientation="Vertical" Margin="{local:Look NewToken=DialogInset, Original=10}">
+        <Label x:Name="SelectLabel" FontWeight="Bold"
+               Padding="{local:Look NewToken='0,0,0,SpaceS', Original=5}">Select analyzer</Label>
         <ItemsControl x:Name="AnalyzerList" IsTabStop="True" ItemsSource="{Binding}" MinHeight="100">
             <ItemsControl.ItemTemplate>
                 <DataTemplate>
-                    <RadioButton Content="{Binding}" Tag="{Binding}" IsChecked="{Binding IsSelected}" GroupName="analyzer"/>
+                    <RadioButton Content="{Binding}" Tag="{Binding}" IsChecked="{Binding IsSelected}"
+                                 GroupName="analyzer" Margin="{local:Look NewToken='0,0,0,SpaceXS', Original=0}"/>
                 </DataTemplate>
             </ItemsControl.ItemTemplate>
         </ItemsControl>
         <!-- Analysis covers the full capture unless this is checked; it is available only while the tab has a process filter. -->
-        <CheckBox x:Name="AnalyzeProcessFilteredSessions" Margin="0,10,0,0" IsEnabled="False" IsChecked="False">
+        <CheckBox x:Name="AnalyzeProcessFilteredSessions" IsEnabled="False" IsChecked="False"
+                  Margin="{local:Look NewToken='0,SpaceM,0,0', Original='0,10,0,0'}">
             <TextBlock x:Name="AnalyzeProcessFilteredText" TextWrapping="Wrap">Analyze process-filtered sessions</TextBlock>
         </CheckBox>
         <TextBlock x:Name="ProcessFilterSummary" Margin="20,4,0,0" TextWrapping="Wrap"/>
-        <Separator Margin="0,10"/>
+        <Separator Margin="{local:Look NewToken='0,SpaceM', Original='0,10'}"/>
         <StackPanel Orientation="Horizontal" FlowDirection="RightToLeft">
-            <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" Width="100" Margin="0,0,10,0"/>
+            <Button x:Name="CancelButton" Content="Cancel" IsCancel="True" Width="100"
+                    Margin="{local:Look NewToken=InlineGap, Original='0,0,10,0'}"/>
             <Button x:Name="OkButton" Content="Start analyzer" Width="100" IsDefault="True" Click="OkButton_Click"/>
         </StackPanel>
     </StackPanel>

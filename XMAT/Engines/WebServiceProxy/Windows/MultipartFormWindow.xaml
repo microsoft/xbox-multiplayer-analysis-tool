@@ -4,8 +4,8 @@
         Title="Build form" Width="720" Height="660" MinWidth="560" MinHeight="500"
         WindowStartupLocation="CenterOwner" ShowInTaskbar="False"
         FocusManager.FocusedElement="{Binding ElementName=NameBox}"
-        Background="{DynamicResource PanelBackgroundBrush}"
-        Foreground="{DynamicResource PrimaryForegroundBrush}">
+        Background="{DynamicResource SurfacePanelBrush}"
+        Foreground="{DynamicResource TextPrimaryBrush}">
   <!-- Builds a multipart/form-data body for the composer's request from text and file parts, in order
        (MultipartFormWindow.xaml.cs). The Tab order is the order below: the parts, a new part, then the form. -->
   <Grid Margin="12">
@@ -60,13 +60,13 @@
       <TextBox x:Name="NameBox" Grid.Column="1" VerticalContentAlignment="Center" TextChanged="Field_TextChanged"
                AutomationProperties.LabeledBy="{Binding ElementName=NameLabel}"/>
       <TextBlock x:Name="NameReason" Grid.Row="1" Grid.Column="1" Margin="0,2,0,0" TextWrapping="Wrap"
-                 Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                 Style="{DynamicResource ErrorNoticeTextStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       <Label x:Name="TypeLabel" Grid.Row="2" Margin="0,6,0,0" Padding="0,0,8,0" VerticalAlignment="Center"
              Target="{Binding ElementName=TypeBox}"/>
       <TextBox x:Name="TypeBox" Grid.Row="2" Grid.Column="1" Margin="0,6,0,0" VerticalContentAlignment="Center"
                TextChanged="Field_TextChanged" AutomationProperties.LabeledBy="{Binding ElementName=TypeLabel}"/>
       <TextBlock x:Name="TypeReason" Grid.Row="3" Grid.Column="1" Margin="0,2,0,0" TextWrapping="Wrap"
-                 Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                 Style="{DynamicResource ErrorNoticeTextStyle}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
       <Label x:Name="ValueLabel" Grid.Row="4" Grid.ColumnSpan="2" Margin="0,6,0,0" Padding="0,0,0,4"
              Target="{Binding ElementName=ValueBox}"/>
       <TextBox x:Name="ValueBox" Grid.Row="5" Grid.ColumnSpan="2" FontFamily="Consolas" AcceptsReturn="True"
@@ -77,6 +77,7 @@
         <Button x:Name="AddFileButton" MinWidth="110" Padding="8,2" Click="AddFile_Click"/>
       </StackPanel>
     </Grid>
+    <!-- What the window did or is doing; why it refused, in the error color (MultipartFormWindow.ShowStatus). -->
     <TextBlock x:Name="StatusText" Grid.Row="3" Margin="0,10" TextWrapping="Wrap"
                AutomationProperties.LiveSetting="Polite"/>
     <!-- Close is the Cancel button: Esc closes the dialog, which stops a pick or Use form in progress and changes nothing. -->

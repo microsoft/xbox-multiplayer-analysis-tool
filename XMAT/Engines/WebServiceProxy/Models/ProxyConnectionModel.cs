@@ -35,6 +35,7 @@ namespace XMAT.WebServiceCapture.Models
         public string Port { get; private set; }
         public string Method { get; private set; }
         public string Path { get; private set; }
+        public int FilterRevision { get; private set; }
         public string RequestLineAndHeaders { get; private set; }
         // The body arrays, and the header dictionaries below, are never changed in place once a row is published: an
         // update (UpdateFromDataRecord) replaces the arrays and drops the dictionaries. So a copy (the copy constructor),
@@ -408,7 +409,9 @@ namespace XMAT.WebServiceCapture.Models
             IsProcessResolving = resolving;
             if (processChanged)
             {
+                FilterRevision = unchecked(FilterRevision + 1);
                 PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ClientProcess)));
+                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FilterRevision)));
             }
             if (resolvingChanged)
             {
@@ -629,6 +632,7 @@ namespace XMAT.WebServiceCapture.Models
             _responseHeaders = null;
 
             // notify whoever is listening that all properties changed (null == all properties)
+            FilterRevision = unchecked(FilterRevision + 1);
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(null));
         }
 

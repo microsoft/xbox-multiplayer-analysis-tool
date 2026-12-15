@@ -136,10 +136,12 @@ namespace XMAT.WebServiceCapture
 
     // What View verification differences (VerifyDiffWindow) shows of a row's recorded verification, as text: Summary, the
     // verdict and the status codes; Detail, whether the differences are complete, why not, and how verify read each body;
-    // Body and Json, the text of the window's tabs; and Message, why there are no differences to show, or null. It is
-    // worded from the record's verdict, codes and values only, and it holds what they hold, captured content included, so
-    // it is shown and never logged or saved. The verdict is the record's, never derived from the differences.
-    internal sealed record VerifyDiffPresentation(string Summary, string Detail, string Body, string Json, string Message)
+    // Body and Json, the text of the window's tabs; Message, why there are no differences to show, or null; and Legend,
+    // how to read the lines of a text body's differences, or null when Body shows none. It is worded from the record's
+    // verdict, codes and values only, and it holds what they hold, captured content included, so it is shown and never
+    // logged or saved. The verdict is the record's, never derived from the differences.
+    internal sealed record VerifyDiffPresentation(
+        string Summary, string Detail, string Body, string Json, string Message, string Legend = null)
     {
         private const string Indent = "    ";
 
@@ -175,7 +177,23 @@ namespace XMAT.WebServiceCapture
                 DetailOf(diff),
                 BodyOf(diff.Body, cancellationToken),
                 JsonOf(diff.Body, cancellationToken),
-                null);
+                null,
+                LegendOf(diff.Body));
+        }
+
+        // The body's text with its legend after its first line, as one text.
+        internal string BodyWithLegend
+        {
+            get
+            {
+                if (string.IsNullOrEmpty(Legend))
+                {
+                    return Body;
+                }
+
+                int firstLineEnd = Body.IndexOf(Environment.NewLine, StringComparison.Ordinal);
+                return Body.Insert(firstLineEnd < 0 ? Body.Length : firstLineEnd, Environment.NewLine + Legend);
+            }
         }
 
         // The verdict alone, worded from its codes: whether the replay matched, and how it differed. It holds no captured
@@ -291,7 +309,7 @@ namespace XMAT.WebServiceCapture
         }
 
         // The hunks as in a unified diff: "@@ -start,count +start,count @@", then each line after "- " (only captured),
-        // "+ " (only replayed) or two spaces (both), its cut mark and the mark of its break.
+        // "+ " (only replayed) or two spaces (both), its cut mark and the mark of its break. LegendOf says how to read them.
         private static string TextOf(VerifyTextDiff text, CancellationToken cancellationToken)
         {
             var output = new StringBuilder(Worded(VerifyDiffWording.TextKey(text.Equivalence), text.Equivalence));
@@ -306,12 +324,6 @@ namespace XMAT.WebServiceCapture
                 return output.ToString();
             }
 
-            output.AppendLine().Append(Word(
-                "VERIFY_DIFF_TEXT_LEGEND",
-                Worded(VerifyDiffWording.Key(VerifyLineKind.Removed), VerifyLineKind.Removed),
-                Worded(VerifyDiffWording.Key(VerifyLineKind.Added), VerifyLineKind.Added),
-                Worded(VerifyDiffWording.Key(VerifyLineKind.Context), VerifyLineKind.Context)));
-            output.AppendLine().Append(Word("VERIFY_DIFF_BREAK_LEGEND", Word("VERIFY_DIFF_CUT")));
             foreach (VerifyTextHunk hunk in hunks)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -333,6 +345,23 @@ namespace XMAT.WebServiceCapture
             }
 
             return output.ToString();
+        }
+
+        // How to read the lines of a text body's differences, or null when the body shows none: what each line's start
+        // means, then the marks at the ends of lines.
+        private static string LegendOf(VerifyBodyDiff body)
+        {
+            if (body == null || body.Equal || body.Text?.Hunks is not { Count: > 0 })
+            {
+                return null;
+            }
+
+            return Word(
+                    "VERIFY_DIFF_TEXT_LEGEND",
+                    Worded(VerifyDiffWording.Key(VerifyLineKind.Removed), VerifyLineKind.Removed),
+                    Worded(VerifyDiffWording.Key(VerifyLineKind.Added), VerifyLineKind.Added),
+                    Worded(VerifyDiffWording.Key(VerifyLineKind.Context), VerifyLineKind.Context)) +
+                Environment.NewLine + Word("VERIFY_DIFF_BREAK_LEGEND", Word("VERIFY_DIFF_CUT"));
         }
 
         // Both lengths, then each run of differing bytes: its offset, its length on each side and the hex excerpt of each

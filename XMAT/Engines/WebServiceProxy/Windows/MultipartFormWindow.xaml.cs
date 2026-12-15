@@ -119,7 +119,7 @@ namespace XMAT.WebServiceCapture
             _entries.Add(new Entry(name, ValueBox.Text, type, null));
             ValueBox.Text = "";
             ShowEntries(_entries.Count - 1);
-            StatusText.Text = Localization.GetLocalizedString("FORM_ADDED_TEXT", UntrustedText.Show(name, MaxShownChars));
+            ShowStatus(Localization.GetLocalizedString("FORM_ADDED_TEXT", UntrustedText.Show(name, MaxShownChars)));
         }
 
         // Add file part: a part with the name and the type as typed, and the bytes of a file that the user picks, read once,
@@ -139,7 +139,7 @@ namespace XMAT.WebServiceCapture
             string shown = UntrustedText.Show(fileName, MaxShownFileNameChars);
             if (!MultipartForm.IsValidFileName(fileName))
             {
-                StatusText.Text = Localization.GetLocalizedString("FORM_FILE_NAME_INVALID", shown);
+                ShowStatus(Localization.GetLocalizedString("FORM_FILE_NAME_INVALID", shown), refused: true);
                 return;
             }
 
@@ -174,14 +174,15 @@ namespace XMAT.WebServiceCapture
 
             if (stopped || !file.Succeeded)
             {
-                StatusText.Text = Localization.GetLocalizedString(
-                    stopped ? "FORM_ADD_CANCELLED" : ReadRefusal(file.Code), shown);
+                ShowStatus(
+                    Localization.GetLocalizedString(stopped ? "FORM_ADD_CANCELLED" : ReadRefusal(file.Code), shown),
+                    refused: !stopped);
                 return;
             }
 
             _entries.Add(new Entry(name, null, type, MultipartPart.File(name, fileName, file.Body, type)));
             ShowEntries(_entries.Count - 1);
-            StatusText.Text = Localization.GetLocalizedString("FORM_ADDED_FILE", shown, file.Body.LongLength);
+            ShowStatus(Localization.GetLocalizedString("FORM_ADDED_FILE", shown, file.Body.LongLength));
         }
 
         // Remove, Move up and Move down: the selected part leaves the list, or changes places with its neighbor.
@@ -217,7 +218,7 @@ namespace XMAT.WebServiceCapture
                 return;
             if (_entries.Count == 0)
             {
-                StatusText.Text = Localization.GetLocalizedString("FORM_EMPTY");
+                ShowStatus(Localization.GetLocalizedString("FORM_EMPTY"), refused: true);
                 return;
             }
 
@@ -271,7 +272,7 @@ namespace XMAT.WebServiceCapture
 
             if (stopped || form == null)
             {
-                StatusText.Text = Localization.GetLocalizedString(stopped ? "FORM_USE_CANCELLED" : refusal);
+                ShowStatus(Localization.GetLocalizedString(stopped ? "FORM_USE_CANCELLED" : refusal), refused: !stopped);
                 return;
             }
 
@@ -337,15 +338,26 @@ namespace XMAT.WebServiceCapture
                 : type != null && !MultipartForm.IsValidMediaType(type) ? "FORM_TYPE_INVALID"
                 : null;
             if (reason != null)
-                StatusText.Text = Localization.GetLocalizedString(reason);
+                ShowStatus(Localization.GetLocalizedString(reason), refused: true);
             return reason == null;
         }
 
         private void BeginWork(CancellationTokenSource work, string status)
         {
             _work = work;
-            StatusText.Text = status;
+            ShowStatus(status);
             UpdateActions();
+        }
+
+        // The status line says what the window did or is doing, or, as an entry error does, in the error color, why it
+        // refused (ErrorNoticeTextStyle).
+        private void ShowStatus(string status, bool refused = false)
+        {
+            StatusText.Text = status;
+            if (refused)
+                StatusText.SetResourceReference(StyleProperty, "ErrorNoticeTextStyle");
+            else
+                StatusText.ClearValue(StyleProperty);
         }
 
         // The window is idle again. True when the work that has just ended was stopped, by Cancel or closing, which can come

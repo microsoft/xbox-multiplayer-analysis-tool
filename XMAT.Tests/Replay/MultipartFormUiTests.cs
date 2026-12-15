@@ -1472,7 +1472,8 @@ namespace XMAT.Tests.Replay
         });
 
         // Typing measures nothing, and neither does adding a text: only a name and a type are checked, as they are typed, with
-        // the reason under each one that is not valid. The list is the dialog's own: Remove and Move edit it, never the parts
+        // the reason under each one that is not valid. A part that can't be added says why as an entry error does, and the
+        // next part added is reported as plain text. The list is the dialog's own: Remove and Move edit it, never the parts
         // that it started with. A form has at most 128 parts.
         [Fact]
         public Task TypingMeasuresNothing_NamesAndTypesAreCheckedAsTyped_AndTheListIsTheDialogsOwn() => _application.RunAsync(() =>
@@ -1484,6 +1485,9 @@ namespace XMAT.Tests.Replay
             };
             MultipartPart[] started = seed.ToArray();
             MultipartFormWindow dialog = Dialog(seed);
+            ResourceDictionary look = ThemeManager.CreateLook(newLook: true);
+            ThemeManager.LoadTheme(look, "Light", newLook: true, highContrast: false);
+            dialog.Resources = look;
             var units = new List<MultipartStage>();
             dialog.Progress = (stage, _, _) => units.Add(stage);
             try
@@ -1495,6 +1499,7 @@ namespace XMAT.Tests.Replay
                 var addText = Find<Button>(dialog, "AddTextButton");
                 var addFile = Find<Button>(dialog, "AddFileButton");
                 var list = Find<ListBox>(dialog, "PartsList");
+                var error = dialog.FindResource("ErrorNoticeTextStyle");
                 string first = Localization.GetLocalizedString("FORM_TEXT_PART", "first", 1);
                 string second = Localization.GetLocalizedString(
                     "FORM_PART_TYPE", Localization.GetLocalizedString("FORM_FILE_PART", "second", "b.bin", 1), "image/png");
@@ -1505,8 +1510,10 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(
                     (Visibility.Visible, Localization.GetLocalizedString("FORM_NAME_INVALID"), false),
                     (nameReason.Visibility, nameReason.Text, addText.IsEnabled));
+                Assert.Same(error, nameReason.Style);
                 dialog.AddTextPart();
                 Assert.Equal(Localization.GetLocalizedString("FORM_NAME_INVALID"), Status(dialog));
+                Assert.Same(error, Find<TextBlock>(dialog, "StatusText").Style);
                 Assert.Equal(2, Listed(dialog).Length);
 
                 name.Text = "third";
@@ -1520,6 +1527,7 @@ namespace XMAT.Tests.Replay
 
                 Assert.Empty(units);
                 Assert.Equal("", Find<TextBox>(dialog, "ValueBox").Text);
+                Assert.NotSame(error, Find<TextBlock>(dialog, "StatusText").Style);
                 string third = Localization.GetLocalizedString(
                     "FORM_PART_TYPE",
                     Localization.GetLocalizedString("FORM_TEXT_PART", "third", LargeText.Length),

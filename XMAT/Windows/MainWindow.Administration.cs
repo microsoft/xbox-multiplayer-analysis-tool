@@ -38,16 +38,16 @@ namespace XMAT
                         item.Revision == script.Revision.ToString(CultureInfo.InvariantCulture))).ToArray();
                 if (owned.Length == 0)
                 {
-                    MessageBox.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_NO_OWNERSHIP"),
+                    MessageWindow.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_NO_OWNERSHIP"),
                         Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER"), MessageBoxButton.OK, MessageBoxImage.Information);
                     return;
                 }
-                if (MessageBox.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER_WARNING", owned.Length),
+                if (MessageWindow.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER_WARNING", owned.Length),
                     Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                     MessageBoxResult.No) != MessageBoxResult.Yes)
                     return;
                 var changed = owned.Count(item => model.AgentAccess.Runtime.TakeOver(item.Resource, item.SessionId, item.Revision));
-                MessageBox.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER_RESULT", changed, owned.Length),
+                MessageWindow.Show(this, Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER_RESULT", changed, owned.Length),
                     Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
@@ -58,7 +58,7 @@ namespace XMAT
 
         private void SetupProxyTrust_Click(object sender, RoutedEventArgs e)
         {
-            if (MessageBox.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_WARNING"),
+            if (MessageWindow.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_WARNING"),
                 Localization.GetLocalizedString("PROXY_TRUST_SETUP"), MessageBoxButton.YesNo, MessageBoxImage.Warning,
                 MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
@@ -66,12 +66,12 @@ namespace XMAT
             {
                 if (!WebServiceProxy.Initialize(PublicUtilities.StorageDirectoryPath))
                     throw new InvalidOperationException();
-                MessageBox.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_COMPLETE"),
+                MessageWindow.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_COMPLETE"),
                     Localization.GetLocalizedString("PROXY_TRUST_SETUP"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_FAILED"),
+                MessageWindow.Show(this, Localization.GetLocalizedString("PROXY_TRUST_SETUP_FAILED"),
                     Localization.GetLocalizedString("PROXY_TRUST_SETUP"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
@@ -86,7 +86,7 @@ namespace XMAT
                 model.SelectedDeviceContext = context;
                 Activate();
                 return Task.FromResult(true);
-            }, Close, () => MessageBox.Show(this,
+            }, Close, () => MessageWindow.Show(this,
                 Localization.GetLocalizedString("APP_ELEVATED_RESTART_INSTRUCTIONS"),
                 Localization.GetLocalizedString("APP_ELEVATED_RESTART_TITLE"),
                 MessageBoxButton.OK, MessageBoxImage.Information),
@@ -164,7 +164,7 @@ namespace XMAT
             };
             if (dialog.ShowDialog(this) != true)
                 return;
-            if (logs && MessageBox.Show(this, Localization.GetLocalizedString("APP_LOG_EXPORT_CONSENT"),
+            if (logs && MessageWindow.Show(this, Localization.GetLocalizedString("APP_LOG_EXPORT_CONSENT"),
                 Localization.GetLocalizedString("LOGS_COLLECTED_TITLE"), MessageBoxButton.YesNo,
                 MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
                 return;
@@ -177,12 +177,12 @@ namespace XMAT
                     new AdministrationDestination(folder.Id, Path.GetFileName(dialog.FileName)));
                 await model.ApplicationDiagnostics.ExportAsync(plan, 512L * 1024 * 1024, TimeSpan.FromSeconds(60),
                     token => { token.ThrowIfCancellationRequested(); return Task.CompletedTask; });
-                MessageBox.Show(this, Localization.GetLocalizedString("APP_ARTIFACT_EXPORTED"),
+                MessageWindow.Show(this, Localization.GetLocalizedString("APP_ARTIFACT_EXPORTED"),
                     Localization.GetLocalizedString("LOGS_COLLECTED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(this, Localization.GetLocalizedString("APP_ARTIFACT_EXPORT_FAILED"),
+                MessageWindow.Show(this, Localization.GetLocalizedString("APP_ARTIFACT_EXPORT_FAILED"),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }

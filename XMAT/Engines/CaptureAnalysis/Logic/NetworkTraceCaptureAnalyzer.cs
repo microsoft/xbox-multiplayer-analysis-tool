@@ -70,6 +70,13 @@ namespace XMAT.NetworkTraceCaptureAnalysis
                     model.NumericStatsLists.Add(new NetworkTraceAnalyzerResultsModel
                     {
                         Topic = Topic(id, options),
+                        Measure = id switch
+                        {
+                            "packet.sent.bytes" or "packet.received.bytes" => NetworkTraceMeasure.Bytes,
+                            "packet.source.average-bytes" => NetworkTraceMeasure.AverageBytes,
+                            _ => NetworkTraceMeasure.Packets
+                        },
+                        GroupedBy = id == "packet.protocol" ? NetworkTraceGrouping.Protocol : NetworkTraceGrouping.Source,
                         Values = group.Select(statistic => new NetworkTraceAnalyzerResultsDataModel
                         {
                             Name = statistic.Id == "packet.protocol"

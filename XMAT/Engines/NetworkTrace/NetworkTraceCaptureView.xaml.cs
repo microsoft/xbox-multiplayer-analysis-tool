@@ -10,6 +10,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using XMAT;
@@ -25,6 +26,9 @@ namespace NetworkTraceCaptureControls
     /// </summary>
     public partial class NetworkTraceCaptureView : UserControl
     {
+        // The new look's Packet Data: wide enough for a row of 16 bytes in hex.
+        private const double PacketDataWidth = 384;
+
         private readonly CaptureAppModel _appModel;
         private readonly Action<Exception> _reportError;
 
@@ -52,6 +56,8 @@ namespace NetworkTraceCaptureControls
             ProtocolFilters.FilterDesc = XMAT.Localization.GetLocalizedString("NETCAP_FILTER_PROTOCOL");
             SourceIpFilters.FilterDesc = XMAT.Localization.GetLocalizedString("NETCAP_FILTER_SOURCEIP");
             DestIpFilters.FilterDesc = XMAT.Localization.GetLocalizedString("NETCAP_FILTER_DESTIP");
+            ShowLookWidths();
+            PropertyChangedEventManager.AddHandler(LookState.Current, LookState_Changed, nameof(LookState.IsNewLook));
 
             PacketList.Columns[0].Header = XMAT.Localization.GetLocalizedString("NETCAP_HEADER_TIMESTAMP");
             PacketList.Columns[1].Header = XMAT.Localization.GetLocalizedString("NETCAP_HEADER_PROTOCOL");
@@ -68,6 +74,27 @@ namespace NetworkTraceCaptureControls
             PacketList.Columns[12].Header = XMAT.Localization.GetLocalizedString("NETCAP_HEADER_TYPE");
             PacketList.Columns[13].Header = XMAT.Localization.GetLocalizedString("NETCAP_HEADER_PROCESSID");
             PacketList.Columns[14].Header = XMAT.Localization.GetLocalizedString("NETCAP_HEADER_THREADID");
+
+            // Screen readers and tooltips give the abbreviated column headers their full names, which also title the
+            // columns' summaries.
+            string[] fullNames =
+            {
+                null, "A11Y_COLUMN_PROTOCOL", "A11Y_COLUMN_START_OF_PACKET", "A11Y_COLUMN_END_OF_PACKET",
+                "A11Y_COLUMN_FRAGMENT", "A11Y_COLUMN_SENT", "A11Y_COLUMN_RECEIVED", "A11Y_COLUMN_LENGTH",
+                "A11Y_COLUMN_SOURCE_IP", "A11Y_COLUMN_DESTINATION_IP", "A11Y_COLUMN_SOURCE_MAC",
+                "A11Y_COLUMN_DESTINATION_MAC", null, "A11Y_COLUMN_PROCESS_ID", "A11Y_COLUMN_THREAD_ID",
+            };
+            for (int column = 0; column < fullNames.Length; column++)
+            {
+                if (fullNames[column] != null)
+                {
+                    DataGridColumnInfo.SetDescription(PacketList.Columns[column], XMAT.Localization.GetLocalizedString(fullNames[column]));
+                }
+            }
+
+            AutomationProperties.SetName(PacketList, XMAT.Localization.GetLocalizedString("A11Y_PACKETS_TABLE"));
+            AutomationProperties.SetName(PacketSplitter, XMAT.Localization.GetLocalizedString("A11Y_SPLITTER_PACKETS"));
+            ColumnSummary.SetSource(PacketList, this);
         }
 
         public static string EnabledText
@@ -99,7 +126,7 @@ namespace NetworkTraceCaptureControls
                 }
                 else if (!result.Succeeded)
                 {
-                    MessageBox.Show(XMAT.Localization.GetLocalizedString("NETCAP_OPERATION_UNAVAILABLE", result.Failure),
+                    MessageWindow.Show(XMAT.Localization.GetLocalizedString("NETCAP_OPERATION_UNAVAILABLE", result.Failure),
                         XMAT.Localization.GetLocalizedString("NETCAP_ERROR"), MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
             }
@@ -115,7 +142,7 @@ namespace NetworkTraceCaptureControls
                 }
                 else
                 {
-                    MessageBox.Show(ntdcc.RecoveryRequired ? ntdcc.RecoveryStatusText : ex.Message,
+                    MessageWindow.Show(ntdcc.RecoveryRequired ? ntdcc.RecoveryStatusText : ex.Message,
                         XMAT.Localization.GetLocalizedString("NETCAP_ERROR"));
                 }
             }
@@ -123,7 +150,7 @@ namespace NetworkTraceCaptureControls
 
         private static void OfferElevation()
         {
-            if (MessageBox.Show(XMAT.Localization.GetLocalizedString("ELEVATION_REQUIRED_MESSAGE"),
+            if (MessageWindow.Show(XMAT.Localization.GetLocalizedString("ELEVATION_REQUIRED_MESSAGE"),
                 XMAT.Localization.GetLocalizedString("ELEVATION_REQUIRED_TITLE"), MessageBoxButton.YesNo,
                 MessageBoxImage.Exclamation, MessageBoxResult.No) == MessageBoxResult.Yes)
                 PublicUtilities.RestartAsAdmin();
@@ -141,7 +168,7 @@ namespace NetworkTraceCaptureControls
         {
             if (DataContext is not ICaptureDeviceContext target ||
                 target.CaptureController is not NetworkTraceCaptureController controller ||
-                MessageBox.Show(XMAT.Localization.GetLocalizedString("NETCAP_ACK_RECOVERY_CONFIRM",
+                MessageWindow.Show(XMAT.Localization.GetLocalizedString("NETCAP_ACK_RECOVERY_CONFIRM",
                     target.DeviceName, controller.LocalTraceSession ?? "-"),
                     XMAT.Localization.GetLocalizedString("NETCAP_ERROR"), MessageBoxButton.YesNo,
                     MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
@@ -150,7 +177,7 @@ namespace NetworkTraceCaptureControls
             { await _appModel.CaptureRecoveryOperations.AcknowledgeExternalTraceRecoveryAsync(target); }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(XMAT.Localization.GetLocalizedString("NETCAP_RECOVERY_ACK_FAILED"),
+                MessageWindow.Show(XMAT.Localization.GetLocalizedString("NETCAP_RECOVERY_ACK_FAILED"),
                     XMAT.Localization.GetLocalizedString("NETCAP_ERROR"));
             }
         }
@@ -222,10 +249,63 @@ namespace NetworkTraceCaptureControls
 
         private void OnFiltersChanged(object sender, RoutedEventArgs e)
         {
+            if (_clearingFilters)
+            {
+                return;
+            }
+
             UpdateFilteredData();
+            UpdateClearFilters();
         }
 
-        private bool ItemIsChecked(IEnumerable list, string text)
+        private bool _clearingFilters;
+
+        private CheckBoxFilters[] AllFilters() => new[] { PidFilters, TidFilters, ProtocolFilters, SourceIpFilters, DestIpFilters };
+
+        // The new look's Clear filters is available while any filter is on.
+        private void UpdateClearFilters() =>
+            ClearFiltersButton.IsEnabled = LookState.Current.IsNewLook && AllFilters().Any(filter => filter.IsFilterEnabled);
+
+        private void LookState_Changed(object sender, PropertyChangedEventArgs e)
+        {
+            ShowLookWidths();
+            UpdateClearFilters();
+        }
+
+        // The look's widths for the packets and Packet Data. A drag of the splitter gives one of them a width of its own,
+        // which the other look doesn't expect: the new look's star column is the packets', the original look's Packet
+        // Data's. So both take the look's widths again when the look changes, and one of them always takes the rest.
+        private void ShowLookWidths()
+        {
+            bool newLook = LookState.Current.IsNewLook;
+            PacketsColumn.Width = newLook ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+            PacketDataColumn.Width = newLook ? new GridLength(PacketDataWidth) : new GridLength(1, GridUnitType.Star);
+        }
+
+        private void ClearFilters_Click(object sender, RoutedEventArgs e) => ClearFilters();
+
+        // Turns every filter off and filters the packets once.
+        internal void ClearFilters()
+        {
+            _clearingFilters = true;
+            try
+            {
+                foreach (CheckBoxFilters filter in AllFilters())
+                {
+                    filter.ShowAll();
+                }
+            }
+            finally
+            {
+                _clearingFilters = false;
+            }
+
+            UpdateFilteredData();
+            UpdateClearFilters();
+        }
+
+        // Whether TEXT is checked in LIST; a value that isn't in it yet starts as FILTER says (NewValuesChecked).
+        private static bool ItemIsChecked(IEnumerable list, string text, CheckBoxFilters filter)
         {
             foreach (CheckedListItem item in list)
             {
@@ -235,7 +315,7 @@ namespace NetworkTraceCaptureControls
                 }
             }
 
-            return true;
+            return filter.NewValuesChecked;
         }
 
         private void UpdateFilterList(IEnumerable items, ObservableCollection<CheckedListItem> list)
@@ -265,7 +345,7 @@ namespace NetworkTraceCaptureControls
                         select new CheckedListItem
                         {
                             Text = processGroup.Key.ToString(),
-                            IsChecked = ItemIsChecked(currentItems, processGroup.Key.ToString())
+                            IsChecked = ItemIsChecked(currentItems, processGroup.Key.ToString(), PidFilters)
                         };
 
                     UpdateFilterList(filterQuery, ntdcc.PidFilterList);
@@ -278,7 +358,7 @@ namespace NetworkTraceCaptureControls
                         select new CheckedListItem
                         {
                             Text = threadGroup.Key.ToString(),
-                            IsChecked = ItemIsChecked(currentItems, threadGroup.Key.ToString())
+                            IsChecked = ItemIsChecked(currentItems, threadGroup.Key.ToString(), TidFilters)
                         };
 
                     UpdateFilterList(filterQuery, ntdcc.TidFilterList);
@@ -291,7 +371,7 @@ namespace NetworkTraceCaptureControls
                         select new CheckedListItem
                         {
                             Text = GetProtocolFilterName(protoGroup.Key),
-                            IsChecked = ItemIsChecked(currentItems, GetProtocolFilterName(protoGroup.Key))
+                            IsChecked = ItemIsChecked(currentItems, GetProtocolFilterName(protoGroup.Key), ProtocolFilters)
                         };
 
                     UpdateFilterList(filterQuery, ntdcc.ProtocolFilterList);
@@ -304,7 +384,7 @@ namespace NetworkTraceCaptureControls
                         select new CheckedListItem
                         {
                             Text = sourceGroup.Key,
-                            IsChecked = ItemIsChecked(currentItems, sourceGroup.Key)
+                            IsChecked = ItemIsChecked(currentItems, sourceGroup.Key, SourceIpFilters)
                         };
 
                     UpdateFilterList(filterQuery, ntdcc.SourceIpFilterList);
@@ -317,7 +397,7 @@ namespace NetworkTraceCaptureControls
                         select new CheckedListItem
                         {
                             Text = destGroup.Key,
-                            IsChecked = ItemIsChecked(currentItems, destGroup.Key)
+                            IsChecked = ItemIsChecked(currentItems, destGroup.Key, DestIpFilters)
                         };
 
                     UpdateFilterList(filterQuery, ntdcc.DestIpFilterList);

@@ -1,0 +1,64 @@
+<ds:Story x:Class="XMAT.DesignSystem.MenusStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          Title="Menus"
+          Summary="The menu bar's dropdowns, context menus and the menu that text opens share one surface: rounded, with a soft shadow, and rows with room for an icon. Context menus group their rows under labeled headers. The More menu of a tab row is on the Tabs page."
+          Section="Components"
+          DefinedIn="XMAT/Styles/Menus.xaml">
+    <StackPanel>
+        <ds:StorySection Title="Menu bar" StyleName="Menu (default style), MainMenuBarStyle, MenuItem (default style)"
+                         Description="The main window's menu row, a band of window chrome. Open a menu to see its dropdown.">
+            <ds:StoryExample Caption="Closed">
+                <Menu Style="{DynamicResource MainMenuBarStyle}" Width="460">
+                    <MenuItem Header="_File">
+                        <MenuItem Header="_New Capture" InputGestureText="Ctrl+N"/>
+                        <MenuItem Header="_Open Captures" InputGestureText="Ctrl+O"/>
+                        <Separator/>
+                        <MenuItem Header="E_xit"/>
+                    </MenuItem>
+                    <MenuItem Header="_Edit">
+                        <MenuItem Header="_Clear All Captures"/>
+                        <Separator/>
+                        <MenuItem Header="_Comfort view" IsCheckable="True" IsChecked="True"/>
+                        <MenuItem Header="_Preferences" IsEnabled="False"/>
+                    </MenuItem>
+                    <MenuItem Header="_Help">
+                        <MenuItem Header="Collect Logs"/>
+                    </MenuItem>
+                </Menu>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Context menu"
+                         StyleName="ContextMenuSurfaceStyle, MenuGroupHeader, MenuNote, MenuItem.SeparatorStyleKey"
+                         Description="Opened by right-clicking a row, or from the keyboard with Shift+F10. Rows sit in labeled groups, between separators; a header names what its rows act on, and a note says why a row is missing or what else applies. Build one with GroupedMenu.">
+            <ds:StoryExample x:Name="ContextMenuExample" Caption="Select or right-click to open"/>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Text menu" StyleName="TextContextMenu"
+                         Description="What right-clicking text opens, or Shift+F10 in it: in text boxes, the search box and an editable dropdown's text. Cut, Copy, Paste and Select all, with their shortcuts. A row that can't act on the text is unavailable, such as Cut and Paste in read-only text, and Cut and Copy with nothing selected.">
+            <ds:StoryExample Caption="Right-click to open">
+                <TextBox Text="Text to cut, copy or select" Width="280"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Read-only: Cut and Paste are unavailable">
+                <TextBox Text="Text to copy or select" Width="280" IsReadOnly="True"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StoryRules Description="What every menu in XMAT follows. A Must rule names the tests that fail when XMAT breaks it, and their failures start with its ID.">
+            <ds:StoryRule RuleId="MENU-1">
+                <ds:RuleExample x:Name="AppMenuExample" Kind="Do"
+                                Caption="Built with GroupedMenu.ApplyLook, the menu takes the app's surface, so its rows read in every theme."/>
+                <ds:RuleExample x:Name="UnstyledMenuExample" Kind="Dont"
+                                Caption="Built without it, the menu takes WPF's own light chrome, which Dark's text can't be read on."/>
+                <ds:RuleExample Kind="Do" Caption="Text opens the app's text menu. Right-click to open.">
+                    <TextBox Text="Text with the app's menu" Width="220" HorizontalAlignment="Left"/>
+                </ds:RuleExample>
+                <ds:RuleExample Kind="Dont" Caption="WPF's own text menu draws in its light chrome. Right-click to compare.">
+                    <TextBox Text="Text with WPF's menu" Width="220" HorizontalAlignment="Left" ContextMenu="{x:Null}"/>
+                </ds:RuleExample>
+            </ds:StoryRule>
+        </ds:StoryRules>
+    </StackPanel>
+</ds:Story>

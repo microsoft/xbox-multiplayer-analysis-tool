@@ -3,11 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Threading;
 using Microsoft.Win32;
 using XMAT.AgentAccess;
 using XMAT.DataAbstractionLayer;
@@ -37,13 +40,17 @@ namespace XMAT
         private bool _isCloseInProgress;
         private bool _closeConfirmed;
 
+        private ResourceDictionary _newLookResources;
+        private ResourceDictionary _originalLookResources;
+
         public MainWindow()
         {
             if (Application.Current is not App { Runtime: not null })
             {
                 CaptureAppSettings.Deserialize(CaptureAppModel.AppModel);
-                ThemeManager.ApplyTheme(CaptureAppModel.AppModel.PreferencesModel.Theme);
             }
+            SetLook(CaptureAppModel.AppModel.PreferencesModel.UseNewLook, CaptureAppModel.AppModel.PreferencesModel.Theme);
+            ComfortView.Apply(_newLookResources, CaptureAppModel.AppModel.PreferencesModel.ComfortView);
 
             _analysisReportExportWorkflow =
                 new AnalysisReportExportWorkflow(
@@ -52,6 +59,16 @@ namespace XMAT
                     ExportAnalysisReportAsync);
 
             InitializeComponent();
+            NewLookToggle.Content = Localization.GetLocalizedString("NEW_LOOK_TOGGLE");
+            NewLookToggle.ToolTip = Localization.GetLocalizedString("NEW_LOOK_TOOLTIP");
+            NewLookToggle.IsChecked = LookState.Current.IsNewLook;
+            System.Windows.Automation.AutomationProperties.SetName(
+                AnalysisSplitter, Localization.GetLocalizedString("A11Y_SPLITTER_ANALYSIS"));
+            SystemEvents.UserPreferenceChanged += SystemEvents_UserPreferenceChanged;
+            Closed += (_, _) => SystemEvents.UserPreferenceChanged -= SystemEvents_UserPreferenceChanged;
+            // High contrast can turn on or off while the app runs, so the theme items are brought up to date as the
+            // menu opens.
+            EditMenu.SubmenuOpened += (_, _) => UpdateThemeMenu();
             ConfigureAgentDesktopActions();
             _agentAccess = CaptureAppModel.AppModel.AgentAccess;
             _agentAccess.Changed += (_, _) =>
@@ -92,9 +109,68 @@ namespace XMAT
             TakeOverAgentResources.Header = Localization.GetLocalizedString("AGENT_OPERATOR_TAKEOVER");
             ComposeRequest.Header = Localization.GetLocalizedString("COMPOSER_NEW_MENU");
 
-            // Sync dark mode checkbox with saved preference
-            ToggleDarkMode.IsChecked = CaptureAppModel.AppModel.PreferencesModel.Theme == "Dark";
+            AppearanceMenu.Header = Localization.GetLocalizedString("EDIT_APPEARANCE");
+            foreach (var item in ThemeMenuItems)
+            {
+                item.Header = Localization.GetLocalizedString("THEME_" + ((string)item.Tag).ToUpperInvariant());
+            }
+            ComfortViewMenu.Header = Localization.GetLocalizedString("COMFORT_VIEW");
+            HighContrastThemeNote.Header = Localization.GetLocalizedString("THEME_HIGH_CONTRAST_NOTE");
+            UpdateThemeMenu();
         }
+
+        // Comfort view's tooltip in the new look, and in the original look, where the item is unavailable.
+        public static string ComfortViewTooltip => Localization.GetLocalizedString("COMFORT_VIEW_TOOLTIP");
+
+        public static string WhatsNewText => Localization.GetLocalizedString("WHATS_NEW_BUTTON");
+
+        public static string ComfortViewNewLookOnlyTooltip =>
+            Localization.GetLocalizedString("COMFORT_VIEW_NEW_LOOK_ONLY");
+
+        // The Appearance menu's theme items, which name their theme in Tag.
+        private IEnumerable<MenuItem> ThemeMenuItems =>
+            AppearanceMenu.Items.OfType<MenuItem>().Where(item => item.Tag is string);
+
+
+        // Follows the switch's state, so a click, the keyboard and accessibility tools all change the look.
+        private void NewLookToggle_Changed(object sender, RoutedEventArgs e)
+        {
+            bool newLook = NewLookToggle.IsChecked == true;
+            if (newLook == LookState.Current.IsNewLook)
+            {
+                return;
+            }
+            SetLook(newLook, ThemeManager.CurrentTheme);
+            UpdateThemeMenu();
+            CaptureAppModel.AppModel.PreferencesModel.UseNewLook = newLook;
+            CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+        }
+
+        // Shows the redesigned resources (Looks/NewLook.xaml, which App.xaml merges) or the original ones, so the two
+        // can be compared. Views take the layout values that differ from LookState, so open captures keep their data,
+        // selection and filters.
+        private void SetLook(bool newLook, string theme)
+        {
+            var app = Application.Current;
+            _newLookResources ??= app.Resources;
+            var resources = newLook
+                ? _newLookResources
+                : _originalLookResources ??= ThemeManager.CreateLook(newLook: false);
+            LookState.Current.IsNewLook = newLook;
+            // The look's resources get the theme before they are shown, in one swap: views that resolved resources
+            // against one theme can miss a later theme change, and would show a mix of the two.
+            ThemeManager.PrepareTheme(resources, theme, newLook);
+            TextScale.Apply(resources, TextScale.ReadFactor());
+            if (!ReferenceEquals(app.Resources, resources))
+            {
+                app.Resources = resources;
+            }
+            ThemeManager.RaiseThemeChanged();
+        }
+
+        // The Windows Text size setting can change while XMAT runs.
+        private void SystemEvents_UserPreferenceChanged(object sender, UserPreferenceChangedEventArgs e) =>
+            Dispatcher.BeginInvoke(new Action(() => TextScale.Apply(Application.Current.Resources, TextScale.ReadFactor())));
 
         private void ChangeProxyPort_CanExecute(object sender, CanExecuteRoutedEventArgs e)
         {
@@ -154,6 +230,41 @@ namespace XMAT
                 };
         }
 
+        // What's new opens by itself once for each edition, once the window first shows.
+        private void Window_ContentRendered(object sender, EventArgs e)
+        {
+            if (WhatsNewWindow.OpensAtStartup(CaptureAppModel.AppModel.PreferencesModel))
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(OpenWhatsNewWhenActive));
+            }
+        }
+
+        // What's new waits until this window is active, so it opens after any prompt startup shows, such as proxy
+        // recovery's, and not while someone works in another app. It counts as seen once it opens.
+        private void OpenWhatsNewWhenActive()
+        {
+            if (!IsVisible)
+            {
+                return;
+            }
+
+            if (!IsActive)
+            {
+                void OnActivated(object sender, EventArgs e)
+                {
+                    Activated -= OnActivated;
+                    Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, new Action(OpenWhatsNewWhenActive));
+                }
+
+                Activated += OnActivated;
+                return;
+            }
+
+            CaptureAppModel.AppModel.PreferencesModel.WhatsNewSeen = WhatsNewWindow.Edition;
+            CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
+            new WhatsNewWindow { Owner = this }.ShowDialog();
+        }
+
         private async void Window_Closing(object sender, CancelEventArgs e)
         {
             if (_closeConfirmed)
@@ -190,7 +301,7 @@ namespace XMAT
                     if (CaptureAppModel.AppModel.IsCaptureDataOperationRunning ||
                         CaptureAppModel.AppModel.IsCaptureFileLoadRunning)
                     {
-                        MessageBox.Show(
+                        MessageWindow.Show(
                             Localization.GetLocalizedString("CAPTURE_DATA_BUSY_CLOSE"),
                             Localization.GetLocalizedString("FILE_EXIT"),
                             MessageBoxButton.OK, MessageBoxImage.Information);
@@ -220,7 +331,7 @@ namespace XMAT
             {
                 _closeConfirmed = false;
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Failed to close the application: {ex}");
-                MessageBox.Show(
+                MessageWindow.Show(
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_MESSAGE", ex.Message),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"),
                     MessageBoxButton.OK,
@@ -273,7 +384,7 @@ namespace XMAT
                 PublicUtilities.AppLog(
                     LogLevel.ERROR,
                     $"Failed to close capture '{captureDevice.DeviceName}': {ex}");
-                MessageBox.Show(
+                MessageWindow.Show(
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_MESSAGE", ex.Message),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"),
                     MessageBoxButton.OK,
@@ -299,11 +410,18 @@ namespace XMAT
                 return;
             }
 
-            AddDeviceWindow deviceSelector = new()
+            // New Capture: the new look's cards, or the original look's dialog.
+            Window dialog = LookState.Current.IsNewLook ? new NewCaptureWindow() : new AddDeviceWindow();
+            dialog.Owner = Application.Current.MainWindow;
+            var confirmed = dialog.ShowDialog();
+            var deviceSelector = (INewCaptureDialog)dialog;
+
+            if (deviceSelector.Result == AddDeviceWindow.AddDeviceResult.Failed_NoDefaultConsole)
             {
-                Owner = Application.Current.MainWindow
-            };
-            var confirmed = deviceSelector.ShowDialog();
+                MessageWindow.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"),
+                    Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                return;
+            }
 
             if (confirmed != true)
                 return;
@@ -318,13 +436,13 @@ namespace XMAT
                     return Task.FromResult(true);
                 });
                 if (!result.Changed)
-                    MessageBox.Show(Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_MESSAGE"), Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+                    MessageWindow.Show(Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_MESSAGE"), Localization.GetLocalizedString("DEVICE_CAPTURE_ALREADY_EXISTS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
                 if (!result.Persisted)
                     ShowDevicePersistenceFailure();
             }
             catch (CaptureDeviceException exception) when (exception.Failure == CaptureDeviceFailure.NoDefaultConsole)
             {
-                MessageBox.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"), Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                MessageWindow.Show(Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_MESSAGE"), Localization.GetLocalizedString("NO_DEFAULT_CONSOLE_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
             catch (CaptureDeviceException exception) when (exception.Failure == CaptureDeviceFailure.GdkRequired)
             {
@@ -332,13 +450,13 @@ namespace XMAT
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(Localization.GetLocalizedString("DEVICE_OPERATION_FAILED", exception.Message),
+                MessageWindow.Show(Localization.GetLocalizedString("DEVICE_OPERATION_FAILED", exception.Message),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
 
         private static void ShowDevicePersistenceFailure() =>
-            MessageBox.Show(Localization.GetLocalizedString("DEVICE_CHANGE_PERSISTENCE_FAILED"),
+            MessageWindow.Show(Localization.GetLocalizedString("DEVICE_CHANGE_PERSISTENCE_FAILED"),
                 Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
 
         private async void Open_Executed(object sender, RoutedEventArgs e)
@@ -383,11 +501,11 @@ namespace XMAT
                     receipt.TextSource,
                     receipt.AddedContexts + receipt.UpdatedContexts > 0));
                 if (warning != null)
-                    MessageBox.Show(Localization.GetLocalizedString(warning),
+                    MessageWindow.Show(Localization.GetLocalizedString(warning),
                         Localization.GetLocalizedString("CAPTURE_TEXT_AMBIGUOUS_TITLE"),
                         MessageBoxButton.OK, MessageBoxImage.Warning);
                 if (!receipt.ViewsNotified)
-                    MessageBox.Show(Localization.GetLocalizedString("CAPTURE_LOAD_VIEW_WARNING"),
+                    MessageWindow.Show(Localization.GetLocalizedString("CAPTURE_LOAD_VIEW_WARNING"),
                         Localization.GetLocalizedString("CAPTURE_LOAD_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
@@ -402,7 +520,7 @@ namespace XMAT
                     _ => "CAPTURE_LOAD_ERROR"
                 } : "CAPTURE_LOAD_ERROR";
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Capture open failed ({exception.GetType().FullName}).");
-                MessageBox.Show(Localization.GetLocalizedString(key),
+                MessageWindow.Show(Localization.GetLocalizedString(key),
                     Localization.GetLocalizedString("CAPTURE_LOAD_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -493,16 +611,16 @@ namespace XMAT
                         return Task.FromResult(true);
                     });
                     if (!receipt.ViewsNotified)
-                        MessageBox.Show(Localization.GetLocalizedString("SAZ_IMPORT_VIEW_WARNING"),
+                        MessageWindow.Show(Localization.GetLocalizedString("SAZ_IMPORT_VIEW_WARNING"),
                             Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
                     else if (etl && receipt.RecordCount == 0)
-                        MessageBox.Show(Localization.GetLocalizedString("NETCAP_IMPORT_NO_PACKETS"),
+                        MessageWindow.Show(Localization.GetLocalizedString("NETCAP_IMPORT_NO_PACKETS"),
                             Localization.GetLocalizedString("NETCAP_ERROR"), MessageBoxButton.OK, MessageBoxImage.Information);
                 }
                 catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
                 {
                     PublicUtilities.AppLog(LogLevel.ERROR, $"Capture import failed: {exception.GetType().Name}");
-                    MessageBox.Show(Localization.GetLocalizedString(etl ? "ETL_IMPORT_FAILED" : "SAZ_IMPORT_FAILED"),
+                    MessageWindow.Show(Localization.GetLocalizedString(etl ? "ETL_IMPORT_FAILED" : "SAZ_IMPORT_FAILED"),
                         Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
@@ -518,12 +636,12 @@ namespace XMAT
             }
             catch (CaptureSaveException exception)
             {
-                MessageBox.Show(Localization.GetLocalizedString(CaptureSaveFailureMessageKey(exception.Failure)),
+                MessageWindow.Show(Localization.GetLocalizedString(CaptureSaveFailureMessageKey(exception.Failure)),
                     Localization.GetLocalizedString("CAPTURE_SAVE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(Localization.GetLocalizedString("CAPTURE_FILE_FAILED", exception.Message),
+                MessageWindow.Show(Localization.GetLocalizedString("CAPTURE_FILE_FAILED", exception.Message),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
             }
         }
@@ -540,8 +658,7 @@ namespace XMAT
         {
             var pw = new PreferencesWindow
             {
-                Owner = this,
-                DataContext = CaptureAppModel.AppModel.PreferencesModel
+                Owner = this
             };
             pw.ShowDialog();
         }
@@ -557,11 +674,11 @@ namespace XMAT
 
             if (String.IsNullOrEmpty(strGDKXPath) || String.IsNullOrEmpty(gdkxVersion))
             {
-                MessageBox.Show(Localization.GetLocalizedString("GDKX_NOT_FOUND"), Localization.GetLocalizedString("GDKX_DETAILS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageWindow.Show(Localization.GetLocalizedString("GDKX_NOT_FOUND"), Localization.GetLocalizedString("GDKX_DETAILS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             else
             {
-                MessageBox.Show(Localization.GetLocalizedString("GDKX_DETAILS", gdkxVersion, strGDKXPath), Localization.GetLocalizedString("GDKX_DETAILS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
+                MessageWindow.Show(Localization.GetLocalizedString("GDKX_DETAILS", gdkxVersion, strGDKXPath), Localization.GetLocalizedString("GDKX_DETAILS_TITLE"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
         }
 
@@ -594,12 +711,12 @@ namespace XMAT
             }
             catch (QueryException exception) when (exception.Error == QueryError.SourceBusy)
             {
-                MessageBox.Show(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"),
+                MessageWindow.Show(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"),
                     Localization.GetLocalizedString("VIEW_CLEAR_CAPTURES"), MessageBoxButton.OK, MessageBoxImage.Information);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                MessageBox.Show(Localization.GetLocalizedString("ETL_CLEAR_UNAVAILABLE"),
+                MessageWindow.Show(Localization.GetLocalizedString("ETL_CLEAR_UNAVAILABLE"),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
         }
@@ -678,7 +795,7 @@ namespace XMAT
 
             void OnError(string strErrorMsg)
             {
-                MessageBox.Show(
+                MessageWindow.Show(
                     strErrorMsg,
                     Localization.GetLocalizedString("WEBCAP_ANALYSIS_ERROR_TITLE"),
                     MessageBoxButton.OK,
@@ -741,24 +858,51 @@ namespace XMAT
             await ExportAdministrationArtifactAsync(AdministrationArtifactKind.PublicRootCertificateDer);
         }
 
-        private async void ToggleDarkMode_Click(object sender, RoutedEventArgs e)
+        private void UpdateThemeMenu()
         {
+            foreach (var item in ThemeMenuItems)
+            {
+                item.IsChecked = (string)item.Tag == ThemeManager.CurrentTheme;
+            }
+            ToggleDarkMode.IsChecked = ThemeManager.CurrentTheme == "Dark";
+            ComfortViewMenu.IsChecked = CaptureAppModel.AppModel.PreferencesModel.ComfortView;
+            HighContrastThemeNote.Visibility = SystemParameters.HighContrast ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private async void SelectTheme_Click(object sender, RoutedEventArgs e)
+        {
+            var item = (MenuItem)sender;
+            // The original look's Dark Mode item switches between its two themes.
+            string theme = item == ToggleDarkMode ? (item.IsChecked ? "Dark" : "Light") : (string)item.Tag;
             var model = CaptureAppModel.AppModel;
             try
             {
                 var state = await model.ApplicationPreferences.InspectAsync();
-                var change = await model.ApplicationPreferences.ApplyAsync(state.Revision,
-                    state.Values with { Theme = ToggleDarkMode.IsChecked ? "Dark" : "Light" });
+                var change = await model.ApplicationPreferences.ApplyAsync(state.Revision, state.Values with { Theme = theme });
                 if (!change.Persisted)
-                    MessageBox.Show(Localization.GetLocalizedString("CTRL_PREF_COMMITTED_NOT_SAVED"),
+                    MessageWindow.Show(Localization.GetLocalizedString("CTRL_PREF_COMMITTED_NOT_SAVED"),
                         Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
-                ToggleDarkMode.IsChecked = model.PreferencesModel.Theme == "Dark";
-                MessageBox.Show(Localization.GetLocalizedString("APP_PREFERENCE_CHANGE_FAILED"),
+                MessageWindow.Show(Localization.GetLocalizedString("APP_PREFERENCE_CHANGE_FAILED"),
                     Localization.GetLocalizedString("CAPTURE_CLOSE_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
             }
+            finally
+            {
+                UpdateThemeMenu();
+            }
+        }
+
+        private void WhatsNew_Click(object sender, RoutedEventArgs e) => new WhatsNewWindow { Owner = this }.ShowDialog();
+
+        // The item is checkable, so its check mark already shows the new setting. The new look's views follow at once.
+        private void ComfortView_Click(object sender, RoutedEventArgs e)
+        {
+            bool comfortView = ComfortViewMenu.IsChecked;
+            ComfortView.Apply(_newLookResources, comfortView);
+            CaptureAppModel.AppModel.PreferencesModel.ComfortView = comfortView;
+            CaptureAppSettings.Serialize(CaptureAppModel.AppModel);
         }
 
         private void ExportAnalysisReport_CanExecute(

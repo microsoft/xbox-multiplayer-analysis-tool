@@ -1,5 +1,7 @@
+/* Colors are the page's own unless XMAT's new look gives the page its theme (StatsReportView, report_view.js
+   xmatApplyTheme), as --xmat-* variables and the xmat-theme class at the end. */
 body {
-    color: #7E7E7E;
+    color: var(--xmat-text, #7E7E7E);
     font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
 }
 
@@ -409,18 +411,18 @@ body {
     width: auto;
     margin: auto;
     padding: 10px;
-    color: #DCDCDC;
+    color: var(--xmat-text, #DCDCDC);
     text-align: center;
 }
 
 .flot-tick-label {
-    color: #8A8A8A;
+    color: var(--xmat-text-secondary, #8A8A8A);
     padding: 5px;
-    font-size: 14px;
+    font-size: var(--xmat-font-size, 14px);
 }
 
 .legendLabel {
-    color: #8A8A8A;
+    color: var(--xmat-text, #8A8A8A);
 }
 
 .stats-table {
@@ -452,7 +454,7 @@ body {
 }
 
 .stats-table .header-row {
-    border-bottom: 1px solid #8A8A8A;
+    border-bottom: 1px solid var(--xmat-border, #8A8A8A);
 }
 
 ul.warning-results {
@@ -475,9 +477,65 @@ pre {
 
 /* Shown when the analysis covered only the sessions kept by the capture tab's process filter. */
 .process-filter-banner {
-    background-color: #3C3C3C;
-    border-left: 4px solid #E5A50A;
-    color: #DCDCDC;
+    background-color: var(--xmat-well, #3C3C3C);
+    border-left: 4px solid var(--xmat-notice, #E5A50A);
+    color: var(--xmat-text, #DCDCDC);
     margin: 10px 0px;
     padding: 8px 12px;
+}
+
+/* XMAT's new look: the theme's type sizes, the stats table as a well with a header band and no stripes, like XMAT's
+   tables, and XMAT's scroll bars, a 12px track with a rounded thumb at least 24px long and no arrow buttons. */
+html.xmat-theme body {
+    font-size: var(--xmat-font-size);
+}
+
+html.xmat-theme .graph-header {
+    font-size: var(--xmat-title-size);
+    font-weight: 600;
+}
+
+html.xmat-theme .stats-table {
+    background-color: var(--xmat-well);
+}
+
+html.xmat-theme .stats-table tr:nth-child(even) {
+    background-color: transparent;
+}
+
+html.xmat-theme .stats-table .header-row {
+    background-color: var(--xmat-canvas);
+    color: var(--xmat-text-secondary);
+    border-bottom: none;
+}
+
+html.xmat-theme .stats-table td {
+    padding: 4px 8px;
+}
+
+html.xmat-theme::-webkit-scrollbar,
+html.xmat-theme ::-webkit-scrollbar {
+    width: 12px;
+    height: 12px;
+    background-color: var(--xmat-track, transparent);
+}
+
+html.xmat-theme::-webkit-scrollbar-thumb,
+html.xmat-theme ::-webkit-scrollbar-thumb {
+    background-color: var(--xmat-thumb);
+    background-clip: padding-box;
+    border: 1px solid transparent;
+    border-radius: 4px;
+    min-height: 24px;
+    min-width: 24px;
+}
+
+html.xmat-theme::-webkit-scrollbar-button,
+html.xmat-theme ::-webkit-scrollbar-button {
+    display: none;
+}
+
+html.xmat-theme::-webkit-scrollbar-corner,
+html.xmat-theme ::-webkit-scrollbar-corner {
+    background-color: transparent;
 }

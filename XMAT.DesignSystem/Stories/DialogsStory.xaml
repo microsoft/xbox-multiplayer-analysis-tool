@@ -1,0 +1,181 @@
+<ds:Story x:Class="XMAT.DesignSystem.DialogsStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:sys="clr-namespace:System;assembly=mscorlib"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          xmlns:app="clr-namespace:XMAT;assembly=XboxMultiplayerAnalysisTool"
+          Title="Dialogs"
+          Summary="A confirmation asks before XMAT does something that can't be undone, such as deleting sessions. It asks one question, says what the action does and what stays, and ends with the action's button beside Cancel. A message tells people what happened, or asks them a question, in the same layout."
+          Section="Components"
+          DefinedIn="XMAT/Controls/ConfirmPanel.xaml, XMAT/Windows/ConfirmWindow.cs, XMAT/Windows/MessageWindow.cs, XMAT/Styles/Disclosures.xaml">
+    <StackPanel>
+        <ds:StoryUsage>
+            <ds:StoryUsage.UseFor>
+                <sys:String>Asking before an action that can't be undone, such as Delete in a capture list.</sys:String>
+                <sys:String>Telling people what happened, or asking them a question, with MessageWindow.Show.</sys:String>
+            </ds:StoryUsage.UseFor>
+            <ds:StoryUsage.NotFor>
+                <sys:String>An action people can take back or repeat, such as Clear filters: do it straight away.</sys:String>
+                <sys:String>Choosing options before an action, such as the device for a capture: use a window with its own fields, like New Capture.</sys:String>
+            </ds:StoryUsage.NotFor>
+        </ds:StoryUsage>
+
+        <ds:StorySection Title="Confirmation" StyleName="ConfirmPanel, in ConfirmWindow, with DangerButtonStyle"
+                         Description="The question names the action and how many it affects. A line says it can't be undone, the counts that matter follow, and the red button says the action again. Cancel is the default answer and has the focus, so Enter and Esc both cancel.">
+            <ds:StoryExample Caption="Delete selected sessions">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Delete 12 sessions?" Message="This can't be undone."
+                                      ConfirmText="Delete 12 sessions" IsDestructive="True">
+                        <app:ConfirmPanel.Details>
+                            <x:Array Type="sys:String">
+                                <sys:String>Sessions that stay: 30, including 3 that filters hide</sys:String>
+                            </x:Array>
+                        </app:ConfirmPanel.Details>
+                    </app:ConfirmPanel>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Delete the sessions that aren't selected, one without a response">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Delete the 4 sessions that aren't selected?" Message="This can't be undone."
+                                      ConfirmText="Delete 4 sessions" IsDestructive="True">
+                        <app:ConfirmPanel.Details>
+                            <x:Array Type="sys:String">
+                                <sys:String>Selected sessions, which stay: 2</sys:String>
+                                <sys:String>Sessions that filters hide, which stay: 3</sys:String>
+                                <sys:String>Sessions to delete that have no complete recorded response: 1. XMAT keeps forwarding their traffic but does not record the rest of it.</sys:String>
+                            </x:Array>
+                        </app:ConfirmPanel.Details>
+                    </app:ConfirmPanel>
+                </Border>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Message" StyleName="ConfirmPanel, in MessageWindow, with the status icons, DetailsDisclosureStyle and DangerButtonStyle"
+                         Description="A message or a question from MessageWindow.Show: an icon for its severity before the caption, the text, which people can select and copy and which scrolls when it's long, technical text such as an exception's under Details, and a button for each answer that says what it does. A notice has Close. A question about an action that can't be undone has the red button, and the answer that changes nothing is the default. Enter chooses the default answer, and Esc answers Cancel, or Close for a notice. A question whose two answers are both choices, such as Turn off proxy and Leave it on, has no Cancel, so it must be answered.">
+            <ds:StoryExample Caption="Information">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Analysis Report Exported" Severity="Information" IsMessageSelectable="True"
+                                      Message="The analysis report was exported to:&#x0a;&#x0a;C:\Users\Avery\Documents\XMAT\Reports\XboxLiveTrace-20261124-1302.html"
+                                      ConfirmText="Close" CanCancel="False"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Warning">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Windows Proxy Settings" Severity="Warning" IsMessageSelectable="True"
+                                      Message="The helper that protects your Windows proxy settings stopped unexpectedly. Your Windows proxy settings are back to what they were before the capture, so this PC's traffic is no longer captured. Stop, then start capture to resume."
+                                      ConfirmText="Close" CanCancel="False"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Error">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Unable to Save Capture" Severity="Error" IsMessageSelectable="True"
+                                      Message="The capture file could not be saved: There is not enough space on the disk."
+                                      ConfirmText="Close" CanCancel="False"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Question, with two answers">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Windows Proxy Settings" Severity="Warning" IsMessageSelectable="True"
+                                      Message="Windows is set to use the proxy 127.0.0.1:8888, but nothing is listening there, so many apps cannot reach the internet. An earlier Xbox Multiplayer Analysis Tool session may have ended without restoring your settings.&#x0a;&#x0a;Turn this proxy off now?"
+                                      ConfirmText="Turn off proxy" DeclineText="Leave it on" CanCancel="False"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Question about an action that can't be undone">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Replace Script" Severity="Question" IsMessageSelectable="True"
+                                      Message="Do you want to replace the existing script with the contents of the selected file?"
+                                      ConfirmText="Replace script" DeclineText="Cancel" CanCancel="False" IsDestructive="True"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Long text, which scrolls">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Replay" Severity="Warning" IsMessageSelectable="True"
+                                      ConfirmText="Close" CanCancel="False"
+                                      Message="Replayed 24 requests: 6 matched the captured response, 18 differed and 0 got no complete response.&#x0a;Request #3: status code&#x0a;Request #4: body&#x0a;Request #5: status code, body&#x0a;Request #7: status code&#x0a;Request #8: body&#x0a;Request #9: status code, body&#x0a;Request #11: status code&#x0a;Request #12: body&#x0a;Request #14: status code, body&#x0a;Request #15: status code&#x0a;Request #16: body&#x0a;Request #18: status code, body&#x0a;Request #19: status code&#x0a;Request #20: body&#x0a;Request #21: status code, body&#x0a;Request #22: status code&#x0a;Request #23: body&#x0a;Request #24: status code, body&#x0a;&#x0a;To see how a replay differed, right-click its row in the Replays tab and choose View verification differences."/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Error with technical details, which Details shows">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Unhandled Exception!" Severity="Error" IsMessageSelectable="True"
+                                      ConfirmText="Close" CanCancel="False" Message="An unexpected error occurred, and XMAT will close. Its logs are on your desktop."
+                                      TechnicalDetails="System.InvalidOperationException: The calling thread cannot access this object because a different thread owns it.&#x0a;   at System.Windows.Threading.Dispatcher.VerifyAccess()&#x0a;   at System.Windows.DependencyObject.GetValue(DependencyProperty dp)&#x0a;   at System.Windows.Controls.ItemsControl.get_ItemsSource()&#x0a;   at XMAT.WebServiceCapture.CaptureConnectionView.RefreshFilters()&#x0a;   at XMAT.WebServiceCapture.CaptureConnectionView.OnConnectionAdded(Object sender, EventArgs e)&#x0a;   at XMAT.WebServiceCapture.WebServiceDeviceCaptureController.RaiseConnectionAdded(ProxyConnectionModel connection)&#x0a;   at XMAT.WebServiceCapture.WebServiceDeviceCaptureController.OnRequestCompleted(Object sender, RequestCompletedEventArgs e)&#x0a;   at XMAT.WebServiceCapture.Proxy.WebServiceProxy.CompleteRequest(ProxyRequest request)&#x0a;   at XMAT.WebServiceCapture.Proxy.ForwardProxyConnectionHandler.HandleRequestAsync(ProxyConnection connection, CancellationToken token)&#x0a;   at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task&amp; currentTaskSlot, Thread threadPoolThread)&#x0a;   at System.Threading.ThreadPoolWorkQueue.Dispatch()&#x0a;   at System.Threading.PortableThreadPool.WorkerThread.WorkerThreadStart()&#x0a;   at System.Threading.Thread.StartCallback()&#x0a;--- End of stack trace from previous location ---&#x0a;   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#x0a;   at System.Threading.Tasks.Task.ThrowIfExceptional(Boolean includeTaskCanceledExceptions)&#x0a;   at System.Windows.Threading.Dispatcher.Invoke(Action callback)&#x0a;   at XMAT.Models.CaptureAppModel.InvalidateCommands()&#x0a;   at XMAT.MainWindow.Window_Loaded(Object sender, RoutedEventArgs e)"/>
+                </Border>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Technical details, open">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Unhandled Exception!" Severity="Error" IsMessageSelectable="True"
+                                      ConfirmText="Close" CanCancel="False" Message="An unexpected error occurred, and XMAT will close. Its logs are on your desktop."
+                                      IsTechnicalDetailsExpanded="True"
+                                      TechnicalDetails="System.InvalidOperationException: The calling thread cannot access this object because a different thread owns it.&#x0a;   at System.Windows.Threading.Dispatcher.VerifyAccess()&#x0a;   at System.Windows.DependencyObject.GetValue(DependencyProperty dp)&#x0a;   at System.Windows.Controls.ItemsControl.get_ItemsSource()&#x0a;   at XMAT.WebServiceCapture.CaptureConnectionView.RefreshFilters()&#x0a;   at XMAT.WebServiceCapture.CaptureConnectionView.OnConnectionAdded(Object sender, EventArgs e)&#x0a;   at XMAT.WebServiceCapture.WebServiceDeviceCaptureController.RaiseConnectionAdded(ProxyConnectionModel connection)&#x0a;   at XMAT.WebServiceCapture.WebServiceDeviceCaptureController.OnRequestCompleted(Object sender, RequestCompletedEventArgs e)&#x0a;   at XMAT.WebServiceCapture.Proxy.WebServiceProxy.CompleteRequest(ProxyRequest request)&#x0a;   at XMAT.WebServiceCapture.Proxy.ForwardProxyConnectionHandler.HandleRequestAsync(ProxyConnection connection, CancellationToken token)&#x0a;   at System.Threading.Tasks.Task.ExecuteWithThreadLocal(Task&amp; currentTaskSlot, Thread threadPoolThread)&#x0a;   at System.Threading.ThreadPoolWorkQueue.Dispatch()&#x0a;   at System.Threading.PortableThreadPool.WorkerThread.WorkerThreadStart()&#x0a;   at System.Threading.Thread.StartCallback()&#x0a;--- End of stack trace from previous location ---&#x0a;   at System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw()&#x0a;   at System.Threading.Tasks.Task.ThrowIfExceptional(Boolean includeTaskCanceledExceptions)&#x0a;   at System.Windows.Threading.Dispatcher.Invoke(Action callback)&#x0a;   at XMAT.Models.CaptureAppModel.InvalidateCommands()&#x0a;   at XMAT.MainWindow.Window_Loaded(Object sender, RoutedEventArgs e)"/>
+                </Border>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StoryRules Description="What every confirmation and message in XMAT follows. A Must rule names the tests that fail when XMAT breaks it, and their failures start with its ID.">
+            <ds:StoryRule RuleId="DIALOG-1">
+                <ds:RuleExample Kind="Do" Caption="The question names the action and the count, and the red button says it again. Cancel is the default.">
+                    <StackPanel Width="320">
+                        <TextBlock Text="Delete 12 sessions?" Style="{DynamicResource SectionTitleStyle}"
+                                   Margin="{DynamicResource HeadingContentGap}"/>
+                        <TextBlock Text="This can't be undone." Margin="0,0,0,16"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Style="{DynamicResource DangerButtonStyle}" Content="Delete 12 sessions" MinWidth="88"
+                                    MinHeight="{DynamicResource ControlHeight}" Margin="{DynamicResource InlineGap}"/>
+                            <Button Content="Cancel" MinWidth="88" MinHeight="{DynamicResource ControlHeight}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ds:RuleExample>
+                <ds:RuleExample Kind="Dont" Caption="Are you sure? and OK send people back to work out what OK does, and Enter deletes.">
+                    <StackPanel Width="320">
+                        <TextBlock Text="Are you sure?" Style="{DynamicResource SectionTitleStyle}"
+                                   Margin="{DynamicResource HeadingContentGap}"/>
+                        <TextBlock Text="The selected sessions will be deleted." Margin="0,0,0,16"/>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Content="OK" MinWidth="88" MinHeight="{DynamicResource ControlHeight}"
+                                    Margin="{DynamicResource InlineGap}"/>
+                            <Button Content="Cancel" MinWidth="88" MinHeight="{DynamicResource ControlHeight}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </ds:RuleExample>
+            </ds:StoryRule>
+            <ds:StoryRule RuleId="DIALOG-2">
+                <ds:RuleExample Kind="Do" Caption="MessageWindow.Show: the icon says how serious it is, the caption heads the text, and the button says what it does.">
+                    <StackPanel Width="320">
+                        <DockPanel Margin="{DynamicResource HeadingContentGap}">
+                            <Path DockPanel.Dock="Left" Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center"
+                                  Margin="{DynamicResource InlineGap}" Data="{DynamicResource ProblemIconGeometry}"
+                                  Fill="{DynamicResource ErrorTextBrush}"/>
+                            <TextBlock Text="Unable to Save Capture" Style="{DynamicResource SectionTitleStyle}"/>
+                        </DockPanel>
+                        <TextBlock Text="The capture file could not be saved: There is not enough space on the disk."
+                                   TextWrapping="Wrap" Margin="{DynamicResource GroupGap}"/>
+                        <Button Content="Close" HorizontalAlignment="Right" MinWidth="88"
+                                MinHeight="{DynamicResource ControlHeight}"/>
+                    </StackPanel>
+                </ds:RuleExample>
+                <ds:RuleExample Kind="Dont" Caption="MessageBox.Show: the Windows message box, outside the design, whose OK says nothing about what it does.">
+                    <Border Width="320" BorderThickness="1" BorderBrush="{DynamicResource BorderStrongBrush}">
+                        <StackPanel>
+                            <TextBlock Text="Unable to Save Capture" Margin="{DynamicResource RowInset}" Padding="0,6"/>
+                            <TextBlock Text="The capture file could not be saved: There is not enough space on the disk."
+                                       TextWrapping="Wrap" Margin="{DynamicResource PanelInset}"/>
+                            <Border Background="{DynamicResource SurfaceCanvasBrush}" Padding="{DynamicResource RowInset}">
+                                <Button Content="OK" HorizontalAlignment="Right" MinWidth="72" Margin="0,8"/>
+                            </Border>
+                        </StackPanel>
+                    </Border>
+                </ds:RuleExample>
+            </ds:StoryRule>
+        </ds:StoryRules>
+    </StackPanel>
+</ds:Story>

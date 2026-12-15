@@ -41,6 +41,7 @@ namespace XMAT.Tests.HeadlessParity
         internal static void Dialogs(Window window, Microsoft.Win32.CommonDialog dialog)
         {
             MessageBox.Show("text");
+            MessageWindow.Show("text");
             window.ShowDialog();
             dialog.ShowDialog();
         }
@@ -58,6 +59,8 @@ namespace XMAT.Tests.HeadlessParity
         internal static object Current() => Application.Current;
 
         internal void Run() => PublicUtilities.SafeInvoke(() => MessageBox.Show("text"));
+
+        internal static MessageBoxResult Ask() => MessageWindow.Show("text", button: MessageBoxButton.YesNo);
     }
 }
 

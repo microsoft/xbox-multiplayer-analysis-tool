@@ -26,13 +26,13 @@ namespace XMAT.Tests.HeadlessParity
         IReadOnlyList<string> Members,
         IReadOnlyDictionary<string, string> Paths);
 
-    // Inventories calls from non-UI code to APIs that only work inside the WPF application: message boxes, modal
-    // dialogs, Application.Current, the Dispatcher, CommandManager and PublicUtilities.SafeInvoke. Reads IL with
-    // System.Reflection.Metadata only and never loads the scanned assembly. Callers in UI types (anything derived from
-    // FrameworkElement, such as Window and UserControl, from Application, or XAML code-behind) are exempt, except in the
-    // headless namespaces (XMAT.Operations and XMAT.Cli): those never get the exemption, and FindHeadlessUiTypes reports
-    // any WPF type declared there. ScanHeadlessBans separately inventories the headless namespaces' calls to, delegates
-    // of and field accesses to the members that HeadlessBans forbids there.
+    // Inventories calls from non-UI code to APIs that only work inside the WPF application: message boxes (MessageBox and
+    // XMAT's MessageWindow), modal dialogs, Application.Current, the Dispatcher, CommandManager and
+    // PublicUtilities.SafeInvoke. Reads IL with System.Reflection.Metadata only and never loads the scanned assembly.
+    // Callers in UI types (anything derived from FrameworkElement, such as Window and UserControl, from Application, or
+    // XAML code-behind) are exempt, except in the headless namespaces (XMAT.Operations and XMAT.Cli): those never get the
+    // exemption, and FindHeadlessUiTypes reports any WPF type declared there. ScanHeadlessBans separately inventories the
+    // headless namespaces' calls to, delegates of and field accesses to the members that HeadlessBans forbids there.
     internal sealed class ForbiddenCallScanner
     {
         private readonly record struct IlInstruction(OpCode OpCode, EntityHandle Operand);
@@ -1735,6 +1735,10 @@ namespace XMAT.Tests.HeadlessParity
             switch (typeName)
             {
                 case "System.Windows.MessageBox":
+                    return memberName.StartsWith("Show", StringComparison.Ordinal);
+                // The shared message helper (DIALOG-2) shows the new look's window, or MessageBox, so its Show is GUI-only
+                // too: a non-UI caller moved to it from MessageBox.Show stays counted.
+                case "XMAT.MessageWindow":
                     return memberName.StartsWith("Show", StringComparison.Ordinal);
                 case "System.Windows.Application":
                     return memberName == "get_Current";

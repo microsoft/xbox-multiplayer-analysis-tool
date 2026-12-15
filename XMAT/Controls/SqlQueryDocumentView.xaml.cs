@@ -103,6 +103,7 @@ namespace XMAT
             if (document == null)
                 return;
             var menu = new ContextMenu { PlacementTarget = ExamplesButton, Placement = PlacementMode.Bottom };
+            GroupedMenu.ApplyLook(menu);
             foreach (var example in document.Examples)
             {
                 var item = new MenuItem { Header = example.Title, ToolTip = example.Sql };

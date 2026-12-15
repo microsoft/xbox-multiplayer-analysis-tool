@@ -24,16 +24,16 @@ namespace XMAT
     {
         private static readonly DependencyProperty KeywordBrushProperty = DependencyProperty.Register(
             "KeywordBrush", typeof(SolidColorBrush), typeof(SqlQueryEditorView),
-            new PropertyMetadata(Brushes.Blue, SyntaxBrushChanged));
+            new PropertyMetadata(SystemColors.WindowTextBrush, SyntaxBrushChanged));
         private static readonly DependencyProperty StringBrushProperty = DependencyProperty.Register(
             "StringBrush", typeof(SolidColorBrush), typeof(SqlQueryEditorView),
-            new PropertyMetadata(Brushes.Brown, SyntaxBrushChanged));
+            new PropertyMetadata(SystemColors.WindowTextBrush, SyntaxBrushChanged));
         private static readonly DependencyProperty CommentBrushProperty = DependencyProperty.Register(
             "CommentBrush", typeof(SolidColorBrush), typeof(SqlQueryEditorView),
-            new PropertyMetadata(Brushes.Green, SyntaxBrushChanged));
+            new PropertyMetadata(SystemColors.WindowTextBrush, SyntaxBrushChanged));
         private static readonly DependencyProperty NumberBrushProperty = DependencyProperty.Register(
             "NumberBrush", typeof(SolidColorBrush), typeof(SqlQueryEditorView),
-            new PropertyMetadata(Brushes.DarkCyan, SyntaxBrushChanged));
+            new PropertyMetadata(SystemColors.WindowTextBrush, SyntaxBrushChanged));
 
         private SqlQueryDocumentModel _document;
         private CompletionWindow _completion;
@@ -198,8 +198,8 @@ namespace XMAT
             var window = new CompletionWindow(Editor.TextArea)
             {
                 StartOffset = context.Start,
-                Background = (Brush)FindResource("PanelBackgroundBrush"),
-                Foreground = (Brush)FindResource("PrimaryForegroundBrush"),
+                Background = (Brush)FindResource("SurfacePanelBrush"),
+                Foreground = (Brush)FindResource("TextPrimaryBrush"),
                 CloseAutomatically = true
             };
             var quote = context.Start < Editor.CaretOffset && Editor.Text[context.Start] is '"' or '`' or '['

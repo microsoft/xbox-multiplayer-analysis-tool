@@ -1,27 +1,46 @@
 <Window x:Class="XMAT.WebServiceCapture.NetworkShapingWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:app="clr-namespace:XMAT"
         Width="440" SizeToContent="Height" ResizeMode="NoResize" WindowStartupLocation="CenterOwner"
-        Background="{DynamicResource WindowBackgroundBrush}"
-        Foreground="{DynamicResource PrimaryForegroundBrush}">
-  <StackPanel Margin="16">
-    <TextBlock x:Name="Instructions" TextWrapping="Wrap" Margin="0,0,0,12"/>
-    <Label x:Name="PresetLabel" Target="{Binding ElementName=Preset}"/>
-    <ComboBox x:Name="Preset" SelectionChanged="Preset_SelectionChanged" Margin="0,0,0,8"/>
-    <Label x:Name="DownLabel" Target="{Binding ElementName=Down}"/>
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontSize="{DynamicResource BaseFontSize}">
+  <!-- The new look's dialogs sit on the panel surface; the original look keeps the canvas. -->
+  <Window.Style>
+    <Style TargetType="Window">
+      <Setter Property="Background" Value="{DynamicResource SurfaceCanvasBrush}"/>
+      <Style.Triggers>
+        <DataTrigger Binding="{Binding IsNewLook, Source={x:Static app:LookState.Current}}" Value="True">
+          <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+        </DataTrigger>
+      </Style.Triggers>
+    </Style>
+  </Window.Style>
+  <!-- In the new look, the dialog takes its spacing from the design tokens: the dialog's inset around the content, 12
+       between a field and the next label, 4 between a label and its field, and 24 above the buttons. An entry error
+       shows in the error color only when there is one, and screen readers hear it. Each value takes the original look's
+       own with app:Look, so the original look is unchanged. -->
+  <StackPanel Margin="{app:Look NewToken=DialogInset, Original=16}">
+    <TextBlock x:Name="Instructions" TextWrapping="Wrap" Margin="{app:Look NewToken=GroupGap, Original='0,0,0,12'}"/>
+    <Label x:Name="PresetLabel" Target="{Binding ElementName=Preset}" Padding="{app:Look NewToken='0,0,0,SpaceXS', Original=5}"/>
+    <ComboBox x:Name="Preset" SelectionChanged="Preset_SelectionChanged" Margin="{app:Look New=0, Original='0,0,0,8'}"/>
+    <Label x:Name="DownLabel" Target="{Binding ElementName=Down}" Padding="{app:Look NewToken='0,SpaceM,0,SpaceXS', Original=5}"/>
     <TextBox x:Name="Down"/>
-    <Label x:Name="UpLabel" Target="{Binding ElementName=Up}"/>
+    <Label x:Name="UpLabel" Target="{Binding ElementName=Up}" Padding="{app:Look NewToken='0,SpaceM,0,SpaceXS', Original=5}"/>
     <TextBox x:Name="Up"/>
-    <Label x:Name="LatencyLabel" Target="{Binding ElementName=Latency}"/>
+    <Label x:Name="LatencyLabel" Target="{Binding ElementName=Latency}" Padding="{app:Look NewToken='0,SpaceM,0,SpaceXS', Original=5}"/>
     <TextBox x:Name="Latency"/>
-    <Label x:Name="JitterLabel" Target="{Binding ElementName=Jitter}"/>
+    <Label x:Name="JitterLabel" Target="{Binding ElementName=Jitter}" Padding="{app:Look NewToken='0,SpaceM,0,SpaceXS', Original=5}"/>
     <TextBox x:Name="Jitter"/>
-    <Label x:Name="TimeoutLabel" Target="{Binding ElementName=Timeout}"/>
+    <Label x:Name="TimeoutLabel" Target="{Binding ElementName=Timeout}" Padding="{app:Look NewToken='0,SpaceM,0,SpaceXS', Original=5}"/>
     <TextBox x:Name="Timeout"/>
-    <TextBlock x:Name="ValidationMessage" TextWrapping="Wrap" Margin="0,8,0,8"/>
-    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-      <Button x:Name="ApplyButton" Padding="12,4" Margin="0,0,8,0" IsDefault="True" Click="Apply_Click"/>
-      <Button x:Name="CancelButton" Padding="12,4" IsCancel="True"/>
+    <TextBlock x:Name="ValidationMessage" Style="{DynamicResource ErrorNoticeTextStyle}" app:LiveRegion.Mode="Assertive"
+               Margin="{app:Look NewToken='0,SpaceM,0,0', Original='0,8,0,8'}"/>
+    <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="{app:Look NewToken='0,SpaceXL,0,0', Original=0}">
+      <Button x:Name="ApplyButton" Padding="{app:Look NewToken=ButtonPadding, Original='12,4'}" MinWidth="{app:Look New=88, Original=0}"
+              Margin="{app:Look NewToken=InlineGap, Original='0,0,8,0'}" IsDefault="True" Click="Apply_Click"/>
+      <Button x:Name="CancelButton" Padding="{app:Look NewToken=ButtonPadding, Original='12,4'}" MinWidth="{app:Look New=88, Original=0}"
+              IsCancel="True"/>
     </StackPanel>
   </StackPanel>
 </Window>

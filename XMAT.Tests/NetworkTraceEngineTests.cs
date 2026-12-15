@@ -21,6 +21,7 @@ namespace XMAT.Tests
             var second = new LocalNetworkTraceEngineImpl(Run, () => true, _ => true);
             await first.StartPacketTraceAsync();
             await second.StartPacketTraceAsync();
+            Assert.All(commands, command => Assert.Contains("report=disabled", command));
             Assert.NotEqual(first.OwnedSessionName, second.OwnedSessionName);
             await first.StopPacketTraceAsync();
             Assert.Equal($"sessionname={first.OwnedSessionName}", commands[^1].Last());

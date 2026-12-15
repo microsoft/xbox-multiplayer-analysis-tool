@@ -4,15 +4,17 @@
              xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" 
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT.XboxLiveCaptureAnalysis.ReportViews.RuleDataViews"
+             xmlns:analysis="clr-namespace:XMAT.XboxLiveCaptureAnalysis"
              mc:Ignorable="d" 
              d:DesignHeight="450" d:DesignWidth="800">
-    <DataGrid ItemsSource="{Binding Data}" AutoGenerateColumns="False" IsReadOnly="True">
+    <DataGrid ItemsSource="{Binding Data}" AutoGenerateColumns="False" IsReadOnly="True"
+              AutomationProperties.Name="{x:Static local:BurstDetectionRuleDataView.TableName}">
         <DataGrid.Columns>
-            <DataGridTextColumn Binding="{Binding AvgCallsPerSec}" Header="{x:Static local:BurstDetectionRuleDataView.AvgCallsPerSecLabel}"/>
-            <DataGridTextColumn Binding="{Binding StdDeviation}" Header="{x:Static local:BurstDetectionRuleDataView.StdDeviationLabel}"/>
-            <DataGridTextColumn Binding="{Binding BurstSize}" Header="{x:Static local:BurstDetectionRuleDataView.BurstSizeLabel}"/>
-            <DataGridTextColumn Binding="{Binding BurstWindow}" Header="{x:Static local:BurstDetectionRuleDataView.BurstWindowLabel}"/>
-            <DataGridTextColumn Binding="{Binding TotalBursts}" Header="{x:Static local:BurstDetectionRuleDataView.TotalBurstsLabel}"/>
+            <analysis:AnalysisValueColumn Path="AvgCallsPerSec" Unit="CallsPerSecond" Header="{x:Static local:BurstDetectionRuleDataView.AvgCallsPerSecLabel}"/>
+            <analysis:AnalysisValueColumn Path="StdDeviation" Unit="CallsPerSecond" Header="{x:Static local:BurstDetectionRuleDataView.StdDeviationLabel}"/>
+            <analysis:AnalysisValueColumn Path="BurstSize" Unit="Count" Header="{x:Static local:BurstDetectionRuleDataView.BurstSizeLabel}"/>
+            <analysis:AnalysisValueColumn Path="BurstWindow" Unit="Milliseconds" Header="{x:Static local:BurstDetectionRuleDataView.BurstWindowLabel}"/>
+            <analysis:AnalysisValueColumn Path="TotalBursts" Unit="Count" Header="{x:Static local:BurstDetectionRuleDataView.TotalBurstsLabel}"/>
         </DataGrid.Columns>
     </DataGrid>
 </UserControl>

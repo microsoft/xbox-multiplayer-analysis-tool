@@ -18,7 +18,7 @@ namespace XMAT.Operations.Processes
 
     internal sealed class ProcessFilter
     {
-        private const int MaximumSelectors = 64;
+        internal const int MaximumSelectors = 64;
         private readonly ImmutableArray<Selector> _include;
         private readonly ImmutableArray<Selector> _exclude;
 

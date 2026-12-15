@@ -30,7 +30,7 @@ public static class GDKXHelper
         {
             if (bShowErrorMessage)
             {
-                MessageBox.Show(XMAT.Localization.GetLocalizedString("GDKX_NEEDED_MESSAGE"), XMAT.Localization.GetLocalizedString("GDKX_NEEDED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Hand);
+                XMAT.MessageWindow.Show(XMAT.Localization.GetLocalizedString("GDKX_NEEDED_MESSAGE"), XMAT.Localization.GetLocalizedString("GDKX_NEEDED_TITLE"), MessageBoxButton.OK, MessageBoxImage.Hand);
             }
         }
 

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.ComponentModel;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Threading;
@@ -41,6 +42,7 @@ namespace XMAT
                 Runtime.Initialize();
                 SessionEnding += Application_SessionEnding;
                 ThemeManager.ApplyTheme(Runtime.Model.PreferencesModel.Theme);
+                SystemParameters.StaticPropertyChanged += SystemParameters_StaticPropertyChanged;
                 MainWindow = new MainWindow();
                 MainWindow.Show();
                 await Runtime.MarkReadyAsync();
@@ -49,7 +51,7 @@ namespace XMAT
             {
                 PublicUtilities.AppLog(LogLevel.ERROR, $"Application initialization failed: {exception.GetType().Name}");
                 if (!_agentLaunched)
-                    MessageBox.Show(Localization.GetLocalizedString("AGENT_RUNTIME_START_FAILED"),
+                    MessageWindow.Show(Localization.GetLocalizedString("AGENT_RUNTIME_START_FAILED"),
                         Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                 if (Runtime != null)
                     await Runtime.DisposeAsync();
@@ -60,6 +62,17 @@ namespace XMAT
         private void Application_SessionEnding(object sender, SessionEndingCancelEventArgs e)
         {
             Runtime?.Model.BeginShutdown();
+        }
+
+        // Windows high contrast was turned on or off, or another contrast theme was chosen. The theme is applied again
+        // after the system colors that change with it are updated.
+        private void SystemParameters_StaticPropertyChanged(object sender, PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName == nameof(SystemParameters.HighContrast))
+            {
+                Dispatcher.BeginInvoke(DispatcherPriority.Background,
+                    new Action(() => ThemeManager.ApplyTheme(ThemeManager.CurrentTheme)));
+            }
         }
 
         private void InitializeExceptionHandlers()
@@ -73,7 +86,7 @@ namespace XMAT
                 PublicUtilities.CollectLogs();
                 UnhandledExceptionHandler(e.ExceptionObject as Exception);
 
-                MessageBox.Show(Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_MESSAGE", e.ExceptionObject), Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
+                ShowUnhandledExceptionMessage(e.ExceptionObject);
             };
             Dispatcher.UnhandledException += (s, e) =>
             {
@@ -89,6 +102,18 @@ namespace XMAT
             TaskScheduler.UnobservedTaskException += (s, e) => { UnhandledExceptionHandler(e.Exception); };
         }
 
+        // The message of an exception that ends XMAT, in the new look on the UI thread, with the exception under Details.
+        // An exception on another thread shows its message on that thread, in the Windows message box, as it always has:
+        // the thread still holds its locks, and waiting for the UI thread, which may be waiting for one of them, could keep
+        // XMAT from ending.
+        internal static void ShowUnhandledExceptionMessage(object exceptionObject) =>
+            MessageWindow.Show(
+                Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_MESSAGE", exceptionObject),
+                Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error,
+                details: new MessageDetails(
+                    exceptionObject?.ToString(), Localization.GetLocalizedString("UNHANDLED_EXCEPTION_HANDLER_SUMMARY")),
+                onCallingThread: true);
+
         private void RecoverProxySettings()
         {
             try
@@ -100,7 +125,7 @@ namespace XMAT
                     {
                         return;
                     }
-                    MessageBox.Show(
+                    MessageWindow.Show(
                         Localization.GetLocalizedString(result switch
                         {
                             RecoveryResult.Restored or RecoveryResult.NotNeeded => "PROXY_RECOVERY_GUARD_LOST",
@@ -113,11 +138,14 @@ namespace XMAT
                 }));
                 var abandoned = PcProxyRecovery.Current.HealAtStartup();
                 if (abandoned != null &&
-                    MessageBox.Show(
+                    MessageWindow.Show(
                         Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_MESSAGE", abandoned.Server),
                         Localization.GetLocalizedString("PROXY_RECOVERY_TITLE"),
                         MessageBoxButton.YesNo,
-                        MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                        MessageBoxImage.Warning,
+                        labels: new MessageLabels(
+                            Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_ACTION"),
+                            Localization.GetLocalizedString("PROXY_RECOVERY_ABANDONED_DECLINE"))) == MessageBoxResult.Yes)
                 {
                     PcProxyRecovery.Current.DisableAbandonedProxy(abandoned);
                 }
@@ -144,11 +172,14 @@ namespace XMAT
         // offer is answered, so a start that ends before then offers it again.
         private async void OfferXboxProxyDisable(AbandonedXboxSessions abandoned)
         {
-            var answer = MessageBox.Show(
+            var answer = MessageWindow.Show(
                 Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_MESSAGE", string.Join(", ", abandoned.Consoles)),
                 Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_TITLE"),
                 MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
+                MessageBoxImage.Warning,
+                labels: new MessageLabels(
+                    Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_ACTION"),
+                    Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_DECLINE")));
             XboxProxySessions.Acknowledge(abandoned);
             if (answer != MessageBoxResult.Yes || !GDKXHelper.IsGDKXInstalled(true))
             {
@@ -167,7 +198,7 @@ namespace XMAT
                 {
                     PublicUtilities.AppLog(LogLevel.ERROR, $"Could not disable the proxy on {console}: {ex}");
                 }
-                MessageBox.Show(
+                MessageWindow.Show(
                     Localization.GetLocalizedString("PROXY_RECOVERY_XBOX_FAILED", console),
                     Localization.GetLocalizedString("PROXY_ERROR_CONNECTION"),
                     MessageBoxButton.OK,
@@ -185,6 +216,7 @@ namespace XMAT
 
         private void Application_Exit(object sender, ExitEventArgs e)
         {
+            SystemParameters.StaticPropertyChanged -= SystemParameters_StaticPropertyChanged;
             Runtime?.Model.BeginShutdown();
             ShutdownExceptionHandlers();
         }

@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 
@@ -35,8 +37,9 @@ namespace XMAT.Tests
                 WindowStyle = WindowStyle.None,
                 ShowInTaskbar = false
             };
-            window.Resources["PrimaryForegroundBrush"] = Brushes.Black;
-            window.Resources["SecondaryForegroundBrush"] = Brushes.Gray;
+            window.Resources["TextPrimaryBrush"] = Brushes.Black;
+            window.Resources["TextSecondaryBrush"] = Brushes.Gray;
+            AllowSizesBeyondTheScreen(window);
             try
             {
                 test(window);
@@ -46,6 +49,41 @@ namespace XMAT.Tests
                 window.Close();
                 Pump();
             }
+        }
+
+        // Windows keeps a window no larger than the screen, and WPF lays its content out at that size, so on a small screen
+        // (the build agents' is 1024 x 768) a test window would be narrower than its test asks. The window's handle is
+        // made at its first, small size so that the hook lifts the limit before the test sizes it.
+        private static void AllowSizesBeyondTheScreen(Window window) =>
+            HwndSource.FromHwnd(new WindowInteropHelper(window).EnsureHandle()).AddHook(LiftMaximumSize);
+
+        private static IntPtr LiftMaximumSize(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+        {
+            const int WM_GETMINMAXINFO = 0x0024;
+            if (message == WM_GETMINMAXINFO)
+            {
+                var info = Marshal.PtrToStructure<MinMaxInfo>(lParam);
+                info.MaxTrackSize = new NativePoint { X = short.MaxValue, Y = short.MaxValue };
+                Marshal.StructureToPtr(info, lParam, false);
+            }
+            return IntPtr.Zero;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct NativePoint
+        {
+            internal int X;
+            internal int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MinMaxInfo
+        {
+            internal NativePoint Reserved;
+            internal NativePoint MaxSize;
+            internal NativePoint MaxPosition;
+            internal NativePoint MinTrackSize;
+            internal NativePoint MaxTrackSize;
         }
 
         internal static void Show(Window window, FrameworkElement content)

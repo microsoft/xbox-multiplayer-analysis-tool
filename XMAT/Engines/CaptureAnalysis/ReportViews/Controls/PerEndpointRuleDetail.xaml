@@ -6,11 +6,11 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:local="clr-namespace:XMAT.XboxLiveCaptureAnalysis.ReportViews.Controls"
              xmlns:logic="clr-namespace:XMAT.XboxLiveCaptureAnalysis"
+             xmlns:app="clr-namespace:XMAT"
              xmlns:ruleviews="clr-namespace:XMAT.XboxLiveCaptureAnalysis.ReportViews.RuleDataViews"
              mc:Ignorable="d" 
              d:DesignHeight="450" d:DesignWidth="800">
     <UserControl.Resources>
-        <logic:ViolationLevelToColorBrushConverter x:Key="ViolationLevelToColorBrushConverter"/>
         <DataTemplate
             x:Key="BatchFrequencyRuleTemplate">
             <ruleviews:BatchFrequencyRuleDataView/>
@@ -50,22 +50,34 @@
             ThrottledCallRuleTemplate="{StaticResource ThrottledCallRuleTemplate}"
             />
     </UserControl.Resources>
-    <Expander x:Name="EndpointRuleExpanderTemplate" IsExpanded="False" Background="{DynamicResource ExpanderSubHeaderBrush}" >
+    <!-- A rule's findings for the endpoint: in the new look a disclosure (Styles/Disclosures.xaml) headed by its count
+         and name, in the original look an expander with its band. -->
+    <Expander x:Name="EndpointRuleExpanderTemplate" IsExpanded="False" Background="{DynamicResource ExpanderSubHeaderBrush}"
+              Style="{DynamicResource DisclosureStyle}">
         <Expander.Header>
             <StackPanel Orientation="Horizontal">
+                <!-- In the new look the count names its level, so the badge fits its text. -->
                 <TextBlock
-                    Width="50"
-                    Text="{Binding IssueCount.ErrorsAndWarnings}"
-                    Background="{Binding IssueCount.IssueLevel, Mode=OneWay, Converter={StaticResource ViolationLevelToColorBrushConverter}}"
+                    MinWidth="50"
+                    Width="{app:Look New=Auto, Original=50}"
+                    Padding="{app:Look New='6,0', Original=0}"
+                    Margin="{app:Look NewToken=InlineGap, Original=0}"
+                    VerticalAlignment="{app:Look New=Center, Original=Stretch}"
+                    logic:IssueBadge.Count="{Binding IssueCount}"
+                    AutomationProperties.Name="{Binding IssueCount.Description}"
+                    ToolTip="{Binding IssueCount.Description}"
                     TextAlignment="Center"
                     />
-                <TextBlock Text="{Binding IssueCount.RuleName}" />
+                <TextBlock Text="{Binding IssueCount.RuleName}" VerticalAlignment="{app:Look New=Center, Original=Stretch}"/>
             </StackPanel>
         </Expander.Header>
-        <StackPanel Margin="20,0,0,0">
-            <TextBlock Text="{Binding RuleDescription}"/>
+        <!-- The new look's disclosure indents its content itself, and 12 under it set the next rule apart. -->
+        <StackPanel Margin="{app:Look NewToken='0,0,0,SpaceM', Original='20,0,0,0'}">
+            <TextBlock Text="{Binding RuleDescription}" TextWrapping="{app:Look New=Wrap, Original=NoWrap}"
+                       Margin="{app:Look NewToken=HeadingContentGap, Original=0}"/>
             <ContentControl
                 x:Name="RuleData"
+                Margin="{app:Look NewToken=HeadingContentGap, Original=0}"
                 ContentTemplateSelector="{StaticResource RuleContentSelector}"
                 Content="{Binding RuleDataModel}"
                 />

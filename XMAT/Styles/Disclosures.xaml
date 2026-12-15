@@ -1,0 +1,139 @@
+<!-- Disclosures in the new look, which show or hide content under a header. Looks/NewLook.xaml merges this dictionary;
+     the original look keeps its own expanders.
+     - A disclosure (DisclosureStyle, and every expander by default): a header row that shows or hides the content under
+       it, such as the endpoints, rules and findings in an analysis report's details.
+     - Details (DetailsDisclosureStyle): what matters most comes first, then Details, a toggle that shows the rest under
+       it. The Request Composer's notice gives its summary as the header, on the line before Details; a message
+       (Windows/MessageWindow.cs) has no header, and shows its technical text, such as an exception's, under Details.
+       Details is a toggle button, so Tab reaches it and Space or Enter opens it; keyboard focus outlines its text, as on
+       the host lists' disclosures. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:local="clr-namespace:XMAT">
+
+    <!-- The header row is a toggle button as wide as the disclosure and at least 28px tall: a 12px chevron, pointing right
+         while closed and down while open, and 8px after it the header, which says what the disclosure holds and can carry
+         a badge. The row takes the hover fill and outline of the app's rows, and keyboard focus outlines it. The content
+         starts under the header (DisclosureIndent). The disclosure draws no background, so a nested one sits on the same
+         surface as its parent. -->
+    <Style x:Key="DisclosureStyle" TargetType="Expander">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <ToggleButton x:Name="HeaderSite" Padding="0" MinHeight="{DynamicResource ControlHeight}"
+                                      HorizontalContentAlignment="Left" VerticalContentAlignment="Center"
+                                      FocusVisualStyle="{DynamicResource ItemFocusVisualStyle}"
+                                      Foreground="{TemplateBinding Foreground}"
+                                      Content="{TemplateBinding Header}"
+                                      ContentTemplate="{TemplateBinding HeaderTemplate}"
+                                      ContentTemplateSelector="{TemplateBinding HeaderTemplateSelector}"
+                                      IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Grid Background="Transparent" SnapsToDevicePixels="True">
+                                        <Border x:Name="Hover" CornerRadius="{DynamicResource ControlCornerRadius}"/>
+                                        <Border x:Name="HoverOutline" BorderThickness="1" Visibility="Collapsed"
+                                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                                BorderBrush="{DynamicResource HoverOutlineBrush}"/>
+                                        <DockPanel Margin="{TemplateBinding Padding}">
+                                            <Path x:Name="Chevron" DockPanel.Dock="Left" Width="{DynamicResource SpaceM}"
+                                                  Height="{DynamicResource SpaceM}" Margin="{DynamicResource InlineGap}"
+                                                  VerticalAlignment="Center" Data="M4.5,2.5 L8,6 L4.5,9.5"
+                                                  Stroke="{TemplateBinding Foreground}" StrokeThickness="1.25"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                              VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                                        </DockPanel>
+                                    </Grid>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsMouseOver" Value="True">
+                                            <Setter TargetName="Hover" Property="Background" Value="{DynamicResource SurfaceHoverBrush}"/>
+                                            <Setter TargetName="HoverOutline" Property="Visibility" Value="Visible"/>
+                                        </Trigger>
+                                        <Trigger Property="IsChecked" Value="True">
+                                            <Setter TargetName="Chevron" Property="Data" Value="M2.5,4.5 L6,8 L9.5,4.5"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed" Margin="{DynamicResource DisclosureIndent}"/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource TextDisabledBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- Every expander in the new look is a disclosure, unless it takes a style of its own. -->
+    <Style TargetType="Expander" BasedOn="{StaticResource DisclosureStyle}"/>
+
+    <!-- Details: the header, when there is one, then Details and a chevron that points down while closed and up while
+         open, with the rest under them. -->
+    <Style x:Key="DetailsDisclosureStyle" TargetType="Expander">
+        <Setter Property="Focusable" Value="False"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <StackPanel>
+                        <WrapPanel x:Name="SummaryRow">
+                            <TextBlock x:Name="SummaryText" Text="{Binding Header, RelativeSource={RelativeSource TemplatedParent}}"
+                                       TextWrapping="Wrap" Margin="{DynamicResource InlineGap}"
+                                       Foreground="{DynamicResource TextPrimaryBrush}"/>
+                            <ToggleButton x:Name="HeaderSite" FocusVisualStyle="{x:Null}"
+                                          Content="{x:Static local:Disclosure.DetailsText}"
+                                          IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                                            <Grid>
+                                                <Border x:Name="FocusRing" Margin="-3,-1" BorderThickness="1" Visibility="Collapsed"
+                                                        CornerRadius="{DynamicResource InputCornerRadius}"
+                                                        BorderBrush="{DynamicResource TextPrimaryBrush}"/>
+                                                <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}"
+                                                           FontWeight="SemiBold" Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                            </Grid>
+                                            <Path x:Name="Chevron" Width="{DynamicResource SpaceM}" Height="{DynamicResource SpaceM}"
+                                                  Margin="{local:Look NewToken='SpaceXS,0,0,0', Original='4,0,0,0'}" VerticalAlignment="Center" Data="M2.5,4.5 L6,8 L9.5,4.5"
+                                                  Stroke="{DynamicResource TextPrimaryBrush}" StrokeThickness="1.25"
+                                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                        </StackPanel>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Chevron" Property="Data" Value="M2.5,7.5 L6,4 L9.5,7.5"/>
+                                            </Trigger>
+                                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                                <Setter TargetName="FocusRing" Property="Visibility" Value="Visible"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                        </WrapPanel>
+                        <ContentPresenter x:Name="ExpandSite" Visibility="Collapsed"/>
+                    </StackPanel>
+                    <ControlTemplate.Triggers>
+                        <!-- Without a header, Details starts its line. -->
+                        <Trigger Property="Header" Value="{x:Null}">
+                            <Setter TargetName="SummaryText" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="IsExpanded" Value="True">
+                            <Setter TargetName="SummaryRow" Property="Margin" Value="{DynamicResource HeadingDescriptionGap}"/>
+                            <Setter TargetName="ExpandSite" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>
