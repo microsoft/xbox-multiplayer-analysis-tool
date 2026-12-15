@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.ComponentModel;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
@@ -144,6 +145,57 @@ namespace XMAT.Tests.Cli
             Assert.Empty(report.Artifacts);
             Assert.Equal(CliCleanupStates.Completed, report.CleanupState);
             Assert.Empty(directory.Entries());
+        }
+
+        [Fact]
+        public void ReleasingACommitBlockerPublishesTheOriginalStagingFolder()
+        {
+            using var directory = new CliTestDirectory();
+            using var output = Reserve(directory, NewReport());
+            using var blocker = OpenBlocker(output);
+            var observer = new CommitObserver { AttemptFailed = _ => blocker.Dispose() };
+            Assert.True(output.TryCommit(observer, CancellationToken.None));
+            Assert.Equal(1, observer.FailedAttempts);
+            Assert.True(File.Exists(Path.Join(directory.Root, Results, "blocker.bin")));
+        }
+
+        [Fact]
+        public void PassingTheElapsedDeadlineDoesNotRetryEvenWhenTheBlockerHasReleased()
+        {
+            using var directory = new CliTestDirectory();
+            using var output = Reserve(directory, NewReport());
+            using var blocker = OpenBlocker(output);
+            var clock = new CommitClock();
+            var observer = new CommitObserver
+            {
+                AttemptFailed = _ =>
+                {
+                    blocker.Dispose();
+                    clock.Advance(TimeSpan.FromSeconds(6));
+                },
+            };
+            Assert.Throws<IOException>(() => output.TryCommit(observer, CancellationToken.None, clock));
+            Assert.Equal(1, observer.FailedAttempts);
+            Assert.False(Directory.Exists(Path.Join(directory.Root, Results)));
+            Assert.True(output.TryDiscard());
+        }
+
+        [Theory]
+        [InlineData(32, true)]
+        [InlineData(33, true)]
+        [InlineData(5, true)]
+        [InlineData(112, false)]
+        public void DirectoryRenameRetriesOnlyErrorsConsistentWithAnOpenHandle(int error, bool retry)
+        {
+            Assert.Equal(retry, CliOutputFolder.IsRetryableDirectoryRename(new IOException("rename failed", new Win32Exception(error))));
+        }
+
+        private sealed class CommitClock : TimeProvider
+        {
+            private long _timestamp;
+            public override long TimestampFrequency => TimeSpan.TicksPerSecond;
+            public override long GetTimestamp() => _timestamp;
+            internal void Advance(TimeSpan by) => _timestamp += by.Ticks;
         }
 
         // The staging folder cannot be removed after the cancellation: exit code 7, and the cancellation is still reported.
