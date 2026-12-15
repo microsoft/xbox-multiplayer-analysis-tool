@@ -32,6 +32,7 @@ namespace XMAT.ApplicationServices
         }
 
         // Test seam.
+        [TestSeam]
         internal Func<Task> OwnedManagedReplayDrained { get; set; }
 
         public Task<CaptureOperationFailure> GetAvailabilityAsync(

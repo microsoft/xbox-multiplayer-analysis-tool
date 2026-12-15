@@ -58,24 +58,31 @@ namespace XMAT.WebServiceCapture
         public static string RuleSwitchName => Text("AUTORESPONDER_RULE_SWITCH_NAME");
 
         // Test seam.
+        [TestSeam]
         internal Func<string> ChooseLoadFile { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<string> ChooseSaveFile { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<string, string, bool> ConfirmSave { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<string, Action<Stream>, CancellationToken, PrivateFilePublication> PublishRuleFile { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<string, string, bool> ConfirmDestructive { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<string, CancellationToken, OperationResult<AutoResponderRuleSet>> ReadRuleFile { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Func<AutoResponderRuleSet, bool> FitsRuleFile { get; set; }
 
         public AutoResponderView()

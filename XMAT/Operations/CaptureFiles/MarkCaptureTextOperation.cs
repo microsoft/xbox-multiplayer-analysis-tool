@@ -67,10 +67,13 @@ namespace XMAT.Operations.CaptureFiles
             };
 
         // Test-only seams; production uses the default database factory.
+        [TestSeam]
         internal Action<string> Checkpoint { get; set; }
 
+        [TestSeam]
         internal Action<SqliteConnection> RepairConnectionOpened { get; set; }
 
+        [TestSeam]
         internal Func<string, SqLtSchemaProfile, SqLtReadonlyDatabase> DatabaseFactory { get; set; } =
             (path, profile) =>
                 new SqLtReadonlyDatabase(

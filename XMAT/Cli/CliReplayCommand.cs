@@ -823,14 +823,17 @@ namespace XMAT.Cli
 
         // Test seam, null in production: wraps the stream that replays.saz is written through, so a test can fail or cancel
         // a run at a point of its writing. AsyncLocal, so it reaches only the run of the test that sets it.
+        [TestSeam]
         internal static readonly AsyncLocal<Func<Stream, Stream>> SazStreamSeam = new();
 
         // Test seam, null in production: given compose --raw's operation before it runs, so a test can order its sends'
         // events (ReplayOperation.RawSenderFactory and RawSendEnded). AsyncLocal, as SazStreamSeam.
+        [TestSeam]
         internal static readonly AsyncLocal<Action<ReplayOperation>> RawOperationSeam = new();
 
         // Test seam, null in production: gives the file sink another exchange in place of each one that a send gives it,
         // so a test can hand it one without its request. AsyncLocal, as SazStreamSeam.
+        [TestSeam]
         internal static readonly AsyncLocal<Func<ReplayExchange, ReplayExchange>> ExchangeSeam = new();
     }
 }

@@ -108,7 +108,8 @@ assembly, perform analysis, grant permissions or implement file/database access.
   their version: new fields, diagnostic codes, commands and capabilities. Removing or renaming a field, changing its
   type or meaning, or changing what a status value means is a breaking change. It ships as a new version (for example
   `xmat-cli/2`) with migration guidance in `docs/cli.md`, and the pull request says so.
-- Exit codes are stable: add new codes, but never renumber or reuse one.
+- Exit codes are stable: add new codes, but never renumber or reuse one. `DocumentedRuleTests` pins each code and
+  checks the table in `docs/cli.md`.
 
 ## Parity Exceptions
 
@@ -145,6 +146,14 @@ system page; the tests in `XMAT.Tests/DesignSystem` check the rules.
 # Coding Standards
 
 This project utilized the standard [C# coding conventions](https://learn.microsoft.com/en-us/dotnet/csharp/fundamentals/coding-style/coding-conventions).
+
+`XMAT.Tests/HeadlessParity/DocumentedRuleTests.cs` checks these rules:
+
+- Use `Path.Join` rather than `Path.Combine` (CodeQL `cs/path-combine`). For the XMAT and XMAT.Tests assemblies,
+  `PathCombineBaseline.txt` counts the existing uses and only shrinks; regenerate it with
+  `XMAT_PATH_COMBINE_WRITE=1` after removing some.
+- Mark a property or field that only tests set with `[TestSeam]`. Product code outside its declaring type may not use
+  it.
 
 # Reviewing Changes
 

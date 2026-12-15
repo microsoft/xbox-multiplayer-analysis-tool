@@ -364,9 +364,11 @@ namespace XMAT.Models
         internal TimeSpan CancellableOperationDrainBudget { get; set; } = TimeSpan.FromSeconds(10);
 
         // Test seam.
+        [TestSeam]
         internal Func<Task> CancellableOperationCancellationDispatched { get; set; }
 
         // Test seam.
+        [TestSeam]
         internal Action<Exception> CancellableOperationFatalReporter { get; set; }
 
         public CaptureAppModel() :

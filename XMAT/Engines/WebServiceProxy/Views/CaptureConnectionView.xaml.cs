@@ -756,6 +756,7 @@ namespace XMAT.WebServiceCapture
 
         internal Action<string, MessageBoxImage> ShowReplayMessage { get; set; }
 
+        [TestSeam]
         internal Func<
             ReplaySnapshot,
             ManagedReplayRouteAcquisition,
@@ -763,6 +764,7 @@ namespace XMAT.WebServiceCapture
             Task<OperationResult<ReplayMenuPlan>>> PrepareReplayMenu { get; set; }
 
         // Test seams.
+        [TestSeam]
         internal Func<bool> IsReplayPreparationCurrent { get; set; }
 
         // A Replay menu run is in progress; one runs at a time. What protects its Replays tab is the capture-data operation

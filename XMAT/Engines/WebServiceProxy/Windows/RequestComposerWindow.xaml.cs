@@ -727,11 +727,14 @@ namespace XMAT.WebServiceCapture
 
         // Test seams: the range of numbers for a URL with '#', as typed ("START-END"), or null to send nothing; and the file
         // to upload, or null for none. By default the user chooses them in dialogs.
+        [TestSeam]
         internal Func<string> ChooseSequence { get; set; }
 
+        [TestSeam]
         internal Func<string> ChooseBodyFile { get; set; }
 
         // Test seam: how a file uploaded for the body is read, by default ReplayBodyFile.ReadAsync.
+        [TestSeam]
         internal Func<string, CancellationToken, Task<ReplayBodyRead>> ReadBodyFile { get; set; }
 
         // Test seams for request files: the file to open, or null for none; how it is read, by default
@@ -740,79 +743,102 @@ namespace XMAT.WebServiceCapture
         // PrivateFilePublisher.Publish. Also where Copy as cURL puts its command, by default the clipboard. And the work
         // that the window runs off the UI thread: checking a request before saving it, by default InspectForSaving, and
         // making the editor's body into bytes for Use this body, by default BodyBytesFor.
+        [TestSeam]
         internal Func<string> ChooseRequestFile { get; set; }
 
+        [TestSeam]
         internal Func<string, CancellationToken, Task<RequestFileReadResult>> ReadRequestFile { get; set; }
 
+        [TestSeam]
         internal Func<string> ChooseSavePath { get; set; }
 
+        [TestSeam]
         internal Func<RequestSaveQuestion, RequestSaveChoice> ChooseSaveContent { get; set; }
 
+        [TestSeam]
         internal Func<string, Action<Stream>, CancellationToken, PrivateFilePublication> PublishRequestFile { get; set; }
 
+        [TestSeam]
         internal Action<string> CopyText { get; set; }
 
+        [TestSeam]
         internal Func<RequestReplayDraft, CancellationToken, RequestFileRecognized> InspectRequest { get; set; }
 
+        [TestSeam]
         internal Func<RequestReplayDraft, CancellationToken, byte[]> BodyBytesOf { get; set; }
 
         // Test seams for the cURL export: how a request is prepared, by default RequestCurlExporter.Prepare, and rendered,
         // by default RequestCurlExporter.Write, both off the UI thread; where to save a cURL script, or null for nowhere,
         // by default asked in a save dialog; and how the script is published, by default PrivateFilePublisher.Publish.
+        [TestSeam]
         internal Func<RequestReplayDraft, ReplayTransportOptions, int, CancellationToken, CurlRequest> PrepareCurl { get; set; }
 
+        [TestSeam]
         internal Action<CurlRequest, CurlScriptForm, string, Stream, CancellationToken> WriteCurlScript { get; set; }
 
+        [TestSeam]
         internal Func<string> ChooseCurlScriptPath { get; set; }
 
+        [TestSeam]
         internal Func<string, Action<Stream>, CancellationToken, PrivateFilePublication> PublishCurlScript { get; set; }
 
         // Test seam: how the window shows a question when it was given no confirm, by default in a message box that it
         // owns (ShowMessageBox), with the buttons, the icon and the answer that Enter gives: Yes or No, a warning, and No.
+        [TestSeam]
         internal Func<string, MessageBoxButton, MessageBoxImage, MessageBoxResult, MessageBoxResult> ShowQuestion { get; set; }
 
         // Test seam: how Load makes a row of the Replays tab into a request, off the UI thread, by default
         // RequestReplayDraft.FromCapture, which keeps a body larger than the editor shows as its exact bytes.
+        [TestSeam]
         internal Func<ProxyConnectionModel, int, CancellationToken, RequestReplayDraft> PrepareHistoryDraft { get; set; }
 
         // Test seam: how Build form shows its dialog, by default modally, owned by the window (ShowOwnedFormDialog).
+        [TestSeam]
         internal Action<MultipartFormWindow> ShowFormDialog { get; set; }
 
         // Test seam: whether building a request would drop the Content-Type of a form that Build form made, which Save request
         // and both cURL exports check first, off the UI thread, over the request and the form flag that they froze; by default
         // FormContentTypeDropped.
+        [TestSeam]
         internal Func<bool, RequestReplayDraft, CancellationToken, bool> CheckFormContentType { get; set; }
 
         // Test seams for Send, null in production: its first check, off the UI thread, by default CheckSend with the window's
         // client; the check of a URL with '#' once the user chose its numbers, off the UI thread too, by default
         // CheckSequence; and how the window words why the operation refused a run once it was sent, off the UI thread, by
         // default RunRefusalText.
+        [TestSeam]
         internal Func<FrozenSend, CancellationToken, SendCheck> PrepareSend { get; set; }
 
+        [TestSeam]
         internal Func<FrozenSend, ReplaySequence, ReplayTransportOptions, CancellationToken, SendCheck> PreviewSequence
         {
             get;
             set;
         }
 
+        [TestSeam]
         internal Func<OperationDiagnostic, ReplayPlanPreview, string> ExplainRunRefusal { get; set; }
 
         // Test seam: where the line that a send which ended with an exception logs goes, "Composer send stopped: " and the
         // exception's type, never its message; by default the application log, at ERROR.
+        [TestSeam]
         internal Action<string> LogSendStopped { get; set; }
 
         // Test seam: given, on the UI thread, the recorder of each run that was recorded once the run has ended, also when
         // the window was closed meanwhile, so a test can read what it kept (LastItem, LastItemRecorded, NotRecorded); null
         // in production.
+        [TestSeam]
         internal Action<ReplayRecorder> RunEnded { get; set; }
 
         // Test seam: the time against which the client certificate list and the question mark a certificate as expired or
         // not yet valid; by default the time now.
+        [TestSeam]
         internal Func<DateTimeOffset> Clock { get; set; }
 
         private DateTimeOffset Now => Clock?.Invoke() ?? DateTimeOffset.Now;
 
         // Test seam.
+        [TestSeam]
         internal Func<ModifierKeys> ReadModifiers { get; set; }
 
         private ModifierKeys Modifiers => ReadModifiers?.Invoke() ?? Keyboard.Modifiers;
@@ -822,13 +848,17 @@ namespace XMAT.WebServiceCapture
         // most 64 Ki characters only; how a raw request is prepared, by default RawRequest.Prepare itself, so its signature,
         // the limits included, which the window leaves null for Raw mode's own; the characters of a text or Base64 body that
         // RawBodyBytes builds between two checks of the token; and what it calls after each slice.
+        [TestSeam]
         internal Func<RequestReplayDraft, CancellationToken, BodyCount> CountBody { get; set; }
 
+        [TestSeam]
         internal Func<string, ReadOnlyMemory<byte>, ReplayRawTarget, CancellationToken, RawImageLimits, RawImageResult>
             PrepareRaw { get; set; }
 
+        [TestSeam]
         internal int BodySliceChars { get; set; } = RawBodyBytes.DefaultSliceChars;
 
+        [TestSeam]
         internal Action<int> AfterBodySlice { get; set; }
 
         // The mode that the editors show.
