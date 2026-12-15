@@ -102,6 +102,9 @@ Exports keep all rows, duplicate/empty labels and typed values. CSV quoting make
 but does not neutralize spreadsheet formulas. Treat CSV and JSON as unsanitized evidence: both can contain
 credentials, identifiers, URLs, headers or payload-derived values. Review and share them according to
 your organization's data-handling rules.
+If a query explicitly selects a stored response-intervention column, export preserves that stored text literally.
+Generic query export does not normalize it into the typed analysis interpretation and does not infer a safe/organic
+response from `none`, missing or malformed text.
 
 ## Documents, files and history
 

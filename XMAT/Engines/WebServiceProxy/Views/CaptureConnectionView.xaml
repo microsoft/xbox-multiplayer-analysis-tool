@@ -281,12 +281,13 @@
                 <DataGridTextColumn Header="#"      Binding="{Binding RequestNumber}" Width="{app:Look New=44, Original=30}" MinWidth="{app:Look New=44, Original=20}"/>
                 <!-- The status's meaning sets how it shows (app:StatusText): the new look colors a problem's or a
                      warning's status cell and washes its row, and says Streaming while a response is still arriving;
-                     the original look colors the whole row's text, below. -->
+                     the original look colors the whole row. The minimum keeps status and label usable when narrow. -->
                 <DataGridTemplateColumn Header="STATUS" SortMemberPath="Status" ClipboardContentBinding="{Binding Status}"
-                                        Width="{app:Look New=80, Original=50}" MinWidth="{app:Look New=80, Original=20}">
+                                        Width="{app:Look New=128, Original=104}" MinWidth="{app:Look New=128, Original=20}">
                     <DataGridTemplateColumn.CellTemplate>
                         <DataTemplate>
-                            <app:StatusText Status="{Binding Status}" IsStreaming="{Binding IsResponseStreaming}"/>
+                            <app:StatusText Status="{Binding Status}" IsStreaming="{Binding IsResponseStreaming}"
+                                            Intervention="{Binding InterventionKind}"/>
                         </DataTemplate>
                     </DataGridTemplateColumn.CellTemplate>
                 </DataGridTemplateColumn>

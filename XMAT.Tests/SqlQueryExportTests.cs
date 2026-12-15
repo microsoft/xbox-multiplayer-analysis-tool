@@ -7,6 +7,7 @@ using System.Text.Json;
 using XMAT.ApplicationServices;
 using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
+using XMAT.WebServiceCapture;
 
 namespace XMAT.Tests
 {
@@ -57,6 +58,26 @@ namespace XMAT.Tests
             var csv = Encoding.UTF8.GetString(output.ToArray());
             Assert.Equal("\"text\",\"bytes\",\"nil\",\"empty\"\r\n\"" +
                 text.Replace("\"", "\"\"") + "\"," + Convert.ToBase64String(blob) + ",,\"\"\r\n", csv);
+        }
+
+        [Fact]
+        public async Task CsvPreservesAnExplicitlySelectedStoredInterventionLiterally()
+        {
+            using SqLtDatabase database = AnalysisInterpretationTestData.CreateDatabase();
+            await using var snapshot = await database.CreateQuerySessionAsync();
+            string stored = "auto-responder:" + AnalysisInterpretationTestData.Secret;
+            await using var result = await snapshot.ExecuteAsync(
+                $"SELECT [{WebProxyCaptureSchema.ResponseInterventionField}] AS ResponseIntervention " +
+                $"FROM [{WebServiceCaptureMethod.TableName}] " +
+                $"WHERE [{WebServiceCaptureMethod.FieldKey_RequestNumber}] = {AnalysisInterpretationTestData.Unknown}",
+                Options());
+            using var output = new MemoryStream();
+
+            await QueryResultExporter.WriteAsync(result, output, QueryExportFormat.Csv, 65536);
+
+            Assert.Equal(
+                "\"ResponseIntervention\"\r\n\"" + stored + "\"\r\n",
+                Encoding.UTF8.GetString(output.ToArray()));
         }
 
         [Theory]

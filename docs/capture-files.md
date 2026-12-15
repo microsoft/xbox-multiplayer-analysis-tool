@@ -465,6 +465,9 @@ explicitly decide which identifiers your sharing scenario requires removing.
 
 Sanitized capture export does **not** sanitize
 [analysis report exports](live-trace-analysis.md#export-an-analysis-report).
+It also does not create or sanitize AutoResponder rule files. Rule saves are separate, full-fidelity files whose
+existing explicit sensitive-content consent and inactive-import review remain required; a generalized lossy rule
+template format is not implemented.
 
 ## SAZ interoperability checks
 

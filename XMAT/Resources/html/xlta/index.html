@@ -18,10 +18,12 @@
 </head>
 <body>
 <div class="atg-container">
+	<section id="analysisInterpretation" class="analysis-interpretation" aria-label="How the analyzed sessions were answered"></section>
 	<div id="displayArea"></div>
 </div>
 <script>
 	$(function(){
+		loadAnalysisInterpretation($("#analysisInterpretation"));
 		statsPage = new StatsPage();
 		statsPage.build(stats, calls);
 		statsPage.show($("#displayArea").empty());

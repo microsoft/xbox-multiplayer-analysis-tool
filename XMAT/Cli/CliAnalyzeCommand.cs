@@ -10,6 +10,7 @@ using XMAT.Operations;
 using XMAT.Operations.Analysis;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
+using CaptureAnalysisInterpretation = XMAT.SharedInterfaces.CaptureAnalysisInterpretation;
 
 namespace XMAT.Cli
 {
@@ -101,6 +102,16 @@ namespace XMAT.Cli
                     + $"{scope.Counts.Unknown} had no process information.");
             }
 
+            if (report.Analysis.Interpretation is CaptureAnalysisInterpretation interpretation)
+            {
+                report.HumanLines.Add(
+                    $"xmat: selected {interpretation.SelectedSessions} stored session(s): " +
+                    $"{interpretation.ConvertedSessions} converted, {interpretation.SkippedConversionSessions} skipped; " +
+                    $"captured elapsed time has {interpretation.DurationSamples.Measured} measured sample(s) and " +
+                    $"{interpretation.DurationSamples.MissingOrInvalid} missing/invalid sample(s). " +
+                    "Local responses, configured delays and pauses may be included; this is not server latency. " +
+                    "Intervention-based exclusion: none.");
+            }
             if (report.Artifacts.Count != 0)
             {
                 report.HumanLines.Add(
@@ -198,6 +209,7 @@ namespace XMAT.Cli
                 report.Analysis.TotalFindings = summary.TotalFindings;
             }
 
+            report.Analysis.Interpretation = result.Value?.Summary?.Interpretation;
             report.Analysis.ProcessScope = result.Value?.ProcessScope;
             report.Analysis.Shaping = result.Value?.Summary?.Shaping;
 

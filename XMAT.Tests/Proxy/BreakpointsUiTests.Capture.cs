@@ -687,7 +687,7 @@ namespace XMAT.Tests.Proxy
                 view.CheckButton.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous));
                 Assert.False(more.IsKeyboardFocused, "Shift+Tab from Proxy Setup Details goes round to More actions.");
 
-                InputDevice used = UseLast(Keyboard.PrimaryDevice);
+                InputDevice used = WpfTestHost.UseLast(Keyboard.PrimaryDevice);
                 try
                 {
                     Assert.True(more.Focus());
@@ -701,7 +701,7 @@ namespace XMAT.Tests.Proxy
                     Assert.False(toolbar.IsOverflowOpen, "Escape did not close the menu.");
                     Assert.True(more.IsKeyboardFocused, $"Escape from Network shaping goes to {Keyboard.FocusedElement}.");
 
-                    UseLast(Keyboard.PrimaryDevice);
+                    WpfTestHost.UseLast(Keyboard.PrimaryDevice);
                     Press(more, Key.Space);
                     Release(more, Key.Space);
                     WpfTestHost.Pump();
@@ -722,7 +722,7 @@ namespace XMAT.Tests.Proxy
                 }
                 finally
                 {
-                    UseLast(used);
+                    WpfTestHost.UseLast(used);
                     toolbar.IsOverflowOpen = false;
                     WpfTestHost.Pump();
                 }

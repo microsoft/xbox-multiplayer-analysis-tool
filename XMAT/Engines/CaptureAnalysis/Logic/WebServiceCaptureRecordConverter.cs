@@ -7,6 +7,7 @@ using System.Linq;
 using System.Net;
 using System.Text;
 using CaptureAnalysisEngine;
+using XMAT.Operations.Analysis;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -30,12 +31,24 @@ namespace XMAT.XboxLiveCaptureAnalysis
         {
             return Convert(
                 dataRecord,
-                null);
+                null,
+                CaptureAnalysisInterpretationBuilder.Describe(dataRecord));
         }
 
         internal static ServiceCallItem Convert(
             IDataRecord dataRecord,
             RequestBodyIdentityInterner bodyIdentities)
+        {
+            return Convert(
+                dataRecord,
+                bodyIdentities,
+                CaptureAnalysisInterpretationBuilder.Describe(dataRecord));
+        }
+
+        internal static ServiceCallItem Convert(
+            IDataRecord dataRecord,
+            RequestBodyIdentityInterner bodyIdentities,
+            CaptureAnalysisInterpretationBuilder.Observation observation)
         {
             var requestNumber = dataRecord.Int(WebServiceCaptureMethod.FieldKey_RequestNumber);
             var requestTimestamp = dataRecord.Str(WebServiceCaptureMethod.FieldKey_RequestTimestamp);
@@ -51,6 +64,8 @@ namespace XMAT.XboxLiveCaptureAnalysis
             var clientIP = dataRecord.Str(WebServiceCaptureMethod.FieldKey_ClientIP);
 
             var item = new ServiceCallItem((UInt32)requestNumber);
+            item.Intervention = CaptureAnalysisInterpretationBuilder.InterventionName(observation.Intervention);
+            item.CapturedElapsedTimeMs = observation.CapturedElapsedTimeMs;
 
             if (requestMethod == "CONNECT")
             {

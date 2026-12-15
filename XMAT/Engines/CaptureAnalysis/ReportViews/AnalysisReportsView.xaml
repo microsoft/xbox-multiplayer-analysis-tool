@@ -30,21 +30,45 @@
             StatsReportTemplate="{StaticResource StatsReportTemplate}"
             />
     </UserControl.Resources>
-    <DockPanel
-        HorizontalAlignment="Stretch"
-        VerticalAlignment="Stretch">
-        <!-- Once the analyzed capture tab is closed or its sessions change, the results are historical. -->
-        <TextBlock
-            x:Name="SourceStaleBanner"
-            DockPanel.Dock="Top"
-            Margin="4"
-            FontWeight="SemiBold"
-            TextWrapping="Wrap"
-            Visibility="{Binding IsSourceStale, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition>
+                <ColumnDefinition.Style>
+                    <Style TargetType="ColumnDefinition">
+                        <Style.Triggers>
+                            <DataTrigger Binding="{Binding HasReportNotes, FallbackValue=False}" Value="False">
+                                <Setter Property="Width" Value="0"/>
+                            </DataTrigger>
+                        </Style.Triggers>
+                    </Style>
+                </ColumnDefinition.Style>
+            </ColumnDefinition>
+            <ColumnDefinition Width="2*"/>
+        </Grid.ColumnDefinitions>
+        <!-- Keep the short default pane usable even when the note wraps to many lines. -->
+        <ScrollViewer x:Name="NoteScroll" Focusable="True" IsTabStop="True"
+                      Visibility="{Binding HasReportNotes, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}"
+                      VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                      Margin="{app:Look NewToken='0,0,SpaceS,0', Original='4,0,4,0'}">
+            <StackPanel>
+                <TextBlock x:Name="SourceStaleBanner" FontWeight="SemiBold" TextWrapping="Wrap"
+                           Visibility="{Binding IsSourceStale, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                <StackPanel x:Name="InterpretationNote"
+                            Visibility="{Binding HasInterpretationNote, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}">
+                    <TextBlock x:Name="InterpretationSummaryText" Text="{Binding InterpretationSummary}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="InterpretationTimingText" Text="{Binding InterpretationTiming}" TextWrapping="Wrap"
+                               Foreground="{DynamicResource TextSecondaryBrush}"
+                               Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"
+                               Visibility="{Binding HasInterpretationTiming, FallbackValue=Collapsed, Converter={StaticResource BooleanToVisibilityConverter}}"/>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
         <!-- The new look shows the reports as one row of the inspector's tabs; the original look keeps its tabs on the
              left. -->
         <TabControl
             x:Name="ReportTabs"
+            Grid.Column="1"
+            Padding="{app:Look New=0, Original=2}"
             Style="{DynamicResource InspectorTabControlStyle}"
             TabStripPlacement="{app:Look New=Top, Original=Left}"
             IsSynchronizedWithCurrentItem="True"
@@ -60,5 +84,5 @@
                 </DataTemplate>
             </TabControl.ItemTemplate>
         </TabControl>
-    </DockPanel>
+    </Grid>
 </UserControl>

@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using XMAT.DataAbstractionLayer;
 using XMAT.NetworkTrace;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
@@ -53,6 +54,18 @@ namespace XMAT
             ResponseProgress.Complete => StatusMeaning.Routine,
             ResponseProgress.Streaming => StatusMeaning.Working,
             _ => throw Unmapped(progress),
+        };
+
+        // Every intervention is routine: its label has no color, and the HTTP status keeps its own meaning.
+        internal static StatusMeaning Of(ResponseInterventionKind intervention) => intervention switch
+        {
+            ResponseInterventionKind.None or ResponseInterventionKind.Unknown or ResponseInterventionKind.AutoResponder or
+                ResponseInterventionKind.ProxyGenerated or ResponseInterventionKind.AutoResponderMiss or
+                ResponseInterventionKind.BreakpointAborted or ResponseInterventionKind.BreakpointExpired or
+                ResponseInterventionKind.BreakpointLimit or ResponseInterventionKind.AutoResponderDrop or
+                ResponseInterventionKind.AutoResponderReset or ResponseInterventionKind.BreakpointRevoked or
+                ResponseInterventionKind.ManagedReplayRefused => StatusMeaning.Routine,
+            _ => throw Unmapped(intervention),
         };
 
         // A network trace's state.

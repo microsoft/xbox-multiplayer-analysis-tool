@@ -31,6 +31,7 @@ namespace CaptureAnalysisEngine
         public uint Id { get; set; }
         public string UriMethod { get; set; }
         public string EndpointFunctionCall { get; set; }
+        public string Intervention { get; set; }
     }
 
     public class RuleViolationData
@@ -274,6 +275,8 @@ namespace CaptureAnalysisEngine
 
                     violationCallData.Id = call.Id;
                     violationCallData.UriMethod = call.Uri;
+                    violationCallData.Intervention =
+                        call.EndpointKind == EndpointKind.Captured ? call.Intervention : null;
 
                     if (call.m_xsapiMethods != null)
                     {

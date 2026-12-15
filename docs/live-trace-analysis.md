@@ -29,6 +29,28 @@ and then displays report tabs.
 
 ![Xbox Live Trace analysis progress](../ReadmeImages/16.png)
 
+### How the analyzed sessions were answered
+
+Beside the report tabs, a note says how many sessions were analyzed and what XMAT did in
+the server's place for them, kind by kind: no recorded intervention, an AutoResponder
+**Mock**, an **Unmatched** request's local 404, a **Proxy** response, an AutoResponder
+**Dropped** or **Reset**, a breakpoint's **Aborted**, **Expired**, **Pause limit** or
+**Revoked**, a **Refused** managed replay, or **Unknown**, as in a capture saved before
+XMAT recorded it. It also says how many became service calls, how many managed replay
+hops and sends the sessions hold when there are any, and that sessions XMAT answered or
+ended are analyzed like all others: nothing is left out because of what XMAT did. The
+analysis counts these once, and [xmat analyze](cli.md) and [Agent Access](agent-access.md)
+report the same counts. Tab to the note and use Page Down or Page Up to read it
+without scrolling the report.
+
+Times in the reports are captured elapsed time, from each request to its response as XMAT
+recorded them, and the note says how many sessions have one and how many don't. They can
+include local responses, configured delays and pauses, and aren't server latency.
+**No recorded intervention** means only that XMAT recorded no response of its own: scripts,
+delays and pauses can still have affected those requests. A session without a valid time
+is counted as such, never as 0 ms. An analysis whose counts aren't available says so
+rather than showing zeros.
+
 ### Analyze only the sessions shown by the process filter
 
 Analysis covers the full capture by default, including sessions that the capture
@@ -86,7 +108,9 @@ warnings, or no issues. With **New look** on, a count also names its level, such
 Each related call has its own row, request number, and URL. In the example, an API
 that supports multiple users was called with only one user, visible in the request
 body JSON. Reducing unnecessary service calls helps avoid throttling and reduces
-bandwidth, service load, and latency.
+bandwidth, service load, and latency. When XMAT answered or ended a call's request in
+the server's place, its row says how between the request number and the URL, such as
+**Mock**; hover the label, or use a screen reader, for what XMAT did in full.
 
 Request-number buttons open the capture tab that the analysis read, never another tab
 with the same name. A button is disabled while that tab has no request, or more than one,
@@ -125,6 +149,10 @@ the report files.
 
 ## Read the Statistics report
 
+Above the graphs, **How the analyzed sessions were answered** gives the note's counts,
+with a table of the sessions of each kind and how many of them have a captured elapsed
+time. A report from before XMAT recorded them says that they aren't available.
+
 The **Calls Per Endpoint** bar graph shows call counts for individual endpoints.
 
 ![Statistics report with endpoint call-count graph](../ReadmeImages/21.png)
@@ -141,7 +169,9 @@ separate, labeled with their source: for example, `inGameEvents (captured host)`
 `inGameEvents (synthesized telemetry)`.
 
 The Stats and Call report files record each endpoint's numeric `Kind` (0 unknown,
-1 captured, 2 synthesized telemetry) and `EndpointId` alongside its `Uri`.
+1 captured, 2 synthesized telemetry) and `EndpointId` alongside its `Uri`. The Call report
+also records each captured call's `Intervention`, its kind's name, and its
+`Captured Elapsed Time (ms)`; both are null for synthesized telemetry.
 
 ## Export an analysis report
 
@@ -159,10 +189,11 @@ If it exists, XMAT adds ` (2)`, ` (3)`, and so on without merging or overwriting
 For Explorer/browser compatibility, exports are refused if any generated path would
 reach 260 characters.
 
-The folder contains the browser-based Statistics report, JSON report data, rule
-findings in `_results.txt`, and service-call diagnostic text files. Statistics HTML
-and JSON describe the first eligible console in the capture; diagnostic text can
-aggregate data from all consoles.
+The folder contains the browser-based Statistics report, JSON report data, the counts of
+how the analyzed sessions were answered (`analysis-interpretation.js`), rule findings in
+`_results.txt`, and service-call diagnostic text files. Statistics HTML and JSON describe
+the first eligible console in the capture; diagnostic text, and the counts of how the
+sessions were answered, can cover all consoles.
 
 An export failure leaves the AppData working report unchanged for retry. If a
 temporary staging folder cannot be removed, the error identifies it for manual cleanup.

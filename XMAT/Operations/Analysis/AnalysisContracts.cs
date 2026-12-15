@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using CaptureAnalysisEngine;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
+using XMAT.SharedInterfaces;
 
 namespace XMAT.Operations.Analysis
 {
@@ -90,7 +91,8 @@ namespace XMAT.Operations.Analysis
         IReadOnlyList<DeviceSummary> Devices,
         int TotalCalls,
         int TotalFindings,
-        NetworkShapingMetadata Shaping = null);
+        NetworkShapingMetadata Shaping = null,
+        CaptureAnalysisInterpretation Interpretation = null);
 
     internal sealed record AnalysisResult(AnalysisSummary Summary)
     {
@@ -108,7 +110,8 @@ namespace XMAT.Operations.Analysis
         TraceAnalysisResult Analysis,
         IReadOnlyDictionary<string, long> RecordByBreadcrumb,
         int ConvertedRecords,
-        int SkippedRecords);
+        int SkippedRecords,
+        CaptureAnalysisInterpretation Interpretation = null);
 
     internal sealed class LegacyAnalysisReports
     {

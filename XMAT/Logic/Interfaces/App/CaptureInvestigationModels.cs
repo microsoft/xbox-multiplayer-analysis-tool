@@ -240,6 +240,7 @@ namespace XMAT.SharedInterfaces
         public Guid? CaptureId { get; init; }
         public long? CaptureEpoch { get; init; }
         public string SnapshotKind { get; init; } = "Database";
+        public CaptureAnalysisInterpretation AnalysisInterpretation { get; init; }
         public CaptureCompletedReportDescriptor Report => Details?.Report;
         [JsonIgnore]
         public ICaptureDataDetails Details { get; init; }

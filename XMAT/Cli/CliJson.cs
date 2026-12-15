@@ -16,6 +16,8 @@ using XMAT.Operations.Capabilities;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Replay;
+using CaptureAnalysisInterpretation = XMAT.SharedInterfaces.CaptureAnalysisInterpretation;
+using CaptureAnalysisInterventionCount = XMAT.SharedInterfaces.CaptureAnalysisInterventionCount;
 
 namespace XMAT.Cli
 {
@@ -709,6 +711,7 @@ namespace XMAT.Cli
                 ProcessScopeJson.Write(writer, analysis.ProcessFilter, analysis.ProcessScope);
             }
 
+            WriteAnalysisInterpretation(writer, analysis.Interpretation);
             writer.WriteStartArray("devices");
             foreach (DeviceSummary device in analysis.Devices)
             {
@@ -744,6 +747,48 @@ namespace XMAT.Cli
             writer.WriteNumber("calls", analysis.TotalCalls);
             writer.WriteNumber("findings", analysis.TotalFindings);
             writer.WriteEndObject();
+        }
+
+        private static void WriteAnalysisInterpretation(
+            Utf8JsonWriter writer, CaptureAnalysisInterpretation interpretation)
+        {
+            if (interpretation == null)
+            {
+                return;
+            }
+            writer.WriteStartObject("analysisInterpretation");
+            writer.WriteNumber("selectedSessions", interpretation.SelectedSessions);
+            WriteInterventionCounts(writer, "byIntervention", interpretation.ByIntervention);
+            writer.WriteNumber("convertedSessions", interpretation.ConvertedSessions);
+            writer.WriteNumber("skippedConversionSessions", interpretation.SkippedConversionSessions);
+            writer.WriteStartObject("durationSamples");
+            writer.WriteString("meaning", interpretation.DurationSamples.Meaning);
+            writer.WriteNumber("measured", interpretation.DurationSamples.Measured);
+            writer.WriteNumber("missingOrInvalid", interpretation.DurationSamples.MissingOrInvalid);
+            WriteInterventionCounts(
+                writer, "measuredByIntervention", interpretation.DurationSamples.MeasuredByIntervention);
+            WriteInterventionCounts(
+                writer, "missingOrInvalidByIntervention",
+                interpretation.DurationSamples.MissingOrInvalidByIntervention);
+            writer.WriteEndObject();
+            writer.WriteNumber("managedObservationSessions", interpretation.ManagedObservationSessions);
+            writer.WriteNumber("distinctManagedSendIds", interpretation.DistinctManagedSendIds);
+            writer.WriteString("interventionExclusion", interpretation.InterventionExclusion);
+            writer.WriteEndObject();
+        }
+
+        private static void WriteInterventionCounts(
+            Utf8JsonWriter writer, string name, IReadOnlyList<CaptureAnalysisInterventionCount> counts)
+        {
+            writer.WriteStartArray(name);
+            foreach (CaptureAnalysisInterventionCount count in counts)
+            {
+                writer.WriteStartObject();
+                writer.WriteString("kind", count.Kind);
+                writer.WriteNumber("sessions", count.Sessions);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
         }
 
         // The export block: counts instead of the host, status and method values, the validated process selectors, and the

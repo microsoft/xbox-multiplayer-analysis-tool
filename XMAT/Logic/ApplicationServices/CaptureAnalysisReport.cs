@@ -13,6 +13,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using CaptureAnalysisEngine;
+using XMAT.Operations.Analysis;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 
@@ -24,21 +25,26 @@ namespace XMAT.ApplicationServices
         private readonly string _workspaceRoot;
         private readonly long[] _recordIds;
         private readonly byte[] _shaping;
+        private readonly byte[] _interpretation;
         private string _desktopDirectory;
         private IReadOnlyList<CaptureReportArtifact> _desktopManifest;
         internal CaptureCompletedReportDescriptor Descriptor { get; }
         internal IReadOnlyList<CaptureReportArtifact> DesktopManifest => _desktopManifest;
         internal long StorageBytes => _documents.Sum(document => document.JsonBytes.LongLength + 256) +
-            _recordIds.LongLength * 24 + (_shaping?.LongLength ?? 0);
+            _recordIds.LongLength * 24 + (_shaping?.LongLength ?? 0) + (_interpretation?.LongLength ?? 0);
 
         internal CaptureAnalysisReport(CaptureCompletedReportDescriptor descriptor, TraceAnalysisResult analysis,
-            string workspaceRoot = null, IReadOnlyList<long> recordIds = null, NetworkShapingMetadata shaping = null)
+            string workspaceRoot = null, IReadOnlyList<long> recordIds = null, NetworkShapingMetadata shaping = null,
+            CaptureAnalysisInterpretation interpretation = null)
         {
             _workspaceRoot = workspaceRoot;
             _recordIds = recordIds?.ToArray() ?? Array.Empty<long>();
             _shaping = shaping != null && NetworkShapingMetadata.FitsLimits(shaping)
                 ? Encoding.UTF8.GetBytes(NetworkShapingMetadata.Serialize(shaping))
                 : null;
+            _interpretation = interpretation == null
+                ? null
+                : CaptureAnalysisInterpretationBuilder.ReportScript(interpretation);
             _documents = analysis.Consoles
                 .SelectMany((console, index) => console.Reports.Where(KnownDocument)
                     .OrderBy(report => report.GetType().Name, StringComparer.Ordinal)
@@ -85,7 +91,7 @@ namespace XMAT.ApplicationServices
                     throw new CaptureDataException(CaptureDataError.LimitExceeded);
                 return new Files(_desktopDirectory, Descriptor, false) { Manifest = _desktopManifest };
             }
-            if (_documents.Length == 0 && _shaping == null)
+            if (_documents.Length == 0 && _shaping == null && _interpretation == null)
                 throw new CaptureDataException(CaptureDataError.UnsupportedData);
             cancellationToken.ThrowIfCancellationRequested();
             var root = _workspaceRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -138,7 +144,7 @@ namespace XMAT.ApplicationServices
 
         internal IReadOnlyList<CaptureReportArtifact> Manifest(long maximumBytes, CancellationToken cancellationToken)
         {
-            if (_documents.Length == 0 && _shaping == null)
+            if (_documents.Length == 0 && _shaping == null && _interpretation == null)
                 throw new CaptureDataException(CaptureDataError.UnsupportedData);
             if (_desktopManifest != null)
             {
@@ -178,6 +184,8 @@ namespace XMAT.ApplicationServices
         {
             yield return ("provenance.json", JsonSerializer.SerializeToUtf8Bytes(Descriptor));
             yield return ("record-ids.json", JsonSerializer.SerializeToUtf8Bytes(_recordIds));
+            if (_interpretation != null)
+                yield return (CaptureAnalysisInterpretationBuilder.ReportScriptName, _interpretation);
             if (_shaping != null)
                 yield return ("network-shaping.json", _shaping);
             foreach (var document in _documents)

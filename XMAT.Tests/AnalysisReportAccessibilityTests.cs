@@ -104,6 +104,80 @@ namespace XMAT.Tests
             });
         }
 
+        // A known kind is a routine label between request number and URI, described in its tooltip and the button's help
+        // text; an unknown name has only help text; none and uncaptured calls show nothing. The URIs stay lined up.
+        [Fact]
+        public void RuleViolations_LabelWhatXmatDidInTheServersPlace()
+        {
+            _application.Run(window =>
+            {
+                Localization.LoadLanguage("en-us");
+                string mock = "Mock response: an AutoResponder rule answered this request, and the server wasn't contacted.";
+                string unknown = Localization.GetLocalizedString("STATUS_INTERVENTION_UNKNOWN_DESCRIPTION");
+                var calls = new (string Intervention, string Label, string Help)[]
+                {
+                    ("AutoResponder", "Mock", mock),
+                    ("None", null, null),
+                    ("Unknown", null, unknown),
+                    ("NotAKind", null, unknown),
+                    (null, null, null),
+                };
+                var violation = new RuleViolationData { Level = "Error", Summary = "Batch calls close together" };
+                for (int index = 0; index < calls.Length; index++)
+                {
+                    violation.CallData.Add(new ViolationCallData
+                    {
+                        Id = (uint)(41 + index),
+                        UriMethod = "GET https://sessiondirectory.xboxlive.com/",
+                        Intervention = calls[index].Intervention,
+                    });
+                }
+
+                bool newLook = LookState.Current.IsNewLook;
+                try
+                {
+                    foreach (bool look in new[] { true, false })
+                    {
+                        LookState.Current.IsNewLook = look;
+                        var view = new XboxLiveCaptureAnalysis.ReportViews.Controls.RuleViolationDetail { DataContext = violation };
+                        WpfTestHost.Show(window, view);
+                        ((Expander)view.FindName("EndpointRuleExpanderTemplate")).IsExpanded = true;
+                        WpfTestHost.Pump();
+
+                        List<Button> requests = Descendants(view).OfType<Button>().ToList();
+                        Assert.Equal(calls.Length, requests.Count);
+                        var uris = new List<double>();
+                        for (int index = 0; index < calls.Length; index++)
+                        {
+                            var row = (Grid)VisualTreeHelper.GetParent(requests[index]);
+                            var label = (TextBlock)row.Children[1];
+                            var uri = (TextBlock)row.Children[2];
+                            string shown = label.Visibility == Visibility.Visible ? label.Text : null;
+                            string help = UIElementAutomationPeer.CreatePeerForElement(requests[index]).GetHelpText();
+                            Assert.True(shown == calls[index].Label,
+                                $"A call with {calls[index].Intervention ?? "no name"} shows \"{shown}\", not \"{calls[index].Label}\".");
+                            // Without a description, the button's help text is at most its tooltip, as for any button.
+                            Assert.True(
+                                calls[index].Help == null
+                                    ? string.IsNullOrEmpty(help) || help == (string)requests[index].ToolTip
+                                    : help == calls[index].Help,
+                                $"A call with {calls[index].Intervention ?? "no name"} has the help text \"{help}\".");
+                            Assert.Equal(calls[index].Label == null ? null : calls[index].Help, shown == null ? null : label.ToolTip);
+                            Assert.Same(label.FindResource("TextSecondaryBrush"), label.Foreground);
+                            uris.Add(uri.TranslatePoint(new Point(), view).X);
+                        }
+
+                        Assert.All(uris, x => Assert.Equal(uris[0], x, 1));
+                        window.Content = null;
+                    }
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = newLook;
+                }
+            });
+        }
+
         [Fact]
         public void AnalysisTables_HaveNamesAndNetworkChecksTakeTheIssueColors()
         {

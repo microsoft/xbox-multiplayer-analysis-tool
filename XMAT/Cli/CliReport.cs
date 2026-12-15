@@ -14,6 +14,7 @@ using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
 using XMAT.Operations.AutoResponder;
+using CaptureAnalysisInterpretation = XMAT.SharedInterfaces.CaptureAnalysisInterpretation;
 
 namespace XMAT.Cli
 {
@@ -60,6 +61,7 @@ namespace XMAT.Cli
 
         internal int TotalFindings { get; set; }
         internal NetworkShapingMetadata Shaping { get; set; }
+        internal CaptureAnalysisInterpretation Interpretation { get; set; }
 
         // The validated process selectors of a run whose command line was valid; null otherwise, and then the JSON has no
         // processFilter. ProcessScope holds the counts once session selection completed.

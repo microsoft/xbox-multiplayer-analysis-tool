@@ -27,7 +27,6 @@ namespace XMAT.Tests.DesignSystem
             ["Controls/CaptureAnalysisControl.xaml"] = 4,
             ["Controls/CheckBoxFilters.xaml"] = 2,
             ["Controls/ScriptEditorView.xaml"] = 10,
-            ["Engines/CaptureAnalysis/ReportViews/AnalysisReportsView.xaml"] = 1,
             ["Engines/CaptureAnalysis/ReportViews/AnalysisResultsView.xaml"] = 1,
             ["Engines/CaptureAnalysis/ReportViews/CallRateView.xaml"] = 8,
             ["Engines/CaptureAnalysis/ReportViews/Controls/NetworkTraceAnalysisOptions.xaml"] = 3,

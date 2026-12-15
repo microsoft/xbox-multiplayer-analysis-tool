@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
 using System.Windows.Controls;
+using XMAT.DataAbstractionLayer;
 using XMAT.NetworkTrace;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
@@ -36,6 +37,8 @@ namespace XMAT.DesignSystem
                 Enum.GetValues<ProxyState>().Select(state => new StateView(state.ToString(), StatusMeanings.Of(state)))));
             StatesSection.Items.Add(Group("A captured response",
                 Enum.GetValues<ResponseProgress>().Select(progress => new StateView(progress.ToString(), StatusMeanings.Of(progress)))));
+            StatesSection.Items.Add(Group("What XMAT did in the server's place",
+                Enum.GetValues<ResponseInterventionKind>().Select(kind => new StateView(kind.ToString(), StatusMeanings.Of(kind)))));
             foreach (TrafficStatusClass status in Enum.GetValues<TrafficStatusClass>())
             {
                 ChartsSection.Items.Add(ChartExample(status));
@@ -56,16 +59,17 @@ namespace XMAT.DesignSystem
             _ => "No status",
         };
 
-        private StoryExample Group(string title, IEnumerable<StateView> states) => new()
+        private StoryExample Group(string title, IEnumerable<StateView> states)
         {
-            Caption = title,
-            Content = new ItemsControl
+            var list = new ItemsControl
             {
                 Focusable = false,
                 ItemsSource = states.ToList(),
                 ItemTemplate = (DataTemplate)Resources["StateTemplate"],
-            },
-        };
+            };
+            Grid.SetIsSharedSizeScope(list, true);
+            return new StoryExample { Caption = title, Content = list };
+        }
 
         private static StoryExample ChartExample(TrafficStatusClass status)
         {

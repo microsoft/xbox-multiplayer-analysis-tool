@@ -5,6 +5,7 @@
 using System.Collections.Generic;
 using CaptureAnalysisEngine;
 using XMAT.Operations.Captures;
+using XMAT.SharedInterfaces;
 
 namespace XMAT.XboxLiveCaptureAnalysis
 {
@@ -16,5 +17,6 @@ namespace XMAT.XboxLiveCaptureAnalysis
     {
         internal ProcessFilterScope ProcessScope { get; init; }
         internal IReadOnlyList<CaptureRowKey> IncludedKeys { get; init; }
+        internal CaptureAnalysisInterpretation Interpretation { get; init; }
     }
 }

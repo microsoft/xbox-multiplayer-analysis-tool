@@ -185,9 +185,9 @@ namespace XMAT.Tests
                 }
                 var flags = session.Element("SessionFlags").Elements("SessionFlag")
                     .ToDictionary(flag => (string)flag.Attribute("N"), flag => (string)flag.Attribute("V"));
-                // x-clientip, XMAT's request number, connection id, two timestamps, scheme and header history, and any
-                // omission markers.
-                Assert.Equal(index == 1 ? 9 : 7, flags.Count);
+                // The unanswered third session has the full Classic timer set but no exact response timestamp.
+                Assert.Equal(index switch { 0 => 7, 1 => 9, _ => 6 }, flags.Count);
+                Assert.Equal(index != 2, flags.ContainsKey("x-xmat-response-timestamp"));
                 Assert.Equal("0.0.0.0", flags["x-clientip"]);
                 Assert.Equal("0", flags["x-xmat-headers-uninspectable"]);
                 if (index == 1)
@@ -196,6 +196,7 @@ namespace XMAT.Tests
                     Assert.Equal("uninspectable", flags["x-xmat-response-body-omitted"]);
                 }
                 var imported = Assert.Single(reimported, item => item.RequestNumber == record.RequestNumber);
+                Assert.Equal(index != 2, imported.HasRecordedResponseTimestamp);
                 Assert.Equal(record.Method, imported.Method);
                 Assert.Equal(record.Host, imported.Host);
                 Assert.Equal(record.Status, imported.Status);

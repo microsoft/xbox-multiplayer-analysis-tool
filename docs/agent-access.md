@@ -207,6 +207,19 @@ snapshots require stopped captures; immutable loaded-source queries can run duri
 Built-in rules/packet metrics use the shared analysis core; unsupported decoding/evidence stays unknown,
 and matching packet payloads are a heuristic, not proof of retransmission/loss.
 
+Web Proxy analysis receipts also report `analysisInterpretation`; Metrics pages expose the same composition through
+`analysis.*` metrics. It describes the selected stored sessions: fixed intervention-kind counts, actual
+converted/skipped counts, captured elapsed-time samples versus missing/invalid timestamps, and managed
+observation/distinct-send counts. `None` means no recorded
+response intervention, not proof that no script, delay or unchanged resumed pause affected timing. Measured zero is a
+real sample; a missing timestamp is not zero. SAZ sessions without a recorded response no longer contribute a
+placeholder duration on import. `http.duration.*` metrics measure captured elapsed time, which can include local
+responses, configured delays and pauses and is **not server latency**. `interventionExclusion` is `none`: no
+sessions are excluded based on intervention kind.
+
+A report with this summary can be exported even when there are no per-console documents. Its manifest includes
+`analysis-interpretation.js`. Without documents, shaping metadata or a summary, report export returns `UnsupportedData`.
+
 `xmat_preview_autoresponder` evaluates up to 32 ordered matcher/action/status drafts without opening files,
 contacting an origin or changing capture rules. For synthetic input pass `url` and `method`, e.g.
 `{"rules":[{"pattern":"http://127.0.0.1/example","method":"GET","status":429,"matchMode":"Exact"}],"url":"http://127.0.0.1/example","method":"GET"}`.
@@ -238,6 +251,8 @@ Stable per-view pseudonyms preserve device/address filter use and original contr
 `xmat_get_query_page` reads immutable ordinal results; `xmat_get_query_value` retrieves exact byte
 chunks of those same projected values. CSV/JSON downloads and saves consume that result, never rerun
 SQL or reopen unfiltered bytes. Structured MCP content and text fallback use the same presentation.
+An explicitly selected stored provenance column is exported literally under these existing protections; generic CSV
+does not normalize or sanitize intervention values and is not the typed analysis interpretation above.
 Data-sharing changes invalidate incompatible results/cursors/downloads; re-enabling does not revive them.
 Filtering is best effort, and SQL over substituted data can differ from original-data built-in analysis.
 
