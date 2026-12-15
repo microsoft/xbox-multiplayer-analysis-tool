@@ -88,12 +88,12 @@
                         <TextBlock x:Name="Code" Grid.Column="1" Text="{TemplateBinding Status}"
                                    Style="{x:Static DataGridTextColumn.DefaultElementStyle}"/>
                         <ContentPresenter x:Name="Intervention" Grid.Column="2" Visibility="Collapsed" ClipToBounds="True"
-                                          Content="{TemplateBinding InterventionLabel}">
+                                          Content="{TemplateBinding InterventionLabel}"
+                                          TextElement.Foreground="{DynamicResource TextSecondaryBrush}">
                             <ContentPresenter.ContentTemplate>
                                 <DataTemplate>
                                     <TextBlock Text="{Binding}" Style="{x:Static DataGridTextColumn.DefaultElementStyle}"
-                                               Margin="6,0,2,0" Foreground="{DynamicResource TextSecondaryBrush}"
-                                               TextTrimming="CharacterEllipsis"/>
+                                               Margin="6,0,2,0" TextTrimming="CharacterEllipsis"/>
                                 </DataTemplate>
                             </ContentPresenter.ContentTemplate>
                         </ContentPresenter>
@@ -127,6 +127,7 @@
                             </MultiDataTrigger.Conditions>
                             <Setter TargetName="Icon" Property="Fill" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                             <Setter TargetName="Code" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                            <Setter TargetName="Intervention" Property="TextElement.Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                         </MultiDataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

@@ -510,6 +510,39 @@ namespace XMAT.Tests.DesignSystem
             });
         }
 
+        // STATUS-2 in high contrast: a selected cell is the system highlight, so the icon, code and label take its text
+        // color. The label inherits that color from its presenter.
+        [Fact]
+        public void HighContrastSelection_RecolorsEveryColoredPartOfAStatus()
+        {
+            XDocument document = Load("Styles/Status.xaml");
+            XElement template = document.Descendants(Presentation + "ControlTemplate")
+                .Single(element => (string)element.Attribute("TargetType") == "local:StatusText");
+            XElement trigger = template.Descendants(Presentation + "MultiDataTrigger").Single(candidate =>
+            {
+                string[] bindings = candidate.Descendants(Presentation + "Condition")
+                    .Select(condition => (string)condition.Attribute("Binding")).ToArray();
+                return bindings.Any(binding => binding.Contains("SystemParameters.HighContrast", StringComparison.Ordinal)) &&
+                    bindings.Any(binding => binding.Contains("IsSelected", StringComparison.Ordinal));
+            });
+            string[] parts = template.Element(Presentation + "Grid").Elements()
+                .Select(element => (string)element.Attribute(Xaml + "Name"))
+                .Where(name => name != null)
+                .ToArray();
+            Assert.Equal(new[] { "Icon", "Code", "Intervention" }, parts);
+            foreach (string part in parts)
+            {
+                Assert.True(
+                    trigger.Elements(Presentation + "Setter").Any(setter =>
+                        (string)setter.Attribute("TargetName") == part &&
+                        ((string)setter.Attribute("Value")).Contains("SystemColors.HighlightTextBrushKey", StringComparison.Ordinal)),
+                    $"STATUS-2: in high contrast, a selected row's {part} keeps its own color on the system highlight.");
+            }
+
+            XElement label = template.Descendants(Presentation + "DataTemplate").Single().Element(Presentation + "TextBlock");
+            Assert.Null(label.Attribute("Foreground"));
+        }
+
         private static XDocument Load(string file) => XDocument.Load(System.IO.Path.Combine(RepositoryPaths.Root, "XMAT", file));
 
         // Shows the capture table in a look, in the light theme, with a request for each status, and returns each
