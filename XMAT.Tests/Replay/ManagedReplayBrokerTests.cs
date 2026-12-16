@@ -218,45 +218,38 @@ namespace XMAT.Tests.Replay
             var opened = new HeldStreams();
             await using var host = new BrokerHost(opener: opened.Open);
             using ManagedReplayRouteSession session = await host.AcquireSessionAsync();
-            var streams = new List<ManagedReplayStream>();
-            try
+            using var streams = new DisposableList<ManagedReplayStream>();
+            for (int index = 0; index < ManagedReplayRouteBroker.MaximumStreams; index++)
             {
-                for (int index = 0; index < ManagedReplayRouteBroker.MaximumStreams; index++)
-                {
-                    streams.Add(await session.Lease.OpenStreamAsync(Hop(), client: null, CancellationToken.None));
-                }
-
-                ManagedReplayRouteException busy = await Assert.ThrowsAsync<ManagedReplayRouteException>(
-                    async () => await session.Lease.OpenStreamAsync(Hop(), client: null, CancellationToken.None));
-                Assert.Equal(ReplayOperation.ManagedRouteBusyCode, busy.Code);
-                Assert.Equal(ManagedReplayRouteBroker.MaximumStreams, opened.Count);
-                Assert.Single(await ManagedReplayRouteClient.ListAsync(host.Instances, host.InstanceId, CancellationToken.None));
-                using (ManagedReplayRouteSession other = await host.AcquireSessionAsync())
-                {
-                    Assert.True(other.Lease.IsCurrent);
-                }
-
-                streams[0].Dispose();
-                using var deadline = new CancellationTokenSource(Wait);
-                while (true)
-                {
-                    try
-                    {
-                        streams.Add(await session.Lease.OpenStreamAsync(Hop(), client: null, deadline.Token));
-                        break;
-                    }
-                    catch (ManagedReplayRouteException exception) when (exception.Code == ReplayOperation.ManagedRouteBusyCode)
-                    {
-                        await Task.Delay(10, deadline.Token);
-                    }
-                }
-
-                Assert.Equal(ManagedReplayRouteBroker.MaximumStreams + 1, opened.Count);
+                streams.Add(await session.Lease.OpenStreamAsync(Hop(), client: null, CancellationToken.None));
             }
-            finally
+
+            ManagedReplayRouteException busy = await Assert.ThrowsAsync<ManagedReplayRouteException>(
+                async () => await session.Lease.OpenStreamAsync(Hop(), client: null, CancellationToken.None));
+            Assert.Equal(ReplayOperation.ManagedRouteBusyCode, busy.Code);
+            Assert.Equal(ManagedReplayRouteBroker.MaximumStreams, opened.Count);
+            Assert.Single(await ManagedReplayRouteClient.ListAsync(host.Instances, host.InstanceId, CancellationToken.None));
+            using (ManagedReplayRouteSession other = await host.AcquireSessionAsync())
             {
-                streams.ForEach(stream => stream.Dispose());
+                Assert.True(other.Lease.IsCurrent);
             }
+
+            streams[0].Dispose();
+            using var deadline = new CancellationTokenSource(Wait);
+            while (true)
+            {
+                try
+                {
+                    streams.Add(await session.Lease.OpenStreamAsync(Hop(), client: null, deadline.Token));
+                    break;
+                }
+                catch (ManagedReplayRouteException exception) when (exception.Code == ReplayOperation.ManagedRouteBusyCode)
+                {
+                    await Task.Delay(10, deadline.Token);
+                }
+            }
+
+            Assert.Equal(ManagedReplayRouteBroker.MaximumStreams + 1, opened.Count);
         }
 
         // On either pipe, freeing its place.
@@ -366,9 +359,9 @@ namespace XMAT.Tests.Replay
                 // collection so that this assertion cannot pass only because finalization never ran.
                 for (int attempt = 0; attempt < 3; attempt++)
                 {
-                    GC.Collect();
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
                     GC.WaitForPendingFinalizers();
-                    GC.Collect();
+                    GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true);
                     await Task.Delay(100);
                 }
 
@@ -627,6 +620,7 @@ namespace XMAT.Tests.Replay
             }
             catch (OperationCanceledException)
             {
+                // The connection closed; the pipeline ends.
             }
         };
 
@@ -704,6 +698,7 @@ namespace XMAT.Tests.Replay
             }
             catch (IOException)
             {
+                // The broker closed the pipe first; the read below observes it.
             }
 
             return await pipe.ReadAsync(new byte[1], deadline.Token) > 0;

@@ -288,7 +288,7 @@ namespace XMAT.Operations.Replay
             // Managed redirects keep one send ID but use a fresh connection/handler per hop.
             ManagedReplayRouteLease route = _setup.ManagedRoute;
             Guid? managedSendId = route != null ? Guid.NewGuid() : null;
-            HttpMessageInvoker hopInvoker = null;
+            using var hopInvoker = new ManagedHopInvoker();
             ManagedHopConnector connector = null;
             try
             {
@@ -301,7 +301,7 @@ namespace XMAT.Operations.Replay
 
                     Hop hop = Hop.Of(request, body);
                     HttpMessageInvoker invoker = _invoker;
-                    if (route != null)
+                    if (managedSendId is Guid sendId)
                     {
                         if (!ManagedReplayHop.IsManagedScope(hop.Uri))
                         {
@@ -311,10 +311,8 @@ namespace XMAT.Operations.Replay
                         }
 
                         connector = new ManagedHopConnector(
-                            route, new ManagedReplayHop(hop.Method.Method, hop.Uri, managedSendId.Value, redirects));
-                        hopInvoker?.Dispose();
-                        hopInvoker = new HttpMessageInvoker(ManagedHandler(route, connector), disposeHandler: true);
-                        invoker = hopInvoker;
+                            route, new ManagedReplayHop(hop.Method.Method, hop.Uri, sendId, redirects));
+                        invoker = hopInvoker.Replace(route, connector);
                     }
 
                     sent = DescribeRequest(hop, AttemptedVersion(hop));
@@ -448,7 +446,6 @@ namespace XMAT.Operations.Replay
             finally
             {
                 request.Dispose();
-                hopInvoker?.Dispose();
             }
         }
 
@@ -946,6 +943,20 @@ namespace XMAT.Operations.Replay
                         _route.IsCurrent ? ReplayOperation.ManagedRouteBusyCode : ReplayOperation.ManagedRouteClosedCode);
                 }
             }
+        }
+
+        private sealed class ManagedHopInvoker : IDisposable
+        {
+            private HttpMessageInvoker _current;
+
+            internal HttpMessageInvoker Replace(ManagedReplayRouteLease route, ManagedHopConnector connector)
+            {
+                _current?.Dispose();
+                _current = new HttpMessageInvoker(ManagedHandler(route, connector), disposeHandler: true);
+                return _current;
+            }
+
+            public void Dispose() => _current?.Dispose();
         }
     }
 }

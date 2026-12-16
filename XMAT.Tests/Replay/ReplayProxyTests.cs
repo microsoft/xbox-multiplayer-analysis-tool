@@ -1400,9 +1400,10 @@ namespace XMAT.Tests.Replay
 
             public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
             {
-                if (_response == null)
+                if (_response is not { } response)
                 {
                     await _aborted.Task.WaitAsync(cancellationToken);
+                    throw new IOException("The scripted connection was aborted.");
                 }
 
                 if (Aborted)
@@ -1412,8 +1413,8 @@ namespace XMAT.Tests.Replay
 
                 lock (_gate)
                 {
-                    int count = Math.Min(buffer.Length, _response.Length - _read);
-                    _response.AsSpan(_read, count).CopyTo(buffer.Span);
+                    int count = Math.Min(buffer.Length, response.Length - _read);
+                    response.AsSpan(_read, count).CopyTo(buffer.Span);
                     _read += count;
                     return count;
                 }

@@ -108,7 +108,7 @@ namespace XMAT.Tests.Replay
                 (admitted.Outcome, admitted.Code));
             Assert.Equal((ReplayOutcome.Completed, 200), (sent.Outcome, sent.StatusCode));
             Assert.Equal(
-                new ManagedReplayProvenance(sent.ManagedSendId.Value, 0),
+                new ManagedReplayProvenance(Assert.NotNull(sent.ManagedSendId), 0),
                 WebProxyCaptureSchema.ReadManagedReplay(capture.RowFor("/new-route")));
             Assert.Empty(capture.RowsFor("/old-route"));
             Assert.Equal((1, 0), (origin.Requests, senders.Direct));
@@ -193,7 +193,7 @@ namespace XMAT.Tests.Replay
             Assert.Null(after[^1]);
             Assert.Equal(before.Count(endpoint => endpoint != null), after.Count(endpoint => endpoint != null));
             Assert.Equal(
-                new ManagedReplayProvenance(item.ManagedSendId.Value, 0),
+                new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0),
                 WebProxyCaptureSchema.ReadManagedReplay(capture.RowFor("/managed")));
             Assert.Equal((2, 0), (origin.Requests, senders.Direct));
             Assert.Empty(capture.Warnings);
@@ -259,7 +259,9 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 loop ? ResponseIntervention.ProxyGenerated : ResponseIntervention.ManagedReplayRefused,
                 WebProxyCaptureSchema.ReadResponseIntervention(row));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), WebProxyCaptureSchema.ReadManagedReplay(row));
+            Assert.Equal(
+                new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0),
+                WebProxyCaptureSchema.ReadManagedReplay(row));
             Assert.Equal((0, 0), (origin.Requests, senders.Direct));
         }
 
@@ -309,7 +311,9 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 ("403", ResponseIntervention.ManagedReplayRefused),
                 (new ProxyConnectionModel(movedRow).Status, WebProxyCaptureSchema.ReadResponseIntervention(movedRow)));
-            Assert.Equal(new ManagedReplayProvenance(moved.ManagedSendId.Value, 0), WebProxyCaptureSchema.ReadManagedReplay(movedRow));
+            Assert.Equal(
+                new ManagedReplayProvenance(Assert.NotNull(moved.ManagedSendId), 0),
+                WebProxyCaptureSchema.ReadManagedReplay(movedRow));
             Assert.Empty(capture.RowsFor("/oversized"));
 
             IDataRecord approvedRow = capture.RowFor("/approved");
@@ -322,7 +326,7 @@ namespace XMAT.Tests.Replay
             }
 
             Assert.Equal(
-                new ManagedReplayProvenance(approved.ManagedSendId.Value, 0),
+                new ManagedReplayProvenance(Assert.NotNull(approved.ManagedSendId), 0),
                 WebProxyCaptureSchema.ReadManagedReplay(approvedRow));
             Assert.Null(WebProxyCaptureSchema.ReadManagedReplay(deviceRow));
             ClientProcessInfo process = new ProxyConnectionModel(approvedRow).ClientProcess;
@@ -373,9 +377,8 @@ namespace XMAT.Tests.Replay
                 (refused.Outcome, refused.StatusCode, refused.Code, refused.ManagedRefusal));
             Assert.Null(refused.Verification);
             Assert.Equal(2, run.Value.Matched);
-            foreach (string path in new[] { "/forbidden", "/imitated" })
+            foreach (IDataRecord row in new[] { "/forbidden", "/imitated" }.Select(path => capture.RowFor(path)))
             {
-                IDataRecord row = capture.RowFor(path);
                 Assert.Equal(
                     ("403", ResponseIntervention.None),
                     (new ProxyConnectionModel(row).Status, WebProxyCaptureSchema.ReadResponseIntervention(row)));
@@ -469,7 +472,7 @@ namespace XMAT.Tests.Replay
             foreach (ReplayItemResult item in run.Value.Items)
             {
                 string marker = $"m{item.SourceIndex}";
-                var provenance = new ManagedReplayProvenance(item.ManagedSendId.Value, 0);
+                var provenance = new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0);
                 Assert.Equal((ReplayOutcome.Completed, 200), (item.Outcome, item.StatusCode));
                 Assert.Equal(marker, Encoding.ASCII.GetString(exchanges[item.Id].Response.Body));
                 var row = new ProxyConnectionModel(

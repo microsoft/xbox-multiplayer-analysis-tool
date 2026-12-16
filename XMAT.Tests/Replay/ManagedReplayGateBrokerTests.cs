@@ -41,8 +41,7 @@ namespace XMAT.Tests.Replay
             await using LiveProxyCapture capture = await GateCapture.StartAsync(certificate, origin.Handler);
             await using GateBroker broker = GateBroker.ForCapture(capture.Controller);
             Assert.True(capture.Controller.TryGetManagedReplayRoute(out ManagedReplayRouteDescriptor route));
-            var streams = new List<ManagedReplayStream>();
-            try
+            using (var streams = new DisposableList<ManagedReplayStream>())
             {
                 using ManagedReplayRouteSession session = await broker.AcquireSessionAsync(route.CaptureId);
                 var pending = new List<Task<int>>();
@@ -76,35 +75,24 @@ namespace XMAT.Tests.Replay
                 Assert.False(session.Lease.IsCurrent);
                 Assert.Equal(0, capture.Proxy.ManagedConnections.ActiveCount);
             }
-            finally
-            {
-                streams.ForEach(stream => stream.Dispose());
-            }
 
             await capture.Controller.StartProxyAsync(false);
             using ManagedReplayRouteSession next = await broker.AcquireSessionAsync(route.CaptureId);
-            var reopened = new List<ManagedReplayStream>();
-            try
+            using var reopened = new DisposableList<ManagedReplayStream>();
+            using var deadline = new CancellationTokenSource(GateCapture.Wait);
+            while (reopened.Count < ManagedReplayRouteBroker.MaximumStreams)
             {
-                using var deadline = new CancellationTokenSource(GateCapture.Wait);
-                while (reopened.Count < ManagedReplayRouteBroker.MaximumStreams)
+                try
                 {
-                    try
-                    {
-                        reopened.Add(await next.Lease.OpenStreamAsync(GateCapture.Hop(), client: null, deadline.Token));
-                    }
-                    catch (ManagedReplayRouteException exception) when (exception.Code == ReplayOperation.ManagedRouteBusyCode)
-                    {
-                        await Task.Delay(10, deadline.Token);
-                    }
+                    reopened.Add(await next.Lease.OpenStreamAsync(GateCapture.Hop(), client: null, deadline.Token));
                 }
+                catch (ManagedReplayRouteException exception) when (exception.Code == ReplayOperation.ManagedRouteBusyCode)
+                {
+                    await Task.Delay(10, deadline.Token);
+                }
+            }
 
-                Assert.NotEqual(route.RunId, next.Lease.RunId);
-            }
-            finally
-            {
-                reopened.ForEach(stream => stream.Dispose());
-            }
+            Assert.NotEqual(route.RunId, next.Lease.RunId);
         }
 
         // The broker writes the whole response, reads and drops what the process may still write for the drain timeout,
@@ -244,7 +232,7 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 (ClientProcessStatus.Local, Environment.ProcessId),
                 (row.ClientProcess.Status, row.ClientProcess.ProcessId));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), row.ManagedReplay);
+            Assert.Equal(new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0), row.ManagedReplay);
 
             ReplayExchange exchange = exchanges[item.Id];
             var surfaces = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -267,7 +255,8 @@ namespace XMAT.Tests.Replay
             Assert.Contains("gate body", surfaces["the capture's rows"], StringComparison.Ordinal);
             Assert.Contains("/token-check", surfaces["a SAZ archive of the rows"], StringComparison.Ordinal);
             Assert.Contains(
-                row.ManagedReplay.Value.ToStoredValue(), surfaces["the agent's projection of the rows"], StringComparison.Ordinal);
+                Assert.NotNull(row.ManagedReplay).ToStoredValue(), surfaces["the agent's projection of the rows"],
+                StringComparison.Ordinal);
             string[] reached = surfaces
                 .Where(surface => surface.Value.Contains(token, StringComparison.Ordinal))
                 .Select(surface => surface.Key)

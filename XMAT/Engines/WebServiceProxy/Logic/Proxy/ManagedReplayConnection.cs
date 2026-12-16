@@ -336,31 +336,34 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             catch (ObjectDisposedException)
             {
+                // The pipeline finished meanwhile; there is nothing left to bound.
             }
         }
 
         private async Task RunAsync(ConnectionDelegate application)
         {
-            try
+            using (_closed)
             {
-                if (Volatile.Read(ref _aborted) == 0)
+                try
                 {
-                    await application(this).ConfigureAwait(false);
+                    if (Volatile.Read(ref _aborted) == 0)
+                    {
+                        await application(this).ConfigureAwait(false);
+                    }
                 }
-            }
-            catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
-            {
-                PublicUtilities.AppLog(LogLevel.ERROR, $"A managed replay connection failed: {ex}");
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _serverFinished, 1);
-                await _requests.Reader.CompleteAsync().ConfigureAwait(false);
-                await _responses.Writer.CompleteAsync().ConfigureAwait(false);
-                Client.OnServerFinished();
-                _owner.Remove(this);
-                _completion.TrySetResult();
-                _closed.Dispose();
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+                {
+                    PublicUtilities.AppLog(LogLevel.ERROR, $"A managed replay connection failed: {ex}");
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _serverFinished, 1);
+                    await _requests.Reader.CompleteAsync().ConfigureAwait(false);
+                    await _responses.Writer.CompleteAsync().ConfigureAwait(false);
+                    Client.OnServerFinished();
+                    _owner.Remove(this);
+                    _completion.TrySetResult();
+                }
             }
         }
 
@@ -372,6 +375,7 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             catch (ObjectDisposedException)
             {
+                // The pipeline already finished and released the signal; nothing is left to close.
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {

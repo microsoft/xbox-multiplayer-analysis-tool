@@ -133,7 +133,7 @@ namespace XMAT.Tests.Replay
                 (ReplayOutcome.Completed, 200, (long)Event.Length),
                 (item.Outcome, item.StatusCode, item.ResponseBytes));
             var row = new ProxyConnectionModel(capture.RowFor("/finalized"));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), row.ManagedReplay);
+            Assert.Equal(new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0), row.ManagedReplay);
             Assert.True(row.HasRecordedResponseTimestamp);
             Assert.Equal(Event, Encoding.ASCII.GetString(row.ResponseBody));
             Assert.Equal((1, 0, 0), (origin.Requests, senders.Direct, capture.Proxy.ManagedConnections.ActiveCount));
@@ -164,7 +164,9 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 ("200", ResponseIntervention.None),
                 (new ProxyConnectionModel(row).Status, WebProxyCaptureSchema.ReadResponseIntervention(row)));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), WebProxyCaptureSchema.ReadManagedReplay(row));
+            Assert.Equal(
+                new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0),
+                WebProxyCaptureSchema.ReadManagedReplay(row));
             Assert.Equal((1, 0), (origin.Requests, senders.Direct));
         }
 
@@ -205,7 +207,9 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 ("403", ResponseIntervention.ManagedReplayRefused),
                 (new ProxyConnectionModel(row).Status, WebProxyCaptureSchema.ReadResponseIntervention(row)));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), WebProxyCaptureSchema.ReadManagedReplay(row));
+            Assert.Equal(
+                new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0),
+                WebProxyCaptureSchema.ReadManagedReplay(row));
             Assert.Equal((0, 0), (origin.Requests, senders.Direct));
         }
 
@@ -233,7 +237,7 @@ namespace XMAT.Tests.Replay
                 (item.Outcome, item.StatusCode, item.ResponseBytes, item.ManagedRefusal));
             var row = new ProxyConnectionModel(capture.RowFor("/bodyless"));
             Assert.Equal((status.ToString(CultureInfo.InvariantCulture), method), (row.Status, row.Method));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), row.ManagedReplay);
+            Assert.Equal(new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0), row.ManagedReplay);
             Assert.Equal((1, 0, method), (origin.Requests, senders.Direct, Assert.Single(origin.Arrivals).Method));
         }
 
@@ -245,14 +249,7 @@ namespace XMAT.Tests.Replay
         public async Task AnOriginThatBreaksOffMidBody_IsDispatchedOnce_AndTheOutcomeAndRowAreTheSendsOwn(bool streamed)
         {
             const string Prefix = "data: first\n\n";
-            var origin = new GateOrigin((_, _) =>
-            {
-                var content = new StreamContent(new InterruptedBody(Encoding.ASCII.GetBytes(Prefix)));
-                content.Headers.ContentLength = 64;
-                content.Headers.ContentType = new MediaTypeHeaderValue(streamed ? "text/event-stream" : "text/plain");
-                return Task.FromResult(
-                    new HttpResponseMessage(HttpStatusCode.OK) { Version = HttpVersion.Version11, Content = content });
-            });
+            var origin = new GateOrigin((_, _) => Task.FromResult(Interrupted(Prefix, streamed)));
             var senders = new GateSenders();
             using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
             await using LiveProxyCapture capture = await GateCapture.StartAsync(certificate, origin.Handler);
@@ -263,7 +260,7 @@ namespace XMAT.Tests.Replay
 
             IDataRecord row = capture.RowFor("/interrupted");
             var model = new ProxyConnectionModel(row);
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), model.ManagedReplay);
+            Assert.Equal(new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0), model.ManagedReplay);
             Assert.Equal((1, 0), (origin.Requests, senders.Direct));
             if (streamed)
             {
@@ -387,7 +384,7 @@ namespace XMAT.Tests.Replay
             ReplayItemResult item = await GateCapture.SendAsync(senders.Operation(), lease, GateCapture.Draft("/approved"));
             await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
 
-            var provenance = new ManagedReplayProvenance(item.ManagedSendId.Value, 0);
+            var provenance = new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0);
             IDataRecord forgedRow = capture.RowFor("/forged");
             IDataRecord approvedRow = capture.RowFor("/approved");
             var forgedModel = new ProxyConnectionModel(forgedRow);
@@ -423,8 +420,9 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(
                     "original",
                     await device.GetStringAsync(GateCapture.OriginUrl + paths[0]).WaitAsync(GateCapture.Wait));
+                using var body = new StringContent("posted body");
                 using HttpResponseMessage posted = await device
-                    .PostAsync(GateCapture.OriginUrl + paths[1], new StringContent("posted body"))
+                    .PostAsync(GateCapture.OriginUrl + paths[1], body)
                     .WaitAsync(GateCapture.Wait);
                 Assert.Equal(HttpStatusCode.OK, posted.StatusCode);
             }
@@ -454,7 +452,8 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(before[original.RowId], AcceptanceCapture.Stored(original));
                 Assert.Null(WebProxyCaptureSchema.ReadManagedReplay(original));
                 Assert.Equal(
-                    new ManagedReplayProvenance(item.ManagedSendId.Value, 0), WebProxyCaptureSchema.ReadManagedReplay(replayed));
+                    new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0),
+                    WebProxyCaptureSchema.ReadManagedReplay(replayed));
             }
 
             Assert.Equal((4, 0), (origin.Requests, senders.Direct));
@@ -641,9 +640,11 @@ namespace XMAT.Tests.Replay
         public void TheCommandLine_SelectsARouteOnlyWithItsOwnOptions()
         {
             const string CaptureId = "62af68e0-8d81-48a5-b684-631ca64ff825";
-            foreach (string command in new[] { "replay input.saz --request 1 --out o", "compose --request-file r.json --out o" })
+            foreach (CliParseResult parsed in new[]
             {
-                CliParseResult parsed = CliCommandLine.Parse(command.Split(' '));
+                "replay input.saz --request 1 --out o", "compose --request-file r.json --out o",
+            }.Select(command => CliCommandLine.Parse(command.Split(' '))))
+            {
                 Assert.True(parsed.Succeeded, parsed.Error?.Message);
                 Assert.Equal(
                     ((Guid?)null, false),
@@ -754,6 +755,14 @@ namespace XMAT.Tests.Replay
         {
             var content = new ByteArrayContent(Encoding.ASCII.GetBytes(text));
             content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return new HttpResponseMessage(HttpStatusCode.OK) { Version = HttpVersion.Version11, Content = content };
+        }
+
+        private static HttpResponseMessage Interrupted(string prefix, bool streamed)
+        {
+            var content = new StreamContent(new InterruptedBody(Encoding.ASCII.GetBytes(prefix)));
+            content.Headers.ContentLength = 64;
+            content.Headers.ContentType = new MediaTypeHeaderValue(streamed ? "text/event-stream" : "text/plain");
             return new HttpResponseMessage(HttpStatusCode.OK) { Version = HttpVersion.Version11, Content = content };
         }
 

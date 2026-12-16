@@ -10,6 +10,7 @@ using Microsoft.AspNetCore.Connections;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
+using XMAT.Tests.Fixtures;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.Proxy
@@ -29,6 +30,7 @@ namespace XMAT.Tests.Proxy
             }
             catch (OperationCanceledException)
             {
+                // The connection closed; the pipeline ends.
             }
         };
 
@@ -297,32 +299,25 @@ namespace XMAT.Tests.Proxy
             var connections = new ManagedReplayConnections();
             Guid run = Guid.NewGuid();
             connections.Open(run, UntilClosed, CancellationToken.None);
-            var clients = new List<ManagedReplayClientStream>();
-            try
+            using var clients = new DisposableList<ManagedReplayClientStream>();
+            for (int index = 0; index < ManagedReplayConnections.Capacity; index++)
             {
-                for (int index = 0; index < ManagedReplayConnections.Capacity; index++)
-                {
-                    clients.Add(connections.Connect(run, Hop(), Client));
-                }
-
-                AssertRefused(ReplayOperation.ManagedRouteBusyCode, () => connections.Connect(run, Hop(), Client));
-                Assert.Equal(ManagedReplayConnections.Capacity, connections.ActiveCount);
-
-                clients[0].Abort();
-                await clients[0].ServerCompletion.WaitAsync(Wait);
                 clients.Add(connections.Connect(run, Hop(), Client));
-                Assert.Equal(ManagedReplayConnections.Capacity, connections.ActiveCount);
+            }
 
-                using var deadline = new CancellationTokenSource(Wait);
-                Assert.True(await connections.AbortAndDrainAsync(deadline.Token));
-                Assert.Equal(0, connections.ActiveCount);
-                Assert.All(clients, client => Assert.True(client.IsClosed));
-                AssertRefused(ReplayOperation.ManagedRouteClosedCode, () => connections.Connect(run, Hop(), Client));
-            }
-            finally
-            {
-                clients.ForEach(client => client.Dispose());
-            }
+            AssertRefused(ReplayOperation.ManagedRouteBusyCode, () => connections.Connect(run, Hop(), Client));
+            Assert.Equal(ManagedReplayConnections.Capacity, connections.ActiveCount);
+
+            clients[0].Abort();
+            await clients[0].ServerCompletion.WaitAsync(Wait);
+            clients.Add(connections.Connect(run, Hop(), Client));
+            Assert.Equal(ManagedReplayConnections.Capacity, connections.ActiveCount);
+
+            using var deadline = new CancellationTokenSource(Wait);
+            Assert.True(await connections.AbortAndDrainAsync(deadline.Token));
+            Assert.Equal(0, connections.ActiveCount);
+            Assert.All(clients, client => Assert.True(client.IsClosed));
+            AssertRefused(ReplayOperation.ManagedRouteClosedCode, () => connections.Connect(run, Hop(), Client));
         }
 
         // It aborts every connection, and admission can't reopen, for any run, until the running pipeline has returned.

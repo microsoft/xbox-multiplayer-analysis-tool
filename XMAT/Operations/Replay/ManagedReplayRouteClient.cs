@@ -78,6 +78,7 @@ namespace XMAT.Operations.Replay
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
+                // Any end of the control pipe invalidates the route below.
             }
             finally
             {

@@ -255,19 +255,26 @@ namespace XMAT.Logic.Replay
         {
             try
             {
-                await handle(pipe).ConfigureAwait(false);
-            }
-            catch (Exception exception) when (
-                exception is IOException or ObjectDisposedException or OperationCanceledException)
-            {
-            }
-            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
-            {
-                PublicUtilities.AppLog(LogLevel.ERROR, $"A managed replay route broker connection failed: {exception}");
+                using (pipe)
+                {
+                    try
+                    {
+                        await handle(pipe).ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (
+                        exception is IOException or ObjectDisposedException or OperationCanceledException)
+                    {
+                        // The peer went away or the broker is stopping; the connection just ends.
+                    }
+                    catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                    {
+                        PublicUtilities.AppLog(
+                            LogLevel.ERROR, $"A managed replay route broker connection failed: {exception}");
+                    }
+                }
             }
             finally
             {
-                pipe.Dispose();
                 slots.Release();
             }
         }
@@ -365,58 +372,54 @@ namespace XMAT.Logic.Replay
                 return;
             }
 
-            ManagedReplayRouteLease lease = null;
             string token = ManagedReplayPipeProtocol.NewToken();
             string key = ManagedReplayPipeProtocol.TokenKey(token);
-            bool granted = false;
-            try
+            using (CancellationTokenSource exchange = ControlExchange())
             {
-                using (CancellationTokenSource exchange = ControlExchange())
+                ManagedReplayRouteLease lease;
+                try
                 {
-                    try
-                    {
-                        lease = await AnswerAsync(_acquireRoute(captureId), exchange.Token).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)
-                    {
-                        await RefuseAsync(pipe, ManagedReplayRouteClient.UnavailableCode).ConfigureAwait(false);
-                        return;
-                    }
-                    catch (Exception exception) when (IsUnexpected(exception))
-                    {
-                        await FailAsync(pipe, "acquire a route", exception).ConfigureAwait(false);
-                        return;
-                    }
+                    lease = await AnswerAsync(_acquireRoute(captureId), exchange.Token).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (!_shutdown.IsCancellationRequested)
+                {
+                    await RefuseAsync(pipe, ManagedReplayRouteClient.UnavailableCode).ConfigureAwait(false);
+                    return;
+                }
+                catch (Exception exception) when (IsUnexpected(exception))
+                {
+                    await FailAsync(pipe, "acquire a route", exception).ConfigureAwait(false);
+                    return;
+                }
 
-                    if (lease == null)
-                    {
-                        await RefuseAsync(pipe, ManagedReplayRouteClient.NotFoundCode).ConfigureAwait(false);
-                        return;
-                    }
+                if (lease == null)
+                {
+                    await RefuseAsync(pipe, ManagedReplayRouteClient.NotFoundCode).ConfigureAwait(false);
+                    return;
+                }
 
+                using (lease)
+                {
                     lock (_gate)
                     {
                         _grants.Add(key, new Grant(lease, peer.Process));
-                        granted = true;
                     }
 
-                    await ManagedReplayPipeProtocol.WriteAsync(pipe, RouteResponse(lease, token), exchange.Token)
-                        .ConfigureAwait(false);
-                }
-
-                await HoldAsync(pipe, lease.CancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                if (granted)
-                {
-                    lock (_gate)
+                    try
                     {
-                        _grants.Remove(key);
+                        await ManagedReplayPipeProtocol.WriteAsync(pipe, RouteResponse(lease, token), exchange.Token)
+                            .ConfigureAwait(false);
+                        exchange.Dispose();
+                        await HoldAsync(pipe, lease.CancellationToken).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        lock (_gate)
+                        {
+                            _grants.Remove(key);
+                        }
                     }
                 }
-
-                lease?.Dispose();
             }
         }
 
@@ -469,6 +472,7 @@ namespace XMAT.Logic.Replay
                 }
                 catch (OperationCanceledException) when (hold.IsCancellationRequested)
                 {
+                    // The route ended or the broker is stopping; only a route end is reported below.
                 }
                 catch (Exception exception) when (exception is IOException or ObjectDisposedException or JsonException)
                 {
@@ -493,34 +497,31 @@ namespace XMAT.Logic.Replay
                 return;
             }
 
-            ManagedReplayStream stream = null;
-            bool admitted = false;
-            try
+            using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token))
             {
-                ManagedReplayRouteLease lease;
-                using (var handshake = CancellationTokenSource.CreateLinkedTokenSource(_shutdown.Token))
+                handshake.CancelAfter(HandshakeTimeout);
+                ManagedReplayStreamRequest request;
+                try
                 {
-                    handshake.CancelAfter(HandshakeTimeout);
-                    ManagedReplayStreamRequest request;
-                    try
-                    {
-                        request = await ManagedReplayPipeProtocol.ReadAsync<ManagedReplayStreamRequest>(
-                            pipe, handshake.Token).ConfigureAwait(false);
-                    }
-                    catch (Exception exception) when (exception is JsonException or ManagedReplayProtocolException)
-                    {
-                        await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
-                        return;
-                    }
+                    request = await ManagedReplayPipeProtocol.ReadAsync<ManagedReplayStreamRequest>(
+                        pipe, handshake.Token).ConfigureAwait(false);
+                }
+                catch (Exception exception) when (exception is JsonException or ManagedReplayProtocolException)
+                {
+                    await RefuseAsync(pipe, ManagedReplayRouteClient.InvalidRequestCode).ConfigureAwait(false);
+                    return;
+                }
 
-                    string refusal = Admit(request, peer, out lease, out ManagedReplayHop hop);
-                    if (refusal != null)
-                    {
-                        await RefuseAsync(pipe, refusal).ConfigureAwait(false);
-                        return;
-                    }
+                string refusal = Admit(request, peer, out ManagedReplayRouteLease lease, out ManagedReplayHop hop);
+                if (refusal != null)
+                {
+                    await RefuseAsync(pipe, refusal).ConfigureAwait(false);
+                    return;
+                }
 
-                    admitted = true;
+                try
+                {
+                    ManagedReplayStream stream;
                     try
                     {
                         stream = await lease.OpenStreamAsync(hop, peer.Client, handshake.Token).ConfigureAwait(false);
@@ -540,18 +541,18 @@ namespace XMAT.Logic.Replay
                         return;
                     }
 
-                    await ManagedReplayPipeProtocol.WriteAsync(
-                        pipe,
-                        new ManagedReplayPipeResponse(ManagedReplayPipeProtocol.Version, ManagedReplayPipeProtocol.StreamOperation),
-                        handshake.Token).ConfigureAwait(false);
+                    using (stream)
+                    {
+                        await ManagedReplayPipeProtocol.WriteAsync(
+                            pipe,
+                            new ManagedReplayPipeResponse(
+                                ManagedReplayPipeProtocol.Version, ManagedReplayPipeProtocol.StreamOperation),
+                            handshake.Token).ConfigureAwait(false);
+                        handshake.Dispose();
+                        await RelayAsync(pipe, stream, lease.CancellationToken).ConfigureAwait(false);
+                    }
                 }
-
-                await RelayAsync(pipe, stream, lease.CancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                stream?.Dispose();
-                if (admitted)
+                finally
                 {
                     Interlocked.Decrement(ref _streams);
                 }
@@ -686,6 +687,7 @@ namespace XMAT.Logic.Replay
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
+                // The pipe or the relay ended; cancelling the relay below ends the responses too.
             }
             finally
             {
@@ -752,6 +754,7 @@ namespace XMAT.Logic.Replay
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
             {
+                // The pipe failed or the relay ended; no further frame can reach the process.
             }
         }
 
@@ -796,23 +799,25 @@ namespace XMAT.Logic.Replay
             }
 
             _shutdown.Cancel();
-            try
+            using (_shutdown)
+            using (_dataSlots)
+            using (_controlSlots)
             {
-                await Task.WhenAll(new[] { _controlAccept, _dataAccept }.Where(task => task != null))
-                    .ConfigureAwait(false);
-            }
-            finally
-            {
-                Task[] handlers;
-                lock (_gate)
+                try
                 {
-                    handlers = _handlers.ToArray();
+                    await Task.WhenAll(new[] { _controlAccept, _dataAccept }.Where(task => task != null))
+                        .ConfigureAwait(false);
                 }
+                finally
+                {
+                    Task[] handlers;
+                    lock (_gate)
+                    {
+                        handlers = _handlers.ToArray();
+                    }
 
-                await Task.WhenAll(handlers).ConfigureAwait(false);
-                _controlSlots.Dispose();
-                _dataSlots.Dispose();
-                _shutdown.Dispose();
+                    await Task.WhenAll(handlers).ConfigureAwait(false);
+                }
             }
         }
 

@@ -50,7 +50,7 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 (ClientProcessStatus.Local, Environment.ProcessId),
                 (row.ClientProcess.Status, row.ClientProcess.ProcessId));
-            Assert.Equal(new ManagedReplayProvenance(item.ManagedSendId.Value, 0), row.ManagedReplay);
+            Assert.Equal(new ManagedReplayProvenance(Assert.NotNull(item.ManagedSendId), 0), row.ManagedReplay);
             Assert.Empty(capture.Warnings);
         }
 
@@ -72,11 +72,11 @@ namespace XMAT.Tests.Replay
 
             ReplayItemResult item = Assert.Single(run.Value.Items);
             Assert.Equal((ReplayOutcome.Completed, 200, 1), (item.Outcome, item.StatusCode, item.Redirects));
-            Assert.NotNull(item.ManagedSendId);
+            Guid sendId = Assert.NotNull(item.ManagedSendId);
             Assert.Equal((2, 0), (origin.Requests, direct.Count));
             Assert.Equal(new Uri("http://127.0.0.1:9" + Origin.RedirectTarget), origin.LastUrl);
             Assert.Equal(
-                (new ManagedReplayProvenance(item.ManagedSendId.Value, 0), new ManagedReplayProvenance(item.ManagedSendId.Value, 1)),
+                (new ManagedReplayProvenance(sendId, 0), new ManagedReplayProvenance(sendId, 1)),
                 (WebProxyCaptureSchema.ReadManagedReplay(capture.RowFor(Origin.RedirectPath)),
                     WebProxyCaptureSchema.ReadManagedReplay(capture.RowFor(Origin.RedirectTarget))));
             Assert.Empty(capture.Warnings);

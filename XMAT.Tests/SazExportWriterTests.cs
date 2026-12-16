@@ -280,9 +280,8 @@ namespace XMAT.Tests
             RawExportRow row = Row(8, 8, ProcessCaptures.Device, change: values =>
                 values[WebProxyCaptureSchema.ManagedReplay] = hop.ToStoredValue());
 
-            foreach (bool sanitized in new[] { false, true })
+            foreach (string path in new[] { false, true }.Select(sanitized => Write(sanitized, row).Path))
             {
-                string path = Write(sanitized, row).Path;
                 Assert.Equal(hop.ToStoredValue(), Flags(path).GetValueOrDefault(ManagedReplayFlag));
                 Assert.Equal(hop, Assert.Single(FiddlerSazHandler.ImportSazFile(path, CancellationToken.None)).ManagedReplay);
             }
