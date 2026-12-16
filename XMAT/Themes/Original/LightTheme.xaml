@@ -124,6 +124,10 @@
     <SolidColorBrush x:Key="SQL_StringBrush" Color="#FFA31515"/>
     <SolidColorBrush x:Key="SQL_CommentBrush" Color="#FF007A32"/>
     <SolidColorBrush x:Key="SQL_NumberBrush" Color="#FF006B6B"/>
+    <SolidColorBrush x:Key="CodeKeywordBrush" Color="#FF0000AA"/>
+    <SolidColorBrush x:Key="CodeStringBrush" Color="#FFA31515"/>
+    <SolidColorBrush x:Key="CodeCommentBrush" Color="#FF007A32"/>
+    <SolidColorBrush x:Key="CodeNumberBrush" Color="#FF006B6B"/>
     <SolidColorBrush x:Key="SurfaceWellBrush" Color="#FFF7F7F7"/>
 
 </ResourceDictionary>

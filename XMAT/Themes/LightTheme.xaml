@@ -141,4 +141,10 @@
     <SolidColorBrush x:Key="SQL_CommentBrush" Color="{StaticResource Green10}"/>
     <SolidColorBrush x:Key="SQL_NumberBrush" Color="{StaticResource Gray10}"/>
 
+    <!-- The script editor's syntax colors, on the same palette steps as the SQL editor's. -->
+    <SolidColorBrush x:Key="CodeKeywordBrush" Color="{StaticResource Blue10}"/>
+    <SolidColorBrush x:Key="CodeStringBrush" Color="{StaticResource Red10}"/>
+    <SolidColorBrush x:Key="CodeCommentBrush" Color="{StaticResource Green10}"/>
+    <SolidColorBrush x:Key="CodeNumberBrush" Color="{StaticResource Gray10}"/>
+
 </ResourceDictionary>

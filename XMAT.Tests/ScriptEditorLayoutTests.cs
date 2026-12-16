@@ -240,7 +240,9 @@ namespace XMAT.Tests
 
                 var line = Assert.IsType<Border>(types.Template.FindName("ResizeLine", types));
                 Assert.Equal(0, line.Opacity);
-                Assert.True(view.ScriptEditor.Focus());
+                // The editor passes focus on to its text area, so Focus() reports false although focus moved.
+                view.ScriptEditor.Focus();
+                Assert.True(view.ScriptEditor.TextArea.IsKeyboardFocused);
                 var order = new List<IInputElement> { Keyboard.FocusedElement };
                 ButtonBase save = Actions(view).Last();
                 while (!ReferenceEquals(Keyboard.FocusedElement, save) && order.Count < 20)

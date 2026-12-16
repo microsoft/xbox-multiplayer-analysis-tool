@@ -45,6 +45,7 @@ namespace XMAT
             InitializeComponent();
             Editor.Options.ConvertTabsToSpaces = true;
             Editor.Options.IndentationSize = 4;
+            PlainTextCopy.Install(Editor.TextArea);
             Editor.TextArea.TextEntered += TextArea_TextEntered;
             Editor.TextArea.TextEntering += TextArea_TextEntering;
             Editor.TextArea.Caret.PositionChanged += (_, _) => SaveEditorState();

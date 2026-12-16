@@ -5,10 +5,15 @@
 using System.Diagnostics;
 using System.Text;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Xml.Linq;
+using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.CSharp;
+using Microsoft.CodeAnalysis.Text;
 using XMAT.Scripting;
 
 namespace XMAT.Tests
@@ -263,6 +268,165 @@ namespace XMAT.Tests
                 Assert.True(ScriptCommands.LoadScript.CanExecute(model, view));
                 Assert.True(ScriptCommands.SaveScript.CanExecute(model, view));
             });
+        }
+
+        [Fact]
+        public void Editor_FollowsSelectedScriptAndWritesEditsBack()
+        {
+            _application.Run(window =>
+            {
+                var scripts = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType));
+                ScriptModel request = scripts[WebServiceCaptureScriptableEventType.WebRequest];
+                ScriptModel response = scripts[WebServiceCaptureScriptableEventType.WebResponse];
+                request.Script = "Params.Continue = true;";
+                response.Script = "// response";
+                var view = new ScriptEditorView { ScriptCollection = scripts };
+                WpfTestHost.Show(window, view);
+                view.EventSelector.SelectedItem = request;
+                WpfTestHost.Pump();
+                Assert.Equal("Params.Continue = true;", view.ScriptEditor.Text);
+                Assert.Equal("Script", AutomationProperties.GetName(view.ScriptEditor.TextArea));
+
+                view.ScriptEditor.Document.Insert(0, "// edited\n");
+                Assert.Equal("// edited\nParams.Continue = true;", request.Script);
+
+                view.EventSelector.SelectedItem = response;
+                WpfTestHost.Pump();
+                Assert.Equal("// response", view.ScriptEditor.Text);
+                Assert.False(view.ScriptEditor.CanUndo);
+
+                // Load and Revert replace the model's script.
+                response.Script = "// loaded";
+                Assert.Equal("// loaded", view.ScriptEditor.Text);
+
+                view.EventSelector.SelectedItem = request;
+                WpfTestHost.Pump();
+                Assert.Equal("// edited\nParams.Continue = true;", view.ScriptEditor.Text);
+            });
+        }
+
+        [Fact]
+        public void ScriptErrorSelected_SelectsTheWholeDiagnosticSpan()
+        {
+            _application.Run(window =>
+            {
+                const string script = "int a = 1;\nint b = 2;\nint c = 3;";
+                int start = script.IndexOf("b = 2", StringComparison.Ordinal);
+                int end = script.IndexOf("int c", StringComparison.Ordinal) + "int".Length;
+                var scripts = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType));
+                ScriptModel model = scripts[WebServiceCaptureScriptableEventType.WebRequest];
+                model.Script = script;
+                var view = new ScriptEditorView { ScriptCollection = scripts };
+                WpfTestHost.Show(window, view);
+                view.EventSelector.SelectedItem = model;
+                WpfTestHost.Pump();
+
+                var diagnostic = Diagnostic.Create(
+                    new DiagnosticDescriptor("XT0001", "test", "test", "test", DiagnosticSeverity.Error, true),
+                    Location.Create(CSharpSyntaxTree.ParseText(script), TextSpan.FromBounds(start, end)));
+                ScriptCommands.ScriptErrorSelected.Execute(diagnostic, view);
+
+                Assert.Equal(start, view.ScriptEditor.SelectionStart);
+                Assert.Equal(end - start, view.ScriptEditor.SelectionLength);
+            });
+        }
+
+        // Tab indents the script, so Ctrl+Tab and Ctrl+Shift+Tab are how keyboard users leave the editor. The editor is
+        // a control around a text area, so it's checked that focus really goes out and doesn't bounce back in.
+        [Fact]
+        public void LeavingTheEditor_MovesFocusOutInBothDirections()
+        {
+            _application.Run(window =>
+            {
+                var view = new ScriptEditorView { ScriptCollection = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType)) };
+                WpfTestHost.Show(window, view);
+                view.EventSelector.SelectedItem = view.ScriptCollection[WebServiceCaptureScriptableEventType.WebRequest];
+                WpfTestHost.Pump();
+
+                foreach (bool backwards in new[] { false, true })
+                {
+                    view.ScriptEditor.Focus();
+                    WpfTestHost.Pump();
+                    Assert.True(view.ScriptEditor.TextArea.IsKeyboardFocused);
+
+                    view.LeaveEditor(backwards);
+                    WpfTestHost.Pump();
+
+                    var focused = Assert.IsAssignableFrom<DependencyObject>(Keyboard.FocusedElement);
+                    Assert.False(ReferenceEquals(focused, view.ScriptEditor) || view.ScriptEditor.IsAncestorOf(focused),
+                        $"Focus stayed in the editor going {(backwards ? "backwards" : "forwards")}.");
+                }
+            });
+        }
+
+        [Fact]
+        public void Highlighting_FollowsThemeCodeColorsWithReadableContrast()
+        {
+            _application.Run(window =>
+            {
+                var view = new ScriptEditorView { ScriptCollection = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType)) };
+                foreach (var name in new[] { "Light", "Dark" })
+                {
+                    var theme = new ResourceDictionary
+                    {
+                        Source = new Uri($"pack://application:,,,/XboxMultiplayerAnalysisTool;component/Themes/{name}Theme.xaml")
+                    };
+                    window.Resources.MergedDictionaries.Clear();
+                    window.Resources.MergedDictionaries.Add(theme);
+                    WpfTestHost.Show(window, view);
+                    WpfTestHost.Pump();
+
+                    var highlighting = view.ScriptEditor.SyntaxHighlighting;
+                    foreach (var (category, key) in new[]
+                    {
+                        ("Keywords", "CodeKeywordBrush"), ("String", "CodeStringBrush"),
+                        ("Comment", "CodeCommentBrush"), ("NumberLiteral", "CodeNumberBrush")
+                    })
+                    {
+                        Assert.Equal(((SolidColorBrush)theme[key]).Color, highlighting.GetNamedColor(category).Foreground.GetColor(null));
+                    }
+                    var background = ((SolidColorBrush)view.ScriptEditor.Background).Color;
+                    Assert.Equal(((SolidColorBrush)theme["SurfacePanelBrush"]).Color, background);
+                    Assert.All(highlighting.NamedHighlightingColors.Where(color => color.Foreground != null), color =>
+                        Assert.True(Contrast(color.Foreground.GetColor(null).Value, background) >= 4.5,
+                            $"{name} {color.Name} code must meet 4.5:1 contrast."));
+                }
+            });
+        }
+
+        [Fact]
+        public void Copy_OffersPlainTextOnly()
+        {
+            _application.Run(window =>
+            {
+                var scripts = new ScriptCollection(typeof(WebServiceCaptureScriptableEventType));
+                ScriptModel model = scripts[WebServiceCaptureScriptableEventType.WebRequest];
+                model.Script = "// copy\nstring name = \"game\";\nint count = 2;";
+                var view = new ScriptEditorView { ScriptCollection = scripts };
+                WpfTestHost.Show(window, view);
+                view.EventSelector.SelectedItem = model;
+                WpfTestHost.Pump();
+
+                PlainTextCopyAssert.OffersPlainTextOnly(view.ScriptEditor.TextArea);
+            });
+        }
+
+        private static double Contrast(Color foreground, Color background)
+        {
+            static double Luminance(Color color)
+            {
+                static double Linear(byte component)
+                {
+                    double value = component / 255.0;
+                    return value <= 0.04045 ? value / 12.92 : Math.Pow((value + 0.055) / 1.055, 2.4);
+                }
+
+                return 0.2126 * Linear(color.R) + 0.7152 * Linear(color.G) + 0.0722 * Linear(color.B);
+            }
+
+            double first = Luminance(foreground);
+            double second = Luminance(background);
+            return (Math.Max(first, second) + 0.05) / (Math.Min(first, second) + 0.05);
         }
 
         private static string ToggleText(ScriptEditorView view) =>

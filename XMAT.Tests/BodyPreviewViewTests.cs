@@ -8,6 +8,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
+using ICSharpCode.AvalonEdit;
 using XMAT.Operations;
 using XMAT.Operations.Inspection;
 using XMAT.SharedInterfaces;
@@ -681,7 +682,7 @@ namespace XMAT.Tests
 
         private static BodyPreviewNode Node(string label, params BodyPreviewNode[] children) => new(label, children);
 
-        private static string BodyText(RequestResponseView view) => Find<TextBox>(view, "BodyTextBox").Text;
+        private static string BodyText(RequestResponseView view) => Find<TextEditor>(view, "BodyEditor").Text;
 
         // A message bar's text, or null while it is hidden.
         private static string Message(FrameworkElement view, string name)

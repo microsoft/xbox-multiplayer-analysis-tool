@@ -288,6 +288,19 @@ preview reads at most 16 MiB of the body, decodes at most 4 MiB, and shows at mo
 nodes or 64 levels, cuts values at 1,024 characters, and expands only the root of a
 single document.
 
+Formatted JSON in **Body** has theme-aware syntax colors and line numbers. Use the
+margin's **+/-** controls to fold individual multiline objects and arrays, or
+**Collapse all** and **Expand all** above the preview. Double-click a folded
+`...` to expand it. The preview starts expanded; selecting another body resets its
+folds. The separate **JSON** tree remains available.
+
+The preview is read-only. **Ctrl+A**, then **Ctrl+C** copies the preview text,
+including folded content, as plain text without its colors; right-click also offers
+**Copy** and **Select all**. **Tab** and **Shift+Tab** move out of the preview.
+Folding changes neither the captured bytes nor exports. If the preview is cut, only
+complete containers in the shown text can be folded; the notice above it still
+explains the limit.
+
 A line above the body says what the preview does not show and why, for example that
 only its start is shown, that it is shown as bytes, or that the JSON is cut. An empty
 body says that it is empty, and a body that XMAT did not keep (see
