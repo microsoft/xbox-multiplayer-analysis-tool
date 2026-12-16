@@ -7,8 +7,7 @@ using System.Collections.Generic;
 
 namespace XMAT.DesignSystem
 {
-    // The design system's pages, in the order the window lists them: the foundations first, then the components. A new
-    // foundation or component gets a page here, in its section (docs/design-system.md).
+    // Pages in the window's order: foundations, components, then patterns (docs/design-system.md).
     internal static class StoryCatalog
     {
         internal static IReadOnlyList<Func<Story>> Pages { get; } = new Func<Story>[]
@@ -27,6 +26,7 @@ namespace XMAT.DesignSystem
             () => new ProgressBarsStory(),
             () => new ScrollBarsStory(),
             () => new DataVisualizationStory(),
+            () => new PausedRequestsStory(),
         };
     }
 }

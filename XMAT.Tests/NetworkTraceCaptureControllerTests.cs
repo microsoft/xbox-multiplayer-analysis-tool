@@ -307,6 +307,48 @@ namespace XMAT.Tests
             });
         }
 
+        // At the narrowest capture tab (600 px) the original toolbar sizes to its actions, so More actions is hidden.
+        [Fact]
+        public void OriginalLookToolbar_ShowsEveryAction_AtTheNarrowestCaptureTab()
+        {
+            application.Run(window =>
+            {
+                bool newLook = LookState.Current.IsNewLook;
+                try
+                {
+                    LookState.Current.IsNewLook = false;
+                    System.Windows.ResourceDictionary look = ThemeManager.CreateLook(newLook: false);
+                    ThemeManager.LoadTheme(look, "Light", newLook: false, highContrast: false);
+                    window.Resources = look;
+                    window.Width = 600;
+                    window.Height = 720;
+                    using var database = CaptureInvestigationTestData.NetworkDatabase();
+                    var model = new CaptureAppModel { ActiveDatabase = database };
+                    var target = CreateTarget(model, new FakeTraceEngineFactory());
+                    using var controller = target.Controller;
+                    var view = new NetworkTraceCaptureView(model) { DataContext = target };
+                    WpfTestHost.Show(window, view);
+                    var toolbar = ((Grid)view.Content).Children.OfType<ToolBar>().Single();
+                    var more = Assert.IsType<ToggleButton>(toolbar.Template.FindName("OverflowButton", toolbar));
+
+                    Assert.False(toolbar.HasOverflowItems, "An action moved to the menu.");
+                    Assert.False(more.IsVisible, "More actions shows.");
+                    foreach (System.Windows.FrameworkElement action in new System.Windows.FrameworkElement[]
+                        { view.StartStopButton, view.AnalyzeCaptureButton, view.ClearCapturesButton })
+                    {
+                        System.Windows.Rect shown = action.TransformToAncestor(view)
+                            .TransformBounds(new System.Windows.Rect(action.RenderSize));
+                        Assert.True(action.IsVisible && shown.Left >= 0 && shown.Right <= view.ActualWidth,
+                            $"{action.Name} spans {shown.Left:F1} to {shown.Right:F1} of {view.ActualWidth:F1} pixels.");
+                    }
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = newLook;
+                }
+            });
+        }
+
         // The packet table summarizes the columns whose values repeat, protocols by name, and choosing a PID, TID,
         // protocol or address sets that filter to the value alone, as in a web proxy capture's traffic table.
         [Fact]

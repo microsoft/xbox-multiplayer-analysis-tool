@@ -292,7 +292,9 @@ namespace XMAT.Operations.Replay
 
         internal bool UsesConnectTo => Transport?.ConnectTo != null;
 
-        internal bool UsesProxy => Transport?.Proxy != null;
+        internal bool UsesProxy => Transport?.EffectiveProxy != null;
+
+        internal bool UsesManagedProxy => Transport?.ManagedRoute != null;
 
         internal bool UsesClientCertificate => Transport?.ClientCertificate != null;
 

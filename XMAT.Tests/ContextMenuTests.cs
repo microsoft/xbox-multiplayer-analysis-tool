@@ -50,7 +50,7 @@ namespace XMAT.Tests
                         "[Host telemetry.enterprise.githubcopilot.com]",
                         "Add to Block List", "Add to Bypass List", "Manage host lists...", "-",
                         "[Request]",
-                        "Edit and resend", "Replay", "-",
+                        "Edit and resend", "Replay", "Create AutoResponder rule", "-",
                         "[Process copilot-runtime.exe]",
                         "Show only this process", "Hide this process", "Show all processes", "-",
                         "[Sessions]",
@@ -103,7 +103,7 @@ namespace XMAT.Tests
                     Assert.Equal(new[]
                     {
                         "[Host]", "(No host is available for this item)", "Manage host lists...", "-",
-                        "[Request]", "Edit and resend", "Replay", "-",
+                        "[Request]", "Edit and resend", "Replay", "Create AutoResponder rule", "-",
                         "[Process]", "(No process information for this session)", "-",
                         "[Sessions]", "Export selected...", "Export visible...", "Delete selected", "Delete unselected", "-",
                         "Sort by",
@@ -257,6 +257,7 @@ namespace XMAT.Tests
                         "Manage host lists...",
                         "Edit and resend",
                         "Replay",
+                        "Create an AutoResponder rule from this session",
                         "Show only copilot-runtime.exe",
                         "Hide copilot-runtime.exe",
                         "Export selected sessions...",
@@ -269,7 +270,7 @@ namespace XMAT.Tests
                     Assert.Equal(
                         new[] { ModifierKeys.None, ModifierKeys.Shift }.Select(modifiers =>
                             new KeyGesture(Key.Delete, modifiers).GetDisplayStringForCulture(CultureInfo.CurrentUICulture)),
-                        items.Skip(9).Take(2).Select(item => item.InputGestureText));
+                        items.Skip(10).Take(2).Select(item => item.InputGestureText));
                     Assert.All(menu.Items.OfType<MenuLabel>(),
                         label => Assert.Equal(AutomationControlType.Text, Peer(label).GetAutomationControlType()));
                     Assert.Equal("Host " + Host, Peer((UIElement)menu.Items[0]).GetName());
@@ -303,7 +304,7 @@ namespace XMAT.Tests
                     Assert.Equal(new[]
                     {
                         L("HOST_LIST_ADD_BLOCK", Host), L("HOST_LIST_ADD_BYPASS", Host), "-", L("HOST_LISTS_MANAGE_MENU"), "-",
-                        L("COMPOSER_TITLE"), L("REPLAY_MENU"), "-",
+                        L("COMPOSER_TITLE"), L("REPLAY_MENU"), L("MENU_CREATE_AUTORESPONDER_RULE_NAME"), "-",
                         L("PROCESS_FILTER_SHOW_ONLY", Process), L("PROCESS_FILTER_HIDE", Process), "-",
                         L("WEBCAP_EXPORT_SELECTED"), L("WEBCAP_EXPORT_VISIBLE"), "-",
                         L("WEBCAP_DELETE_SELECTED"), L("WEBCAP_DELETE_UNSELECTED"), "-",

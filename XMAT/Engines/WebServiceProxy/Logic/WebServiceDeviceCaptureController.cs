@@ -23,6 +23,7 @@ using XMAT.Models;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
+using XMAT.Operations.Replay;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
@@ -31,7 +32,7 @@ using static XboxClient.XboxClientConnection;
 
 namespace XMAT.WebServiceCapture
 {
-    public class WebServiceDeviceCaptureController : INotifyPropertyChanged, IDeviceCaptureController
+    public partial class WebServiceDeviceCaptureController : INotifyPropertyChanged, IDeviceCaptureController
     {
         private enum CaptureDataSource
         {
@@ -738,6 +739,8 @@ namespace XMAT.WebServiceCapture
         private CaptureDataSource _captureDataSource = CaptureDataSource.ActiveTable;
         private readonly object _lockObj = new object();
         private readonly AsyncOperationTracker _captureCallbacks = new();
+        private readonly object _managedReplayRouteGate = new();
+        private ManagedReplayRouteState _managedReplayRoute;
         // The body array that each response's row holds, so an unchanged streamed prefix is stored once.
         private readonly ConditionalWeakTable<ServerResponse, byte[]> _storedResponseBodies = new();
         private readonly BatchedDispatcherQueue _uiUpdateQueue;
@@ -917,6 +920,21 @@ namespace XMAT.WebServiceCapture
             {
                 streamingProxy.AutoResponder = AutoResponder;
                 streamingProxy.WebResponseProgressAsync = WebProxy_WebResponseProgressAsync;
+                streamingProxy.RequestIntervention += (_, intervention) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease))
+                    {
+                        intervention.CaptureSucceeded = false;
+                        return;
+                    }
+                    using (lease)
+                        intervention.CaptureSucceeded = UpdateRequestInterventionRow(intervention);
+                };
+                streamingProxy.BufferedOriginResponseWritten += (_, response) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease)) return;
+                    using (lease) UpdateResponseRow(response, ended: true);
+                };
             }
             proxy.WebSocketMessage += WebProxy_WebSocketMessage;
             proxy.WebSocketClosed += WebProxy_WebSocketClosed;
@@ -1646,12 +1664,22 @@ namespace XMAT.WebServiceCapture
         public void ShowGenericProxyDetails()
         {
             // TODO: Support machine with multiple local IPs
-            IEnumerable<IPAddress> arrIPAddrs = PublicUtilities.GetMyIp4Addresses();
-            MessageWindow.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", arrIPAddrs.First().ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
+            IPAddress address = Breakpoints.Configuration.LocalTestCapture
+                ? IPAddress.Loopback
+                : PublicUtilities.GetMyIp4Addresses().First();
+            MessageWindow.Show(Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_MESSAGE", address.ToString(), Port, PublicUtilities.StorageDirectoryPath), Localization.GetLocalizedString("GENERIC_DEVICE_PROXY_INFO_CAPTION"), MessageBoxButton.OK, MessageBoxImage.Information);
         }
 
-        internal async Task StartProxyAsync(bool bShowProxyInformation)
+        internal Task StartProxyAsync(bool bShowProxyInformation) =>
+            StartProxyAsync(bShowProxyInformation, CaptureStartIntent.Unarmed);
+
+        // Breakpoint arming is explicit and fails before listener startup.
+        internal async Task StartProxyAsync(bool bShowProxyInformation, CaptureStartIntent intent)
         {
+            if (!Enum.IsDefined(intent))
+            {
+                throw new ArgumentOutOfRangeException(nameof(intent));
+            }
             if (_readOnly || HasPendingPort)
             {
                 throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_PORT_PENDING_START"));
@@ -1664,24 +1692,138 @@ namespace XMAT.WebServiceCapture
             {
                 throw new InvalidOperationException(PortStatus);
             }
-            await StartProxyCoreAsync(bShowProxyInformation, Port);
+            await StartProxyCoreAsync(bShowProxyInformation, Port, intent);
         }
 
-        private async Task StartProxyCoreAsync(bool bShowProxyInformation, UInt16 port)
+        // Callers hold the lifecycle-owned lease until replay ends; stop or rebind cancels it.
+        internal ManagedReplayRouteLease AcquireManagedReplayRoute()
+        {
+            lock (_managedReplayRouteGate)
+            {
+                return _managedReplayRoute?.Acquire();
+            }
+        }
+
+        internal bool TryGetManagedReplayRoute(out ManagedReplayRouteDescriptor descriptor)
+        {
+            lock (_managedReplayRouteGate)
+            {
+                if (_managedReplayRoute is { IsCurrent: true } route)
+                {
+                    descriptor = new(
+                        route.CaptureId,
+                        route.RunId,
+                        route.Proxy.ToString(),
+                        route.ListenAddress.ToString());
+                    return true;
+                }
+            }
+
+            descriptor = null;
+            return false;
+        }
+
+        private void PublishManagedReplayRoute()
+        {
+            if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||
+                proxy.ListenAddress is not IPAddress listen || ManagedReplayRouteHost(listen) is not string host ||
+                !ReplayProxy.TryParse($"http://{host}:{Port}", out ReplayProxy endpoint))
+            {
+                return;
+            }
+
+            var route = new ManagedReplayRouteState(_sourceId, proxy.RunId, endpoint, listen);
+            ManagedReplayRouteState previous;
+            lock (_managedReplayRouteGate)
+            {
+                previous = _managedReplayRoute;
+                _managedReplayRoute = route;
+            }
+
+            previous?.Invalidate();
+        }
+
+        // Wildcards map to IPv4 loopback; specific non-loopback listeners have no managed route.
+        private static string ManagedReplayRouteHost(IPAddress listen)
+        {
+            IPAddress address = listen.IsIPv4MappedToIPv6 ? listen.MapToIPv4() : listen;
+            if (address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any))
+            {
+                return "127.0.0.1";
+            }
+
+            if (!IPAddress.IsLoopback(address))
+            {
+                return null;
+            }
+
+            return address.Equals(IPAddress.IPv6Loopback) ? "[::1]" : address.ToString();
+        }
+
+        private void InvalidateManagedReplayRoute()
+        {
+            ManagedReplayRouteState route;
+            lock (_managedReplayRouteGate)
+            {
+                route = _managedReplayRoute;
+                _managedReplayRoute = null;
+            }
+
+            route?.Invalidate();
+        }
+
+        private async Task StartProxyCoreAsync(
+            bool bShowProxyInformation, UInt16 port, CaptureStartIntent intent = CaptureStartIntent.Unarmed)
+        {
+            // The breakpoint configuration stays as this start read it until the start ends.
+            _startingProxy = true;
+            try
+            {
+                await StartListeningAsync(port, intent);
+            }
+            finally
+            {
+                _startingProxy = false;
+            }
+
+            if (bShowProxyInformation)
+            {
+                ShowGenericProxyDetails();
+            }
+        }
+
+        private async Task StartListeningAsync(UInt16 port, CaptureStartIntent intent)
         {
             if (_failedStartCleanupPending)
             {
                 // The last start failed while its proxy was still stopping; finish that cleanup first.
                 await StopProxyAsync();
             }
+            if (_breakpointRun != null)
+            {
+                // The last stop has not finished ending its breakpoint run.
+                throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
+            }
+
+            BreakpointConfiguration breakpoints = Breakpoints.Configuration;
+            bool arm = intent == CaptureStartIntent.ArmBreakpoints;
+            if (arm && !(SupportsBreakpoints && breakpoints.CanArm))
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
+            }
 
             InitializeProxy();
+            if (arm && _webProxy is not WebServiceProxy)
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
+            }
             var options = new WebServiceProxyOptions
             {
                 LogFilePath = $"{DeviceName.Replace(" ", "")}-wspe.log",
                 Port = port,
                 Shaping = Shaping,
                 BodyTimeoutSeconds = BodyTimeoutSeconds,
+                ListenAddress = breakpoints.LocalTestCapture ? IPAddress.Loopback : null,
             };
 
             _captureCallbacks.StartAccepting();
@@ -1696,6 +1838,13 @@ namespace XMAT.WebServiceCapture
             }
             _captureCallbackCancellationTokenSource?.Dispose();
             _captureCallbackCancellationTokenSource = new CancellationTokenSource();
+            BreakpointRun run = null;
+            if (arm)
+            {
+                run = _breakpointRun = new BreakpointRun(breakpoints.Target, RevokeAsync);
+                options.RequestBreakpoints = run.Queue;
+                options.BreakpointCaptureEnding = run.Ending.Token;
+            }
             try
             {
                 await _webProxy.StartProxyAsync(
@@ -1708,11 +1857,12 @@ namespace XMAT.WebServiceCapture
                 throw;
             }
 
+            // Publish before announcing start so an observer-triggered stop can withdraw it.
+            PublishManagedReplayRoute();
             IsRunning = true;
-
-            if (bShowProxyInformation)
+            if (run != null)
             {
-                ShowGenericProxyDetails();
+                ArmBreakpointRun(run, port);
             }
         }
 
@@ -1724,6 +1874,8 @@ namespace XMAT.WebServiceCapture
         // start runs first) finishes the cleanup.
         private async Task CleanUpAfterFailedStartAsync()
         {
+            // First, so an armed run takes no pause or decision while its proxy stops.
+            await RevokeBreakpointRunAsync();
             if (await TryStopProxyAfterFailedStartAsync())
             {
                 var callbacksDrained = _captureCallbacks.StopAcceptingAndWaitAsync();
@@ -1735,6 +1887,7 @@ namespace XMAT.WebServiceCapture
                     "drain capture callbacks");
                 await TryCleanupStepAsync(() => _uiUpdateQueue.CompleteAndDrainAsync(), "drain the UI queue");
                 DisposeCaptureCallbackCancellation();
+                await FinishBreakpointRunAsync();
             }
             else
             {
@@ -1958,8 +2111,11 @@ namespace XMAT.WebServiceCapture
         internal async Task StopProxyAsync(
             IProgress<WebProxyStopProgress> progress = null)
         {
+            InvalidateManagedReplayRoute();
+            await RevokeBreakpointRunAsync();
             if (_webProxy == null)
             {
+                await FinishBreakpointRunAsync();
                 IsRunning = false;
                 return;
             }
@@ -2067,6 +2223,7 @@ namespace XMAT.WebServiceCapture
                 $"Capture UI updates drained in {uiDrainStopwatch.Elapsed}.");
 
             DisposeCaptureCallbackCancellation();
+            await FinishBreakpointRunAsync();
             _failedStartCleanupPending = false;
             IsRunning = false;
             if (resolver != null && runId != Guid.Empty)
@@ -2883,7 +3040,7 @@ namespace XMAT.WebServiceCapture
                         scriptResult == ScriptPolicyResult.FailedOpen ||
                         scriptParameters.Continue;
                     cancellationToken.ThrowIfCancellationRequested();
-                    UpdateResponseRow(responseEvent, ended: true);
+                    if (!responseEvent.DeferCaptureUntilWrite) UpdateResponseRow(responseEvent, ended: true);
                     return sendResponse;
                 },
                 requestCancellation);
@@ -3039,6 +3196,9 @@ namespace XMAT.WebServiceCapture
                     response.FirstLineAndHeaders),
                 new FieldValue<string>(WebProxyCaptureSchema.ResponseTrailers, response.Trailers.ToString()),
                 new FieldValue<long>(WebProxyCaptureSchema.ResponseBodyTruncatedAt, response.CaptureTruncatedAt),
+                new FieldValue<string>(
+                    WebProxyCaptureSchema.ResponseInterventionField,
+                    responseEvent.CaptureIntervention.ToStoredValue()),
             };
             if (!_storedResponseBodies.TryGetValue(response, out byte[] stored) || !ReferenceEquals(stored, body))
             {
@@ -3064,6 +3224,35 @@ namespace XMAT.WebServiceCapture
                     _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
                 }
             }
+        }
+
+        private bool UpdateRequestInterventionRow(RequestInterventionEventArgs intervention)
+        {
+            if (!TryFindCaptureRow(intervention.ProcessContext, intervention.Request, out CaptureRowKey key))
+            {
+                LogWarning("Why XMAT ended a request could not be recorded because its captured request row is missing.");
+                return false;
+            }
+            string value = intervention.Intervention.ToStoredValue();
+            if (string.IsNullOrEmpty(value))
+            {
+                LogWarning("Why XMAT ended a request could not be recorded because the reason is invalid.");
+                return false;
+            }
+            if (!TryUpdateCaptureRecord(
+                    intervention.ProcessContext,
+                    key,
+                    () => _dataTable.UpdateRow(
+                        key.RowId,
+                        new FieldValue<string>(WebProxyCaptureSchema.ResponseInterventionField, value))))
+            {
+                LogWarning("Why XMAT ended a request could not be recorded in the capture.");
+                return false;
+            }
+            IDataRecord updatedRecord = DataRecordFromRow(key.RowId);
+            if (updatedRecord != null)
+                _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
+            return true;
         }
 
         private void LogWarning(string message)

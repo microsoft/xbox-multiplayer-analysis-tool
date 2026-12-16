@@ -190,6 +190,7 @@ namespace XMAT.Tests
         [InlineData("ResponseTrailers INTEGER")]
         [InlineData("ResponseBodyTruncatedAt TEXT")]
         [InlineData("ResponseBodyTruncatedAt")]
+        [InlineData("ResponseIntervention INTEGER")]
         [InlineData("HeadersUninspectable TEXT")]
         [InlineData("HeadersUninspectable")]
         public void Preflight_RejectsMistypedKnownOptionalResponseAndHeaderColumns(string wrongDeclaration)

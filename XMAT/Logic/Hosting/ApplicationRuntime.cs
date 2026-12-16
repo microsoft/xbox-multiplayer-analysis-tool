@@ -11,6 +11,7 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using XMAT.AgentAccess;
 using XMAT.AgentConnection;
+using XMAT.Logic.Replay;
 using XMAT.Models;
 using XMAT.NetworkTrace;
 using XMAT.NetworkTraceCaptureAnalysis;
@@ -39,6 +40,7 @@ namespace XMAT.Hosting
         private IDisposable _dispatchBinding;
         private ApplicationCaptureSessions _captureSessions;
         private AgentAccessHost _host;
+        private ManagedReplayRouteBroker _managedReplayRouteBroker;
         private AgentInstanceRecord _lastQueuedRecord;
         private Task _publishing = Task.CompletedTask;
         private Task _disposing;
@@ -132,6 +134,7 @@ namespace XMAT.Hosting
             _host.Changed += OnHostChanged;
             _host.MarkReady();
             await _host.SynchronizePolicyAsync();
+            StartManagedReplayRouteBroker();
             State = ApplicationRuntimeState.Ready;
             await PublishStateAsync();
         }
@@ -226,6 +229,7 @@ namespace XMAT.Hosting
 
         private async Task DisposeCoreAsync()
         {
+            await StopManagedReplayRouteBrokerAsync();
             State = ApplicationRuntimeState.Stopping;
             await PublishAndReportAsync();
             if (_host != null)
@@ -283,6 +287,7 @@ namespace XMAT.Hosting
                 Model.AgentAccess.ResumeRequests();
                 await Model.AgentAccess.SynchronizePolicyAsync();
             }
+            StartManagedReplayRouteBroker();
             State = ApplicationRuntimeState.Ready;
             if (_host != null)
             {
@@ -290,6 +295,28 @@ namespace XMAT.Hosting
                 _host.Changed += OnHostChanged;
             }
             await PublishAndReportAsync();
+        }
+
+        private void StartManagedReplayRouteBroker()
+        {
+            if (Mode != ApplicationHostMode.Desktop || _managedReplayRouteBroker != null)
+            {
+                return;
+            }
+
+            var broker = new ManagedReplayRouteBroker(InstanceId, _dispatcher, Model);
+            broker.Start();
+            _managedReplayRouteBroker = broker;
+        }
+
+        private async Task StopManagedReplayRouteBrokerAsync()
+        {
+            ManagedReplayRouteBroker broker = _managedReplayRouteBroker;
+            _managedReplayRouteBroker = null;
+            if (broker != null)
+            {
+                await broker.DisposeAsync();
+            }
         }
     }
 }

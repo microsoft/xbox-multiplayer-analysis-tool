@@ -11,7 +11,9 @@ using XMAT.AgentAccess;
 using XMAT.ApplicationServices;
 using XMAT.Models;
 using XMAT.NetworkTrace;
+using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -533,6 +535,194 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void SetRunning_PassesOnlyAnExplicitArmIntentToTheAdapter()
+        {
+            _application.Run(owner =>
+            {
+                var model = new CaptureAppModel();
+                var target = new Context();
+                model.CaptureDeviceContexts.Add(target);
+                var adapter = new Adapter(target.Controller);
+                var operations = Create(model, adapter);
+
+                Assert.True(Complete(operations.SetRunningAsync(target, true)).Changed);
+                Assert.Equal(CaptureStartIntent.Unarmed, adapter.StartIntent);
+                Assert.True(Complete(operations.SetRunningAsync(target, false)).Changed);
+                Assert.True(Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Changed);
+                Assert.Equal(CaptureStartIntent.ArmBreakpoints, adapter.StartIntent);
+                Assert.True(Complete(operations.SetRunningAsync(target, false)).Changed);
+
+                Assert.Throws<ArgumentOutOfRangeException>(() => { _ = operations.SetRunningAsync(target, (CaptureStartIntent)7); });
+                Assert.Equal(2, adapter.StartCount);
+                Assert.False(model.IsCaptureDataOperationRunning);
+            });
+        }
+
+        [Fact]
+        public void SetRunning_HeadlessHostRefusesToArmBecauseNobodyCanDecideAPause()
+        {
+            _application.Run(_ =>
+            {
+                using var directory = new CliTestDirectory();
+                var model = new CaptureAppModel();
+                model.ConfigureAgentPolicy(
+                    new AgentAccessPolicyService(new(Path.Join(directory.Root, "policy.json"))), headless: true);
+                var target = new Context();
+                model.CaptureDeviceContexts.Add(target);
+                var adapter = new Adapter(target.Controller);
+                var operations = Create(model, adapter);
+
+                Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                    Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Failure);
+                Assert.Equal(0, adapter.StartCount);
+                Assert.False(target.Controller.IsRunning);
+                Assert.False(model.IsCaptureDataOperationRunning);
+
+                // An unarmed start of the same headless host still runs.
+                Assert.True(Complete(operations.SetRunningAsync(target, true)).Changed);
+                Assert.Equal(CaptureStartIntent.Unarmed, adapter.StartIntent);
+                Assert.True(Complete(operations.SetRunningAsync(target, false)).Changed);
+            });
+        }
+
+        [Fact]
+        public void TraceAdapter_HasNoBreakpointsToArm()
+        {
+            _application.Run(_ =>
+            {
+                var model = new CaptureAppModel();
+                using var database = CaptureInvestigationTestData.NetworkDatabase();
+                var controller = new NetworkTraceCaptureController("Test trace", DeviceType.LocalPC, new FakeTraceEngineFactory());
+                controller.Initialize(database.TableByName(NetworkTraceCaptureMethod.TableName));
+                var target = new LiveContext(controller, CaptureType.NetworkTrace, DeviceType.LocalPC);
+                model.CaptureDeviceContexts.Add(target);
+
+                Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                    Complete(model.CaptureOperations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Failure);
+                Assert.Null(controller._networkTraceEngine);
+                Assert.False(model.IsCaptureDataOperationRunning);
+            });
+        }
+
+        [Fact]
+        public void ProxyAdapter_ArmsOnlyAStoppedCaptureWhoseProxyCanPause()
+        {
+            _application.Run(_ =>
+            {
+                var model = new CaptureAppModel();
+                var proxy = new RecordingProxy();
+                var controller = new WebServiceDeviceCaptureController(
+                    "Test manual proxy", DeviceType.GenericProxyDevice, false,
+                    new ProxyPortPool(), proxyFactory: () => proxy);
+                var target = new LiveContext(controller, CaptureType.WebProxy, DeviceType.GenericProxyDevice);
+                model.CaptureDeviceContexts.Add(target);
+                controller.Initialize();
+                var operations = model.CaptureOperations;
+
+                // Nothing is set up to pause.
+                Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                    Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Failure);
+
+                // Set up, but this proxy cannot pause, so the start fails before it listens.
+                controller.ApplyBreakpointConfiguration(Pausing);
+                var refused = Assert.Throws<CapturePrerequisiteException>(() =>
+                    Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)));
+                Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable, refused.Failure);
+                Assert.Equal(0, proxy.StartCount);
+                Assert.False(controller.IsRunning);
+                Assert.False(controller.IsTransitioning);
+                Assert.False(model.IsCaptureDataOperationRunning);
+                Assert.False(model.CaptureCatalog.DescribeTarget(target).RecoveryRequired);
+
+                // A standalone operator stands in for an armed run, which this recording proxy never creates.
+                var queue = new BreakpointCoordinator(Pausing.Target);
+                var run = new BreakpointOperator(queue);
+                try
+                {
+                    // A running capture cannot be armed after the fact.
+                    Assert.True(Complete(operations.SetRunningAsync(target, true)).Changed);
+                    Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                        Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Failure);
+
+                    // Asking an armed run to arm changes nothing, and a revoked run is not armed again.
+                    controller.Breakpoints.BeginRun(run, $"127.0.0.1:{controller.Port}");
+                    var armed = Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints));
+                    Assert.True(armed.Succeeded);
+                    Assert.False(armed.Changed);
+                    controller.Breakpoints.MarkRevoked(run.Generation);
+                    Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                        Complete(operations.SetRunningAsync(target, CaptureStartIntent.ArmBreakpoints)).Failure);
+                    Assert.Equal(1, proxy.StartCount);
+                }
+                finally
+                {
+                    controller.Breakpoints.EndRun(run.Generation);
+                    Assert.True(Complete(operations.SetRunningAsync(target, false)).Succeeded);
+                    Finish(run.DisposeAsync().AsTask());
+                    Finish(queue.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void BreakpointConfiguration_CommitsOnceAndOnlyWhileAWritableGenericProxyCaptureIsStopped()
+        {
+            _application.Run(_ =>
+            {
+                var model = new CaptureAppModel();
+                var proxy = new RecordingProxy();
+                var controller = new WebServiceDeviceCaptureController(
+                    "Test manual proxy", DeviceType.GenericProxyDevice, false,
+                    new ProxyPortPool(), proxyFactory: () => proxy);
+                var target = new LiveContext(controller, CaptureType.WebProxy, DeviceType.GenericProxyDevice);
+                model.CaptureDeviceContexts.Add(target);
+                controller.Initialize();
+                var changes = new List<string>();
+                controller.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+                long Revision() => model.CaptureCatalog.DescribeTarget(target).Revision;
+                var revision = Revision();
+
+                controller.ApplyBreakpointConfiguration(Pausing);
+                controller.ApplyBreakpointConfiguration(Pausing with { });
+                Assert.Equal([WebServiceDeviceCaptureController.BreakpointConfigurationChanged], changes);
+                Assert.Equal(revision + 1, Revision());
+                Assert.Same(Pausing, controller.Breakpoints.Configuration);
+
+                Assert.Throws<ArgumentNullException>(() => controller.ApplyBreakpointConfiguration(null));
+                Assert.Throws<ArgumentException>(() =>
+                    controller.ApplyBreakpointConfiguration(Pausing with { LocalTestCapture = false }));
+                Assert.Throws<ArgumentException>(() => controller.ApplyBreakpointConfiguration(Pausing with { Target = null }));
+                Assert.True(Complete(model.CaptureOperations.SetRunningAsync(target, true)).Changed);
+                try
+                {
+                    Assert.Throws<InvalidOperationException>(() =>
+                        controller.ApplyBreakpointConfiguration(BreakpointConfiguration.None));
+                }
+                finally
+                {
+                    Assert.True(Complete(model.CaptureOperations.SetRunningAsync(target, false)).Succeeded);
+                }
+                Assert.Same(Pausing, controller.Breakpoints.Configuration);
+                Assert.Single(changes, name => name == WebServiceDeviceCaptureController.BreakpointConfigurationChanged);
+
+                // Imported captures and the captures of other devices never pause.
+                foreach (var other in new[]
+                {
+                    new WebServiceDeviceCaptureController("Imported", DeviceType.GenericProxyDevice, true, new ProxyPortPool()),
+                    new WebServiceDeviceCaptureController("This PC", DeviceType.LocalPC, false, new ProxyPortPool()),
+                })
+                {
+                    Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable,
+                        Assert.Throws<CapturePrerequisiteException>(() => other.ApplyBreakpointConfiguration(Pausing)).Failure);
+                    Assert.Same(BreakpointConfiguration.None, other.Breakpoints.Configuration);
+                }
+            });
+        }
+
+        private static readonly BreakpointConfiguration Pausing =
+            new(true, true, BreakpointTarget.Create("http://127.0.0.1:9/never", BreakpointStage.Request, "target"));
+
         private static CaptureOperations Create(CaptureAppModel model, Adapter adapter) =>
             new(model, Dispatcher.CurrentDispatcher, _ => adapter);
 
@@ -611,16 +801,18 @@ namespace XMAT.Tests
             internal int TransitionCount { get; private set; }
             internal int CompletedTransitions { get; private set; }
             internal bool RanOnDispatcher { get; private set; }
-            public CaptureOperationFailure GetAvailability(bool running) => Failure;
+            internal CaptureStartIntent? StartIntent { get; private set; }
+            public CaptureOperationFailure GetAvailability(bool running, CaptureStartIntent intent) => Failure;
             public IDisposable BeginTransition(bool running)
             {
                 TransitionCount++;
                 return new Transition(() => CompletedTransitions++);
             }
-            public async Task StartAsync()
+            public async Task StartAsync(CaptureStartIntent intent)
             {
                 RanOnDispatcher = System.Windows.Application.Current.Dispatcher.CheckAccess();
                 StartCount++;
+                StartIntent = intent;
                 await StartAction();
                 controller.SetRunning(true);
             }

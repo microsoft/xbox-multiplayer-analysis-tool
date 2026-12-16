@@ -121,6 +121,11 @@ namespace XMAT.Cli
                     writer.WriteEndObject();
                 }
 
+                if (report.AutoResponder != null)
+                {
+                    WriteAutoResponder(writer, report.AutoResponder);
+                }
+
                 if (report.Commands != null)
                 {
                     WriteCommands(writer, report.Commands);
@@ -129,6 +134,21 @@ namespace XMAT.Cli
                 {
                     writer.WritePropertyName("agent");
                     report.Agent.Value.WriteTo(writer);
+                }
+
+                if (report.ManagedReplayRoutes != null)
+                {
+                    writer.WriteStartArray("managedReplayRoutes");
+                    foreach (ManagedReplayRouteInfo route in report.ManagedReplayRoutes)
+                    {
+                        writer.WriteStartObject();
+                        writer.WriteString("instanceId", route.InstanceId);
+                        writer.WriteString("captureId", route.CaptureId);
+                        writer.WriteString("runId", route.RunId);
+                        writer.WriteString("proxyUrl", route.ProxyUrl);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
                 }
 
                 writer.WriteStartArray("artifacts");
@@ -488,6 +508,8 @@ namespace XMAT.Cli
             writer.WriteBoolean("allowConnectTo", options.AllowConnectTo);
             writer.WriteBoolean("proxy", options.Proxy != null);
             writer.WriteBoolean("allowProxy", options.AllowProxy);
+            writer.WriteBoolean("managedProxy", options.ManagedProxyCaptureId.HasValue);
+            writer.WriteBoolean("allowManagedProxy", options.AllowManagedProxy);
             writer.WriteBoolean("clientCertificate", options.ClientCertificate != null);
             writer.WriteBoolean("allowClientCertificate", options.AllowClientCertificate != null);
             writer.WriteBoolean("windowsAuth", options.WindowsAuth);
@@ -499,6 +521,16 @@ namespace XMAT.Cli
             writer.WriteBoolean("allowRaw", options.AllowRaw);
             writer.WriteBoolean("fixContentLength", options.FixContentLength);
             writer.WriteEndObject();
+
+            if (replay.ManagedProxyRoute != null)
+            {
+                writer.WriteStartObject("managedProxyRoute");
+                writer.WriteString("instanceId", replay.ManagedProxyRoute.InstanceId);
+                writer.WriteString("captureId", replay.ManagedProxyRoute.CaptureId);
+                writer.WriteString("runId", replay.ManagedProxyRoute.RunId);
+                writer.WriteString("proxyUrl", replay.ManagedProxyRoute.ProxyUrl);
+                writer.WriteEndObject();
+            }
 
             writer.WriteStartArray("replays");
             foreach (ReplayItemResult item in replay.Items)
@@ -890,6 +922,61 @@ namespace XMAT.Cli
                 "valuesChanged",
                 report.Counts.ValuesChanged);
             writer.WriteEndObject();
+        }
+
+        private static void WriteAutoResponder(Utf8JsonWriter writer, CliAutoResponderReport report)
+        {
+            writer.WriteStartObject("autoResponder");
+            writer.WriteString("operation", report.Operation);
+            if (report.Result == null)
+            {
+                writer.WriteNull("ruleCount");
+                writer.WriteNull("matchedRuleIndex");
+                writer.WriteNull("responseStatus");
+                writer.WriteNull("action");
+            }
+            else
+            {
+                writer.WriteNumber("ruleCount", report.Result.RuleCount);
+                WriteNullableNumber(writer, "matchedRuleIndex", report.Result.MatchedRuleIndex);
+                WriteNullableNumber(writer, "responseStatus", report.Result.ResponseStatus);
+                WriteNullableString(writer, "action", report.Result.Action);
+                if (report.Result.Sessions is { } sessions)
+                {
+                    writer.WriteStartArray("sessions");
+                    foreach (var session in sessions)
+                    {
+                        writer.WriteStartObject();
+                        WriteNullableNumber(writer, "matchedRuleIndex", session.MatchedRuleIndex);
+                        WriteNullableNumber(writer, "responseStatus", session.ResponseStatus);
+                        WriteNullableString(writer, "action", session.Action);
+                        writer.WriteEndObject();
+                    }
+                    writer.WriteEndArray();
+                }
+            }
+
+            writer.WriteEndObject();
+        }
+
+        private static void WriteNullableString(Utf8JsonWriter writer, string name, string value)
+        {
+            if (value is null)
+                writer.WriteNull(name);
+            else
+                writer.WriteString(name, value);
+        }
+
+        private static void WriteNullableNumber(Utf8JsonWriter writer, string name, int? value)
+        {
+            if (value is int number)
+            {
+                writer.WriteNumber(name, number);
+            }
+            else
+            {
+                writer.WriteNull(name);
+            }
         }
 
         private static void WriteDoctor(Utf8JsonWriter writer, CliDoctorReport doctor)

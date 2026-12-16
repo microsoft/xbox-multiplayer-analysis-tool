@@ -30,9 +30,11 @@ xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat 
             [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]...
             [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS]
             [--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL]
+            [--managed-proxy CAPTURE_ID --allow-managed-proxy]
             [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN]
             [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text]
             [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
+xmat replay-routes [--instance ID]
 xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw]
              [--fix-content-length] [--sequence START-END] [--method METHOD]
              [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body]
@@ -41,6 +43,7 @@ xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out 
              [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT]
              [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods]
              [--allow-origin-change] [--allow-connect-to] [--allow-proxy]
+             [--managed-proxy CAPTURE_ID --allow-managed-proxy]
 xmat save-request INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--device ID] [--method METHOD]
                   [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE]
                   [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
@@ -52,7 +55,7 @@ xmat curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--in
           [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
           [--unconditional] [--http-version auto|1.1] [--allow-origin-change] [--accept-stored-text]
           [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
-xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE]
+xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE]
              [--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N]
              [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]
 xmat doctor --for analyze
@@ -137,17 +140,72 @@ connections; `broken` rejects only new connections, while `disconnect` also abor
 The GUI and CLI share profile validation and the shaping operation; GUI preferences are never CLI defaults.
 `analyze` and `export` preserve the recorded conditions without activating them, including sanitized SAZ export.
 
+`--autoresponder RULES_FILE` loads the existing ordered AutoResponder rule JSON using the same strict, 4 MiB-bounded
+loader as `autoresponder validate`. All rules are staged before the capture listener starts; an unreadable or invalid
+file fails without opening the listener or publishing a capture. Matching requests execute their configured action
+and are recorded in the capture; response actions return the configured mock, `drop` closes without a response,
+and `reset` resets the connection or request stream.
+Unmatched requests continue to the origin unless a version 2 or 3 file explicitly sets
+`"unmatched": "local404"`; then XMAT returns an empty 404 without contacting the origin. Offline `autoresponder test`
+reports a null `matchedRuleIndex` in either case: `action` is `local404` and `responseStatus` is 404 for a local miss;
+`action` is `passthrough` and `responseStatus` is null for passthrough. Rule actions `drop` and `reset` report their
+matched index and action with a null response status.
+The terminal capture actions apply to intercepted HTTP/1.1 and HTTP/2 requests; no HTTP/3 Drop/Reset behavior is guaranteed.
+Use `xmat autoresponder test RULES_FILE --saz INPUT.saz` instead of `--url` to test the archived methods and URLs
+in frame order. The `autoResponder.sessions` array reports only the first matching rule's one-based index, action and
+predicted status for each request. It evaluates rules, not capture policies or origin responses. Nothing is sent,
+saved or activated. Both inputs must be local files; the archive limits are 128 sessions, 8 MiB on disk and in
+total expanded data, and 2 MiB per entry. Invalid or unsupported input fails the whole test with no partial results.
+Only intercepted traffic is eligible:
+without `--root-pfx`, HTTPS/WSS CONNECT traffic remains opaque and cannot match rules. The foreground command does
+not load GUI scripts or GUI policy state. Use synthetic data and trusted local endpoints when testing.
+
+For a human-operated request breakpoint, start `xmat capture` in a local terminal with
+`--break-request http://127.0.0.1:8000/sample` in addition to the required capture options. Configure your test
+client to use the proxy. This matches the exact URL (any method except CONNECT); use a literal loopback IP, no
+credentials, query or fragment, and a loopback listener. Intercepted HTTP/1.1 and HTTP/2 are eligible;
+opaque TLS, WebSockets, native HTTP/3, policy vetoes and AutoResponder responses are not.
+
+The terminal shows a pause ID, request number and body byte count, not the URL, headers or body. Type
+`resume ID` to forward the unchanged request **once**, or `abort ID` to return a local 403. The ID is valid for
+that pause only. After 30 seconds XMAT returns a local 504. At 50 outstanding pauses or the 32 MiB retained-message
+budget it returns a local 503 rather than silently forwarding. The capture records these local replies as
+`breakpoint-aborted`, `breakpoint-expired` or `breakpoint-limit`. Other URLs still follow normal capture policy.
+EOF (Ctrl+Z or Ctrl+D), Ctrl+C, or failure to write a required terminal notice cancels capture and publishes
+nothing. Normal duration expiry saves the capture but immediately invalidates pending decisions; it does not
+release pending requests. When the capture ends, XMAT closes each paused request without a reply and forwards none
+of them. Some clients resend such a request by themselves, usually one without a body, so treat a resend as a new
+request. Redirected input or standard error is refused before listening.
+This command does not edit traffic or expose an agent control endpoint.
+
+To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` in place
+of `--break-request URL`. Rules run first. XMAT pauses a matching local reply (including a configured
+local 404) before writing its headers or body. `resume ID` sends the mock unchanged; `abort ID` sends
+an empty 403 instead. Neither contacts the origin. A rule miss configured for passthrough **can contact
+the origin** and is not paused. The terminal, exact URL, lifetime and queue limits are the same.
+
+Use `--break-origin-response URL` to pause a **buffered origin reply** after response policy accepts it but
+before XMAT writes its final headers. **The origin already received the request; abort does not undo it.**
+Resume writes the accepted reply; abort replaces it with an empty local 403. Timeout and saturation send the
+same local errors as request breakpoints. XMAT records the reply after a successful local write, not proof of
+receipt by the client. Stopping while paused closes the request without a reply although the origin already
+received it; a client that resends it can make the origin receive it again. Streams (including bodies over
+the capture limit), mocks, opaque tunnels, WebSockets and native HTTP/3 are not paused. Choose one breakpoint mode.
+
 Capture failures use stable codes and never echo paths or values:
 
 | Code | Exit | Meaning |
 |---|---|---|
 | `cli.output.exists`, `capture.output.exists` | 5 | `--out` already exists |
+| `capture.breakpoint.terminal-required` | 2 | A breakpoint lacks interactive local input or standard error |
 | `capture.output.locked` | 5 | Another program locked `--out` while publishing |
 | `cli.output.parent-missing`, `capture.output.parent-missing` | 2 / 3 | The folder that should contain `--out` does not exist |
 | `capture.listen.unavailable` | 5 | `--listen`/`--port` is in use, reserved or not assigned to this PC |
 | `capture.ca.invalid` | 3 | `--root-pfx` is unreadable, expired, password-protected, or not an RSA or ECDSA CA that may sign certificates, with its private key |
 | `capture.profile.unreadable` | 3 | The `--shape-profile` file could not be read |
 | `capture.profile.invalid` | 3 | Profile JSON, values or schedule are invalid, or a change is at or after the duration |
+| `autoresponder.rules.unreadable` | 3 | The `--autoresponder` file could not be read |
+| `autoresponder.rules.invalid` | 3 | The `--autoresponder` file is invalid or exceeds 4 MiB |
 | `capture.output.unprotected` | 6 | `--out` is on storage without Windows permissions |
 | `capture.failed` | 6 | Capture failed after starting, for example a recorder limit |
 
@@ -350,8 +408,9 @@ Capture failures use stable codes and never echo paths or values:
   themselves, so treat it like the capture it came from.
 - `xmat replay` sends requests from a capture again, like Fiddler's Reissue, and `xmat compose` sends one new request,
   like Fiddler's Composer. Both send from this PC, the way the GUI's request composer does: directly, unless `--proxy`
-  names an upstream proxy, and never through the system's or the environment's proxy settings (so, unless you name
-  XMAT's own proxy, XMAT's capture, scripts and host lists do not apply and the replays are not captured), without
+names an upstream proxy or `--managed-proxy` selects a running XMAT capture route, and never through the system's or
+the environment's proxy settings (so, unless you select XMAT's own proxy, XMAT's capture, scripts and host lists do
+not apply and the replays are not captured), without
   cookies of their own, without a client certificate unless `--client-cert` names one, without answering an
   authentication challenge unless `--windows-auth` is given, without decompressing
   responses, and with Windows' certificate validation. `replay` reads
@@ -370,6 +429,14 @@ Capture failures use stable codes and never echo paths or values:
   any request, counting every selected request, including any that a range or `all` would skip; each send can
   follow up to `--follow-redirects` redirects, so with `--follow-redirects 10` a run makes at most 110,000 HTTP
   requests.
+- `xmat replay-routes` lists only active local capture-proxy routes owned by a running desktop XMAT instance. Use the
+  listed `captureId` with `--managed-proxy CAPTURE_ID --allow-managed-proxy` on `replay` or `compose` to explicitly
+  select that route. This opt-in route sends through the desktop's XMAT proxy, so its scripts, host lists and capture
+  policy apply; the replay is captured there. It uses the running proxy only while its capture remains active. A stop,
+  rebind, desktop shutdown or CLI disconnect invalidates the lease; the CLI fails closed and never falls back to direct.
+  `--managed-proxy` cannot be combined with `--proxy` or `--connect-to`. As with direct replay, captured cookies and
+  credentials are not enabled implicitly; separately consented client-certificate and Windows-auth options remain
+  explicit. Route IPC uses a separate same-user local pipe and does not add send or release actions to Agent Access.
 - xmat checks each HTTPS server's certificate as Windows does, with two limits that every send of `replay` and
   `compose` shares, Raw mode's included. Revocation is not checked (`NoCheck`), so a revoked certificate can pass when
   the rest of its validation succeeds. And no certificate is downloaded: validation never fetches an issuer certificate
@@ -1063,6 +1130,8 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Write the analysis HTML report (`analysis.html-report`) | (not available yet) | Planned (S3, XMAT-008) |
 | Analyze network traces (`analysis.network-trace`) | (not available yet) | Planned (S8b, XMAT-021) |
 | Analyze Xbox Live service calls (`analysis.xbox-live`) | `xmat analyze INPUT --out DIR [--device ID] [--fail-on findings] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...` | Supported (S1) |
+| Create disabled response rules from captured sessions or a SAZ archive (`autoresponder.rules.import-saz`) | `xmat autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]` | Supported (S10) |
+| Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test RULES_FILE --saz INPUT.saz` | Supported (S10) |
 | Export sessions as Fiddler archives (.saz) (`capture-file.export-saz`) | `xmat export INPUT --out FILE.saz` | Supported (S2) |
 | Export sessions as an XMAT capture (.xmatcap) (`capture-file.export-xmatcap`) | `xmat export INPUT --out FILE [--format xmatcap\|saz\|sanitized-saz] [--device ID] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]... [--host-mode glob\|exact] [--status VALUE]... [--method VALUE]... [--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S10) |
 | Read network traces (.etl) (`capture-file.import-etl`) | (not available yet) | Planned (S8b, XMAT-021) |
@@ -1072,13 +1141,16 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Export sessions as a sanitized Fiddler archive (`capture-file.sanitize`) | `xmat export INPUT --out FILE.saz --format sanitized-saz` | Supported (S2) |
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
-| Mock proxy responses with ordered rules (`capture.auto-responder`) | (not available yet) | Planned (S8a, XMAT-021) |
+| Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE` | Supported (S10) |
+| Pause an exact loopback mock response (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
+| Pause an exact loopback buffered origin response (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
+| Pause an exact loopback request (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |
-| Capture an explicit-proxy (generic) device (`capture.generic`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S5) |
+| Capture an explicit-proxy (generic) device (`capture.generic`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S5) |
 | Block or bypass hosts during capture (`capture.host-lists`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Capture this PC (`capture.local-pc`) | (not available yet) | Planned (S6, XMAT-021) |
-| Shape capture bandwidth and latency (`capture.network-shaping`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S8a) |
+| Shape capture bandwidth and latency (`capture.network-shaping`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S8a) |
 | Capture low-level network traces (`capture.network-trace`) | (not available yet) | Planned (S8b, XMAT-021) |
 | Filter captured sessions by client process (`capture.process-filter`) | `xmat analyze INPUT --out DIR [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...`<br>`xmat export INPUT --out FILE [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...` | Supported (S9) |
 | Stream responses and limit how much of each response body a capture keeps (`capture.response-streaming`) | (not available yet) | Planned (S8a, XMAT-021) |
@@ -1101,13 +1173,15 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Check a device's proxy status (`proxy.status`) | (not available yet) | Planned (S6, XMAT-021) |
 | Run protected read-only SQL and discover capture schemas (`query.execute`) | (not available yet) | Planned (S9, XMAT-021) |
 | Export complete or selected SQL results (`query.export`) | (not available yet) | Planned (S9, XMAT-021) |
-| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy]` | Supported (S9) |
+| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--managed-proxy CAPTURE_ID --allow-managed-proxy]` | Supported (S9) |
 | Export requests as cURL scripts for PowerShell 7, without sending them (`request.curl`) | `xmat curl INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--include-sensitive] [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
-| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
+| List active desktop capture proxy routes for explicit CLI replay (`request.managed-replay-routes`) | `xmat replay-routes [--instance ID]` | Supported (S9) |
+| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--managed-proxy CAPTURE_ID --allow-managed-proxy] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | Save requests as request files, without sending them (`request.save`) | `xmat save-request INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1\|2] [--include-sensitive] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | List, inspect, recover or clean up headless runs (`run.records`) | (not available yet) | Planned (S4, XMAT-021) |
 | Validate a capture script without running it (`script.validate`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Report navigation and analysis tabs (`view.analysis-navigation`) | (none) | GUI only. Presentation: moves between report views and tabs |
+| Breakpoint setup draft (`view.breakpoints-draft`) | (none) | GUI only. Presentation: discards setup changes that were never applied; nothing reaches the capture until Apply |
 | Capture tab order (`view.capture-tabs`) | (none) | GUI only. Presentation: changes only the order of the capture tabs |
 | Capture viewers (`view.capture-viewers`) | (none) | GUI only. Presentation: filters, timeline and the request, response, WebSocket and packet views |
 | Comfort view (`view.comfort`) | (none) | GUI only. Presentation: spacing only |

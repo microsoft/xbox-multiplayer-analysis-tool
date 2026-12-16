@@ -124,6 +124,15 @@ namespace XMAT.Cli
                 yield return "Rates are shared across this listener's connections; latency/jitter are added RTT in milliseconds.";
                 yield return "Ranges: rates 0-1000000 kbps (0 = unlimited), latency 0-10000 ms, jitter 0 to the latency.";
                 yield return "A version-1 JSON --shape-profile can schedule live changes. Do not mix it with shaping flags.";
+                yield return "--autoresponder RULES_FILE loads validated first-match mock rules before the listener starts.";
+                yield return "--break-request URL pauses requests to one exact loopback IP URL after mock rules. Requires a local";
+                yield return "terminal and loopback listener. Type resume ID or abort ID; EOF cancels capture without publishing.";
+                yield return "Only request numbers and body sizes are shown. Pauses expire after 30 seconds without forwarding.";
+                yield return "Alternatively, --break-mock-response URL pauses only replies produced by --autoresponder, before";
+                yield return "writing to the client. Resume sends the unchanged mock; a passthrough request is not paused.";
+                yield return "--break-origin-response URL instead holds a buffered origin reply after response policy. The origin";
+                yield return "already received the request: abort replaces only the reply. Streamed responses are not paused.";
+                yield return "Only intercepted traffic is matched; HTTPS inspection still requires the explicit trusted --root-pfx.";
                 yield return "Duration is 1-86400 seconds. The 120-second upload deadline can be explicitly set to 1-1800.";
                 yield return "Ctrl+C cancels and publishes nothing, like analyze/export; normal duration expiry saves the capture.";
                 yield return "Recording is bounded to 100000 sessions and 512 MiB of projected data; a limit failure publishes nothing.";
@@ -137,6 +146,14 @@ namespace XMAT.Cli
                 yield return "An empty --status=, --method= or (with --host-mode exact) --host= selects sessions without one.";
                 yield return "--match-none selects nothing, so the JSON shows the counts without writing FILE.";
                 yield return "Only your Windows account can open FILE; where that cannot be ensured, nothing is written (exit 6).";
+            }
+            else if (command.Name == CliCommands.AutoResponder)
+            {
+                yield return string.Empty;
+                yield return "These offline commands do not enable rules, start a listener, or send network requests.";
+                yield return "import-saz previews a local archive without writing. --out FILE --include-sensitive saves disabled rules in a new private file.";
+                yield return "The test reports only whether the first rule matched and its response status; it never echoes the URL or rule contents.";
+                yield return "test RULES_FILE --saz INPUT.saz reports one match result per archived HTTP request, in frame order.";
             }
         }
     }

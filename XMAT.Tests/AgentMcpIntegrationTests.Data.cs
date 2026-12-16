@@ -6,15 +6,134 @@ using System.Text;
 using System.Text.Json;
 using System.Windows.Threading;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using XMAT.AgentAccess;
 using XMAT.Models;
 using XMAT.NetworkTraceCaptureAnalysis;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Cli;
+using XMAT.Tests.Proxy;
+using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.Tests
 {
     public partial class AgentMcpIntegrationTests
     {
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, true)]
+        public void AutoResponderPreviewUsesOfflineRulesAndOnlyOwnedSummaryFields(bool headless, bool fullControl)
+        {
+            _application.Run(_ =>
+            {
+                using var directory = new CliTestDirectory();
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                CaptureInvestigationTestData.AddWeb(database, 1, host: "127.0.0.1");
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var policy = new AgentAccessPolicyService(new(Path.Join(directory.Root, "policy.json")));
+                model.ConfigureAgentPolicy(policy, headless);
+                var host = model.AgentAccess;
+                var origin = Complete(LoopbackOrigin.StartAsync());
+                McpClient client = null, other = null;
+                try
+                {
+                    Complete(policy.SaveAsync(new()
+                    {
+                        Enabled = true,
+                        Actions = fullControl ? AgentActionAccess.FullControl : AgentActionAccess.InspectAndExport,
+                        DataSharing = fullControl ? AgentDataSharing.Complete : AgentDataSharing.Redacted,
+                    }, 0));
+                    host.MarkReady();
+                    Finish(host.SynchronizePolicyAsync());
+                    client = Complete(Connect(host));
+                    var info = Payload(Complete(client.CallToolAsync("xmat_get_session").AsTask()));
+                    Assert.Equal(headless ? "headless" : "desktop", info.GetProperty("hostMode").GetString());
+                    var owner = host.FindSession(host.Runtime.GetSessions().Single().Id);
+                    const string tool = "xmat_preview_autoresponder";
+                    var schema = Complete(client.ListToolsAsync().AsTask()).Single(item => item.Name == tool).ProtocolTool;
+                    Assert.True(schema.Annotations.ReadOnlyHint);
+                    Assert.False(schema.Annotations.OpenWorldHint);
+                    string url = origin.Url("/offline-preview-canary");
+                    var drafts = new[] { new AgentPreviewRule(url, "GET", 502, Enabled: false),
+                        new AgentPreviewRule(url, "GET", 429), new AgentPreviewRule(url, "*", 503) };
+                    var args = new Dictionary<string, object> { ["rules"] = drafts, ["url"] = url, ["method"] = "GET" };
+                    JsonElement Preview(McpClient connection)
+                    {
+                        var response = Complete(connection.CallToolAsync(tool, args).AsTask());
+                        var content = Payload(response);
+                        var text = string.Join("", response.Content.OfType<TextContentBlock>().Select(block => block.Text));
+                        Assert.DoesNotContain("offline-preview-canary", content.GetRawText() + text);
+                        Assert.DoesNotContain(CaptureInvestigationTestData.Secret, content.GetRawText() + text);
+                        return content;
+                    }
+                    var hit = Preview(client);
+                    Assert.Equal("matched", hit.GetProperty("verdict").GetString());
+                    Assert.Equal(2, hit.GetProperty("matchedRuleIndex").GetInt32());
+                    Assert.Equal(429, hit.GetProperty("responseStatus").GetInt32());
+                    Assert.Equal("respond", hit.GetProperty("action").GetString());
+                    args["rules"] = new[] { new AgentPreviewRule(url, "GET", 0, Action: AutoResponderAction.Reset) };
+                    var reset = Preview(client);
+                    Assert.Equal("reset", reset.GetProperty("action").GetString());
+                    Assert.Equal(JsonValueKind.Null, reset.GetProperty("responseStatus").ValueKind);
+                    args["rules"] = drafts;
+                    args["method"] = "POST";
+                    Assert.Equal(3, Preview(client).GetProperty("matchedRuleIndex").GetInt32());
+                    // * matches any method in a rule, but describes no request.
+                    args["method"] = "*";
+                    Assert.Equal("InvalidRequest", Preview(client).GetProperty("error").GetString());
+                    args["method"] = "POST";
+                    args["rules"] = Enumerable.Repeat(drafts[0], 33).ToArray();
+                    Assert.Equal("LimitExceeded", Preview(client).GetProperty("error").GetString());
+                    args["rules"] = new[] { new AgentPreviewRule(url, "POST", 100) };
+                    Assert.Equal("InvalidRequest", Preview(client).GetProperty("error").GetString());
+
+                    var source = Complete(host.GetSourcesAsync()).Single().Id;
+                    var result = RunData(client, host, owner, source, "WebProxy", false, "offline-preview");
+                    args["rules"] = drafts;
+                    args["resultId"] = result;
+                    args["rowOffset"] = 0;
+                    Assert.Equal("InvalidRequest", Preview(client).GetProperty("error").GetString());
+                    args.Remove("method");
+                    args.Remove("url");
+                    args["localNotFound"] = true;
+                    var unknown = Preview(client);
+                    Assert.Equal("insufficientProjectedData", unknown.GetProperty("verdict").GetString());
+                    Assert.Equal(JsonValueKind.Null, unknown.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, unknown.GetProperty("matchedRuleIndex").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, unknown.GetProperty("action").ValueKind);
+                    args["rules"] = new[] { new AgentPreviewRule(url, "POST", 429) };
+                    // No rule takes the row's method, but its unknown scheme decides whether the local 404 applies.
+                    var schemeUnknown = Preview(client);
+                    Assert.Equal("insufficientProjectedData", schemeUnknown.GetProperty("verdict").GetString());
+                    Assert.Equal(JsonValueKind.Null, schemeUnknown.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, schemeUnknown.GetProperty("action").ValueKind);
+                    args["localNotFound"] = false;
+                    var miss = Preview(client);
+                    Assert.Equal("unmatched", miss.GetProperty("verdict").GetString());
+                    Assert.Equal(JsonValueKind.Null, miss.GetProperty("responseStatus").ValueKind);
+                    Assert.Equal("passthrough", miss.GetProperty("action").GetString());
+                    args["rowOffset"] = 1;
+                    Assert.Equal("OperationNotFound", Preview(client).GetProperty("error").GetString());
+                    args["rowOffset"] = 0;
+                    other = Complete(Connect(host, "offline-preview borrower"));
+                    Assert.Equal("OperationNotFound", Preview(other).GetProperty("error").GetString());
+                    Complete(client.CallToolAsync("xmat_release_data_result", new Dictionary<string, object>
+                        { ["resultId"] = result }).AsTask());
+                    Assert.Equal("OperationNotFound", Preview(client).GetProperty("error").GetString());
+                    Assert.Empty(origin.Requests);
+                    Assert.Empty(host.Runtime.GetOwnedResources());
+                }
+                finally
+                {
+                    if (other != null) Finish(other.DisposeAsync().AsTask());
+                    if (client != null) Finish(client.DisposeAsync().AsTask());
+                    Finish(origin.DisposeAsync().AsTask());
+                    Finish(host.DisposeAsync().AsTask());
+                    Finish(policy.DisposeAsync().AsTask());
+                }
+            });
+        }
+
         [Fact]
         public void SourceSummarySearchIsFrozenBoundedConnectionOwnedAndDoesNotAuthorizeRawSql()
         {

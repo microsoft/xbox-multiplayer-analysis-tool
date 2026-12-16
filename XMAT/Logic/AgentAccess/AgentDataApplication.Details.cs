@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -29,6 +31,65 @@ namespace XMAT.AgentAccess
                 return Page(session, result, captures, offset, key, false);
             }
             catch (CaptureDataException exception) { throw DetailFailure(exception); }
+        }
+
+        // Read-only breakpoint projection omits decision IDs and request data and obeys reply limits.
+        internal async Task<JsonElement> GetBreakpointsAsync(
+            AgentSession session, Guid sourceId, Guid captureId, CancellationToken cancellationToken)
+        {
+            DemandAccepting();
+            Runtime.Demand(session, Summary(sourceId));
+            CaptureBreakpointState state;
+            try
+            {
+                state = await Investigation.GetBreakpointsAsync(sourceId, captureId, cancellationToken);
+            }
+            catch (CaptureDataException exception) { throw DetailFailure(exception); }
+            if (state == null || state.SourceId != sourceId || state.CaptureId != captureId)
+                throw new AgentAccessException(AgentAccessError.SourceChanged);
+            Runtime.Demand(session, Summary(sourceId));
+            DemandAccepting();
+
+            var limits = Runtime.GetResponseLimits(session);
+            var pending = state.Pending ?? [];
+            var size = Math.Min(limits.ResponseRows, pending.Count);
+            var result = Encode(size);
+            if (!Fits(result))
+            {
+                var lower = 0;
+                var upper = size - 1;
+                while (lower < upper)
+                {
+                    var middle = lower + ((upper - lower + 1) / 2);
+                    if (Fits(Encode(middle)))
+                        lower = middle;
+                    else
+                        upper = middle - 1;
+                }
+                result = Encode(lower);
+                if (!Fits(result))
+                    throw new AgentAccessException(AgentAccessError.LimitExceeded);
+            }
+            return result;
+
+            JsonElement Encode(int rows) => AgentJson.Encode(new
+            {
+                state.SourceId,
+                state.CaptureId,
+                state.CaptureEpoch,
+                state.Availability,
+                state.Reason,
+                state.LocalTestCapture,
+                state.Stage,
+                state.ListeningEndpoint,
+                state.Capacity,
+                state.ByteLimit,
+                state.MaximumPauseSeconds,
+                count = pending.Count,
+                truncated = rows < pending.Count,
+                pending = pending.Take(rows).ToArray()
+            });
+            bool Fits(JsonElement value) => Encoding.UTF8.GetByteCount(value.GetRawText()) <= limits.ResponseBytes - 256;
         }
 
         internal async Task<JsonElement> ReadDetailsAsync(

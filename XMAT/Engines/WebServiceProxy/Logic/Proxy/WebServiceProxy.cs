@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using XMAT.DataAbstractionLayer;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -32,6 +33,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public int BodyTimeoutSeconds { get; set; }
         public IPAddress ListenAddress { get; set; }
         public bool DisableHttp3 { get; set; }
+        internal BreakpointCoordinator RequestBreakpoints { get; set; }
+        internal CancellationToken BreakpointCaptureEnding { get; set; }
     }
 
     internal class WebServiceProxy : IWebServiceProxy
@@ -42,6 +45,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public event EventHandler<ConnectionFailureEventArgs> FailedSslConnectionRequest;
         public event EventHandler<HttpRequestEventArgs> ReceivedWebRequest;
         public event EventHandler<HttpResponseEventArgs> ReceivedWebResponse;
+        internal event EventHandler<RequestInterventionEventArgs> RequestIntervention;
+        internal event EventHandler<HttpResponseEventArgs> BufferedOriginResponseWritten;
         public event EventHandler<WebSocketOpenedEventArgs> WebSocketOpened;
         public event EventHandler<WebSocketMessageEventArgs> WebSocketMessage;
         public event EventHandler<WebSocketClosedEventArgs> WebSocketClosed;
@@ -151,14 +156,14 @@ namespace XMAT.WebServiceCapture.Proxy
             internal bool ProxyGenerated { get; }
             internal Task Completion => Volatile.Read(ref _work) ?? _completion.Task;
 
-            internal void Complete(DateTime timestamp, Action prepareResponse)
+            internal void Complete(DateTime timestamp, Action prepareResponse, bool bufferedOriginWritten = false)
             {
                 if (Interlocked.Exchange(ref _completed, 1) != 0)
                     return;
                 _prepareResponse = prepareResponse;
                 Volatile.Write(
                     ref _work,
-                    _owner.RunStreamedResponseFinalizerAsync(this, timestamp));
+                    _owner.RunStreamedResponseFinalizerAsync(this, timestamp, bufferedOriginWritten));
             }
 
             internal void PrepareResponse()
@@ -186,6 +191,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private CancellationTokenSource _streamedResponseFinalizationCancellation;
         private bool _acceptingStreamedResponseFinalizers;
         private int _port = -1;
+        private volatile ListenEndpoint _listenEndpoint;
 
         private int _availableConnectionId;
         private int _availableRequestId;
@@ -193,6 +199,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal BypassListModel BypassList { get; set; }
         internal AutoResponderRules AutoResponder { get; set; } = new();
+        internal BreakpointCoordinator RequestBreakpoints { get; private set; }
         internal ClientProcessResolver ProcessResolver { get; set; } = ClientProcessResolverHost.Shared;
         internal Guid RunId => _runId;
 
@@ -247,7 +254,23 @@ namespace XMAT.WebServiceCapture.Proxy
             _availableConnectionId = 999;
             _availableRequestId = 0;
             _runId = Guid.NewGuid();
+            _listenEndpoint = null;
             ResetStreamedResponseFinalizers();
+        }
+
+        private sealed record ListenEndpoint(IPAddress Address, int Port);
+
+        // Public listener identity is used to refuse forwarding loops.
+        internal void SetListenEndpoint(IPAddress address, int port) =>
+            _listenEndpoint = port > 0 ? new ListenEndpoint(address ?? IPAddress.Any, port) : null;
+
+        internal IPAddress ListenAddress => _listenEndpoint?.Address;
+
+        internal bool IsOwnListener(string host, int port)
+        {
+            ListenEndpoint endpoint = _listenEndpoint;
+            return endpoint != null
+                && ProxySelfTarget.IsOwnListener(host, port, endpoint.Address, endpoint.Port);
         }
 
         private void ResetStreamedResponseFinalizers()
@@ -317,7 +340,8 @@ namespace XMAT.WebServiceCapture.Proxy
 
         private async Task RunStreamedResponseFinalizerAsync(
             StreamedResponseFinalizer finalizer,
-            DateTime timestamp)
+            DateTime timestamp,
+            bool bufferedOriginWritten)
         {
             await Task.Yield();
             try
@@ -336,6 +360,15 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 try
                 {
+                    if (bufferedOriginWritten)
+                    {
+                        BufferedOriginResponseWritten?.Invoke(this, new HttpResponseEventArgs
+                        {
+                            ConnectionID = finalizer.ConnectionId, Request = finalizer.Request, Response = finalizer.Response,
+                            ProcessContext = finalizer.ProcessContext, Timestamp = timestamp, ResponseForwarded = true,
+                        });
+                        return;
+                    }
                     await RaiseReceivedWebResponseAsync(
                         finalizer.ConnectionId,
                         finalizer.Request,
@@ -486,7 +519,9 @@ namespace XMAT.WebServiceCapture.Proxy
 
                     // Created before Starting is published so a stop that arrives during startup
                     // always has a token to cancel.
-                    _cts = new CancellationTokenSource();
+                    _cts = options.RequestBreakpoints != null && options.BreakpointCaptureEnding.CanBeCanceled
+                        ? CancellationTokenSource.CreateLinkedTokenSource(options.BreakpointCaptureEnding)
+                        : new CancellationTokenSource();
                     SetState(ProxyState.Starting);
                     FaultException = null;
                     AbortedConnectionCount = 0;
@@ -545,6 +580,11 @@ namespace XMAT.WebServiceCapture.Proxy
             }
 
             Reset();
+            if (options.RequestBreakpoints != null)
+            {
+                options.RequestBreakpoints.ClaimForRun(options.ListenAddress, options.BreakpointCaptureEnding);
+                RequestBreakpoints = options.RequestBreakpoints;
+            }
 
             using var startCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -638,6 +678,7 @@ namespace XMAT.WebServiceCapture.Proxy
             _host = host;
 
             _logger.Log(0, LogLevel.INFO, $"Kestrel proxy starting on port {_port}");
+            SetListenEndpoint(options.ListenAddress ?? IPAddress.Any, _port);
             await host.StartAsync(startCts.Token).ConfigureAwait(false);
             if (http3Enabled)
                 _logger.Log(0, LogLevel.INFO, $"Native HTTP/3 capture listening on UDP port {_port}; clients must route QUIC to this endpoint.");
@@ -833,6 +874,8 @@ namespace XMAT.WebServiceCapture.Proxy
             var totalStopwatch = Stopwatch.StartNew();
             List<Exception> disposalFailures = new();
             await CancelRunAsync().ConfigureAwait(false);
+            if (RequestBreakpoints != null)
+                await RequestBreakpoints.StopAcceptingAndDrainAsync().ConfigureAwait(false);
 
             // One budget covers both hosts. When it expires the hosts abort what is left.
             using var budget = new CancellationTokenSource();
@@ -876,6 +919,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
             _httpClient?.Dispose();
             _httpClient = null;
+            RequestBreakpoints = null;
             _cts?.Dispose();
             _cts = null;
             DisposeStreamedResponseFinalization();
@@ -930,6 +974,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (hostDisposed)
                 {
                     _host = null;
+                    _listenEndpoint = null;
                 }
                 _logger.Log(
                     0,
@@ -1226,6 +1271,62 @@ namespace XMAT.WebServiceCapture.Proxy
                 !cancellationToken.IsCancellationRequested;
         }
 
+        internal bool RaiseRequestIntervention(
+            int connectionID,
+            ClientRequest request,
+            ResponseIntervention intervention,
+            ClientProcessContext processContext,
+            CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || _cts?.IsCancellationRequested == true)
+                return false;
+
+            var args = new RequestInterventionEventArgs
+            {
+                ConnectionID = connectionID,
+                Timestamp = DateTime.Now,
+                Request = request,
+                Intervention = intervention,
+                ProcessContext = processContext,
+            };
+            EventHandler<RequestInterventionEventArgs> handlers = RequestIntervention;
+            if (handlers != null)
+            {
+                foreach (EventHandler<RequestInterventionEventArgs> handler in handlers.GetInvocationList())
+                {
+                    try
+                    {
+                        handler(this, args);
+                    }
+                    catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+                    {
+                        args.CaptureSucceeded = false;
+                        _logger.Log(connectionID, LogLevel.ERROR, "Failed to record why the request was ended.");
+                    }
+                    if (!args.CaptureSucceeded)
+                        return false;
+                }
+            }
+            return !cancellationToken.IsCancellationRequested && _cts?.IsCancellationRequested != true;
+        }
+
+        // Revocation is recorded before closing the request, distinguishing it from stop or client loss.
+        internal bool EndsWithoutResponse(
+            BreakpointWaitStatus decision,
+            int connectionID,
+            ClientRequest request,
+            ClientProcessContext processContext,
+            CancellationToken cancellationToken)
+        {
+            if (decision != BreakpointWaitStatus.Revoked)
+                return decision is BreakpointWaitStatus.Cancelled or BreakpointWaitStatus.Stopped;
+            _logger.Log(connectionID, LogLevel.INFO, "Revoked breakpoints closed the request without a response.");
+            if (!RaiseRequestIntervention(
+                    connectionID, request, ResponseIntervention.BreakpointRevoked, processContext, cancellationToken))
+                _logger.Log(connectionID, LogLevel.WARN, "The revoked breakpoint could not be recorded in the capture.");
+            return true;
+        }
+
         internal async Task<bool> RaiseReceivedWebResponseAsync(
             int connectionID,
             ClientRequest request,
@@ -1234,7 +1335,8 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientProcessContext processContext = null,
             bool responseForwarded = false,
             DateTime? timestamp = null,
-            bool proxyGenerated = false)
+            bool proxyGenerated = false,
+            bool deferCaptureUntilWrite = false)
         {
             if ((!responseForwarded && _cts?.IsCancellationRequested == true) ||
                 cancellationToken.IsCancellationRequested)
@@ -1252,6 +1354,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 ProcessContext = processContext,
                 ResponseForwarded = responseForwarded,
                 ProxyGenerated = proxyGenerated,
+                DeferCaptureUntilWrite = deferCaptureUntilWrite,
             };
 
             bool observersAccepted = InvokeVetoObservers(
@@ -1266,6 +1369,29 @@ namespace XMAT.WebServiceCapture.Proxy
             return args.SendResponse &&
                 (responseForwarded || _cts?.IsCancellationRequested != true) &&
                 !cancellationToken.IsCancellationRequested;
+        }
+
+        internal async Task<BreakpointWaitStatus> EvaluateBufferedOriginAsync(
+            BreakpointCoordinator matched, int connectionId, ClientRequest request, Uri target,
+            ServerResponse response, ClientProcessContext processContext, CancellationToken cancellation)
+        {
+            if (!await RaiseReceivedWebResponseAsync(connectionId, request, response, cancellation, processContext,
+                    deferCaptureUntilWrite: matched != null).ConfigureAwait(false))
+            {
+                _logger.Log(connectionId, LogLevel.WARN, "Server response was aborted.");
+                return BreakpointWaitStatus.AbortedByPolicy;
+            }
+            if (matched == null) return BreakpointWaitStatus.Resumed;
+            var decision = await matched.PauseAsync(request, target, cancellation, response).ConfigureAwait(false);
+            cancellation.ThrowIfCancellationRequested();
+            return decision;
+        }
+
+        internal void CompleteBufferedOrigin(int connectionId, ClientRequest request,
+            ServerResponse response, ClientProcessContext processContext)
+        {
+            if (TryRegisterStreamedResponseFinalizer(connectionId, request, response, processContext, out var finalizer))
+                finalizer.Complete(DateTime.Now, prepareResponse: null, bufferedOriginWritten: true);
         }
 
         // Capture-only: failures are logged and never interrupt the stream being forwarded.

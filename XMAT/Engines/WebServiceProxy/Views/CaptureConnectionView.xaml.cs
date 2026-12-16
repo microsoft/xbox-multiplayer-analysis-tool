@@ -17,10 +17,12 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations;
+using XMAT.Operations.AutoResponder;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
@@ -63,6 +65,9 @@ namespace XMAT.WebServiceCapture
         // The row that the left button went down on, and where, until a drag starts or the button is released.
         private ProxyConnectionModel _dragRow;
         private Point _dragStart;
+        // Held multi-selection press: drag keeps the selection; release replays the click onto one row.
+        private DataGridCell _collapseCell;
+        private ProxyConnectionModel _collapseRow;
 
         // The Replay menu run in progress, for Cancel replay, and whether the user cancelled it. Used on the UI thread.
         private static CancellationTokenSource _reissueCancellation;
@@ -104,6 +109,17 @@ namespace XMAT.WebServiceCapture
         {
             get { return Localization.GetLocalizedString("WEBCAP_STOP"); }
         }
+
+        public static string StartWithBreakpointsText => Localization.GetLocalizedString("WEBCAP_START_BREAKPOINTS");
+
+        public static string BreakpointsTitleText => Localization.GetLocalizedString("BREAKPOINTS_TITLE");
+
+        private static readonly DependencyPropertyKey BreakpointsPropertyKey = DependencyProperty.RegisterReadOnly(
+            nameof(Breakpoints), typeof(BreakpointsPresenter), typeof(CaptureConnectionView), new PropertyMetadata(null));
+
+        public static readonly DependencyProperty BreakpointsProperty = BreakpointsPropertyKey.DependencyProperty;
+
+        public BreakpointsPresenter Breakpoints => (BreakpointsPresenter)GetValue(BreakpointsProperty);
 
         public static string RequestIdText => Localization.GetLocalizedString("WEBCAP_REQRES_LABEL_REQID");
         public static string RequestTimeText => Localization.GetLocalizedString("WEBCAP_REQRES_LABEL_TIME");
@@ -198,6 +214,7 @@ namespace XMAT.WebServiceCapture
             ReqestResponseTab.Header = Localization.GetLocalizedString("WEBCAP_REQRES_TAB");
             AutoResponderTab.Header = Localization.GetLocalizedString("AUTORESPONDER_TITLE");
             ScriptEditorTab.Header = Localization.GetLocalizedString("WEBCAP_EDITOR_TAB");
+            BreakpointsEditor.ShowRequest = ShowPausedRequest;
 
             RequestViewControl.Title = Localization.GetLocalizedString("WEBCAP_REQRES_TITLE_REQUEST");
             ResponseViewControl.Title = Localization.GetLocalizedString("WEBCAP_REQRES_TITLE_RESPONSE");
@@ -315,15 +332,78 @@ namespace XMAT.WebServiceCapture
             }
         }
 
-        // Drag a session: pressing on a row and moving past the system's drag distance drags that request into a composer
-        // (RequestComposerWindow.DropSession).
+        // File Explorer semantics: drag preserves multi-selection; release without drag selects only the pressed row.
         private void ConnectionList_PreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
         {
-            _dragRow = e.OriginalSource is DependencyObject source &&
-                ItemsControl.ContainerFromElement(ConnectionList, source) is DataGridRow { Item: ProxyConnectionModel row }
-                    ? row
-                    : null;
+            ForgetPress();
+            DependencyObject source = e.OriginalSource as DependencyObject;
+            DataGridRow pressed = source == null ? null : ItemsControl.ContainerFromElement(ConnectionList, source) as DataGridRow;
+            ProxyConnectionModel row = pressed?.Item as ProxyConnectionModel;
+            _dragRow = row;
             _dragStart = e.GetPosition(ConnectionList);
+            DataGridCell cell = row == null ? null : CellOf(source);
+            if (cell != null && ReferenceEquals(ItemsControl.ContainerFromElement(ConnectionList, cell), pressed) &&
+                pressed is { IsSelected: true } && ConnectionList.SelectedItems.Count > 1 &&
+                Keyboard.Modifiers == ModifierKeys.None && e.ClickCount < 2 &&
+                Mouse.Capture(ConnectionList, CaptureMode.SubTree))
+            {
+                // Mouse capture keeps release handling local; synchronization must not cancel the press.
+                _collapseCell = cell;
+                _collapseRow = row;
+                e.Handled = true;
+            }
+        }
+
+        private void ConnectionList_PreviewMouseLeftButtonUp(object sender, MouseButtonEventArgs e)
+        {
+            DataGridCell cell = _collapseCell;
+            ProxyConnectionModel row = _collapseRow;
+            _collapseCell = null;
+            _collapseRow = null;
+            _dragRow = null;
+            if (cell == null || Keyboard.Modifiers != ModifierKeys.None || PresentationSource.FromVisual(cell) == null ||
+                ItemsControl.ContainerFromElement(ConnectionList, cell) is not DataGridRow { Item: var shown } ||
+                !ReferenceEquals(shown, row))
+                return;
+
+            // Replay the held press through the cell so DataGrid restores normal selection/focus behavior.
+            cell.RaiseEvent(new MouseButtonEventArgs(e.MouseDevice, e.Timestamp, MouseButton.Left)
+            {
+                RoutedEvent = UIElement.MouseLeftButtonDownEvent,
+            });
+        }
+
+        private void ConnectionList_LostMouseCapture(object sender, MouseEventArgs e)
+        {
+            if (ReferenceEquals(e.OriginalSource, ConnectionList))
+            {
+                _collapseCell = null;
+                _collapseRow = null;
+                _dragRow = null;
+            }
+        }
+
+        private void ForgetPress()
+        {
+            bool held = _collapseCell != null;
+            _collapseCell = null;
+            _collapseRow = null;
+            _dragRow = null;
+            if (held && Mouse.Captured == ConnectionList)
+                ConnectionList.ReleaseMouseCapture();
+        }
+
+        private static DataGridCell CellOf(DependencyObject element)
+        {
+            for (; element != null; element = element is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(element)
+                : LogicalTreeHelper.GetParent(element))
+            {
+                if (element is DataGridCell cell)
+                    return cell;
+            }
+
+            return null;
         }
 
         private void ConnectionList_PreviewMouseMove(object sender, MouseEventArgs e)
@@ -332,15 +412,15 @@ namespace XMAT.WebServiceCapture
                 return;
             if (e.LeftButton != MouseButtonState.Pressed)
             {
-                _dragRow = null;
+                ForgetPress();
                 return;
             }
 
             if (!IsPastDragThreshold(e.GetPosition(ConnectionList) - _dragStart))
                 return;
             ProxyConnectionModel row = _dragRow;
-            _dragRow = null;
-            using ComposerSessionDragToken drag = BeginSessionDrag(row);
+            ForgetPress();
+            using SessionDrag drag = BeginRowDrag(row);
             if (drag != null)
             {
                 DragDrop.DoDragDrop(ConnectionList, drag.Data, DragDropEffects.Copy);
@@ -352,24 +432,78 @@ namespace XMAT.WebServiceCapture
             Math.Abs(moved.X) >= SystemParameters.MinimumHorizontalDragDistance ||
             Math.Abs(moved.Y) >= SystemParameters.MinimumVerticalDragDistance;
 
-        // Lends the pressed row to a composer for one drag: one replayable request, the only selected row; several selected
-        // rows are not dragged, since a composer takes one request. Null when nothing is dragged. Dispose it when the drag
-        // has ended.
+        // One drag owns opaque loan IDs until disposal.
+        internal sealed class SessionDrag : IDisposable
+        {
+            private readonly ComposerSessionDragToken _composer;
+            private readonly AutoResponderSessionDragToken _responder;
+
+            internal SessionDrag(ComposerSessionDragToken composer, AutoResponderSessionDragToken responder)
+            {
+                _composer = composer;
+                _responder = responder;
+                var data = new DataObject();
+                if (composer != null)
+                    data.SetData(ComposerSessionDrag.Format, composer.Id, false);
+                if (responder != null)
+                    data.SetData(AutoResponderSessionDrag.Format, responder.Id, false);
+                Data = data;
+            }
+
+            internal IDataObject Data { get; }
+
+            public void Dispose()
+            {
+                _composer?.Dispose();
+                _responder?.Dispose();
+            }
+        }
+
+        // One drag may lend a composer row and an AutoResponder batch/refusal; dispose it when the drag ends.
+        internal SessionDrag BeginRowDrag(ProxyConnectionModel row)
+        {
+            ComposerSessionDragToken composer = BeginSessionDrag(row);
+            AutoResponderSessionDragToken responder;
+            try
+            {
+                IReadOnlyList<ProxyConnectionModel> sessions = SessionsFor(row);
+                responder = row != null && sessions == null
+                    ? AutoResponderSessionDrag.BeginTooMany()
+                    : AutoResponderSessionDrag.Begin(sessions);
+            }
+            catch
+            {
+                composer?.Dispose();
+                throw;
+            }
+
+            return composer == null && responder == null ? null : new SessionDrag(composer, responder);
+        }
+
+        // Composer drag lends only the pressed replayable row, even within a multi-selection.
         internal ComposerSessionDragToken BeginSessionDrag(ProxyConnectionModel row) =>
-            row != null && ConnectionList.SelectedItems.Count == 1 && ReferenceEquals(ConnectionList.SelectedItem, row)
+            row != null && ConnectionList.SelectedItems.Contains(row)
                 ? ComposerSessionDrag.Begin(row, SourceName)
                 : null;
 
         // The rows that a Replay menu item applies to: the selection, in list order, when the clicked row is part of
         // it; otherwise only the clicked row.
-        internal IReadOnlyList<ProxyConnectionModel> CapturesFor(DataGridRow row)
+        internal IReadOnlyList<ProxyConnectionModel> CapturesFor(DataGridRow row) =>
+            row?.Item is ProxyConnectionModel clicked ? SelectionFor(clicked) : Array.Empty<ProxyConnectionModel>();
+
+        // AutoResponder batches follow replay selection and reject oversized selections.
+        internal IReadOnlyList<ProxyConnectionModel> SessionsFor(ProxyConnectionModel row) =>
+            row == null ? Array.Empty<ProxyConnectionModel>()
+            : ConnectionList.SelectedItems.Count > AutoResponderSessionRulesOperation.MaximumSessions &&
+                ConnectionList.SelectedItems.Contains(row) ? null
+            : SelectionFor(row);
+
+        private IReadOnlyList<ProxyConnectionModel> SelectionFor(ProxyConnectionModel clicked)
         {
-            if (row?.Item is not ProxyConnectionModel clicked)
-                return Array.Empty<ProxyConnectionModel>();
+            if (ConnectionList.SelectedItems.Count <= 1 || !ConnectionList.SelectedItems.Contains(clicked))
+                return new[] { clicked };
             var selected = new HashSet<ProxyConnectionModel>(ConnectionList.SelectedItems.OfType<ProxyConnectionModel>());
-            return selected.Contains(clicked)
-                ? ConnectionList.Items.OfType<ProxyConnectionModel>().Where(selected.Contains).ToList()
-                : new[] { clicked };
+            return ConnectionList.Items.OfType<ProxyConnectionModel>().Where(selected.Contains).ToList();
         }
 
         private MenuItem CreateReplayMenu(IReadOnlyList<ProxyConnectionModel> captures)
@@ -879,6 +1013,7 @@ namespace XMAT.WebServiceCapture
             DetachContext(releaseView: false);
             _attachedController = controller;
             controller.PropertyChanged += CaptureConnectionView_ControllerChanged;
+            SetValue(BreakpointsPropertyKey, BreakpointsPresenter.For(controller));
             UpdateFilterSources();
             AttachConnections(controller.ProxyConnections);
             ShowConnections(controller.ProxyConnections, startOnSelection: true);
@@ -907,6 +1042,7 @@ namespace XMAT.WebServiceCapture
                 _attachedController.PropertyChanged -= CaptureConnectionView_ControllerChanged;
                 _attachedController = null;
             }
+            ClearValue(BreakpointsPropertyKey);
             DetachConnections();
             if (ConnectionList != null)
             {
@@ -1289,7 +1425,7 @@ namespace XMAT.WebServiceCapture
             CaptureAppModel.AppModel.CanModifyCaptureData;
 
         internal static async Task ShowPortChangeAsync(
-            ICaptureDeviceContext context, WebServiceDeviceCaptureController controller)
+            ICaptureDeviceContext context, WebServiceDeviceCaptureController controller, ICaptureDevices devices = null)
         {
             if (context.IsReadOnly || !controller.CanBeginTransition ||
                 !CaptureAppModel.AppModel.CanModifyCaptureData)
@@ -1311,9 +1447,14 @@ namespace XMAT.WebServiceCapture
                     throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
                 }
                 var capture = CaptureAppModel.AppModel.CaptureCatalog.DescribeTarget(context);
-                await CaptureAppModel.AppModel.CaptureDevices.SetPendingProxyPortAsync(
+                await (devices ?? CaptureAppModel.AppModel.CaptureDevices).SetPendingProxyPortAsync(
                     capture.Id, capture.Revision, dialog.SelectedPort);
                 if (!dialog.ApplyNow || !controller.HasPendingPort)
+                {
+                    return;
+                }
+
+                if (RefusesStartWithUnappliedBreakpoints(controller, Application.Current.MainWindow))
                 {
                     return;
                 }
@@ -1330,11 +1471,13 @@ namespace XMAT.WebServiceCapture
                 {
                     return;
                 }
+                // Local-test captures advertise 127.0.0.1 as their proxy address.
                 var host = context.DeviceType switch
                 {
                     DeviceType.LocalPC => "127.0.0.1",
-                    DeviceType.GenericProxyDevice => PublicUtilities.GetMyIp4Addresses().FirstOrDefault()?.ToString()
-                        ?? throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_NO_LOCAL_ADDRESS")),
+                    DeviceType.GenericProxyDevice => await CaptureAppModel.AppModel.CaptureProxyOperations
+                        .GetSourceAddressesAsync(capture.Id) is [var first, ..] ? first
+                        : throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_NO_LOCAL_ADDRESS")),
                     _ => await SelectProxyHostAsync(context)
                 };
                 if (host == null)
@@ -1549,6 +1692,11 @@ namespace XMAT.WebServiceCapture
             {
                 if (start.GetValueOrDefault())
                 {
+                    if (RefusesStartWithUnappliedBreakpoints(wsdcc, Window.GetWindow(this)))
+                    {
+                        return;
+                    }
+
                     if (wsdcc.HasPendingPort)
                     {
                         await ShowPortChangeAsync(captureDeviceContext, wsdcc);
@@ -1560,9 +1708,16 @@ namespace XMAT.WebServiceCapture
                         return;
                     }
 
-                    var result = await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
-                        captureDeviceContext, true);
-                    if (result.Changed &&
+                    var result = wsdcc.CanArmBreakpoints
+                        ? await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
+                            captureDeviceContext, CaptureStartIntent.ArmBreakpoints)
+                        : await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
+                            captureDeviceContext, true);
+                    if (result.Failure == CaptureOperationFailure.BreakpointsUnavailable)
+                    {
+                        ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+                    }
+                    else if (result.Changed &&
                         captureDeviceContext.DeviceType == DeviceType.GenericProxyDevice)
                     {
                         wsdcc.ShowGenericProxyDetails();
@@ -1573,6 +1728,10 @@ namespace XMAT.WebServiceCapture
                     await StopCaptureWithStatusAsync(captureDeviceContext);
                 }
             }
+            catch (CapturePrerequisiteException ex) when (ex.Failure == CaptureOperationFailure.BreakpointsUnavailable)
+            {
+                ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+            }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
                 ShowProxyOperationError(ex);
@@ -1581,6 +1740,68 @@ namespace XMAT.WebServiceCapture
             {
                 wsdcc.RaisePropertyChange(nameof(wsdcc.IsRunning));
             }
+        }
+
+        // Refuse start while unapplied breakpoint changes would otherwise be silently ignored.
+        internal static bool RefusesStartWithUnappliedBreakpoints(WebServiceDeviceCaptureController controller, Window owner)
+        {
+            BreakpointsPresenter breakpoints = BreakpointsPresenter.For(controller);
+            if (!breakpoints.IsSupported || !breakpoints.IsDirty)
+            {
+                return false;
+            }
+            ShowBreakpointsStartRefusal(owner, "BREAKPOINTS_START_UNAPPLIED", MessageBoxImage.Information);
+            return true;
+        }
+
+        private static void ShowBreakpointsStartRefusal(Window owner, string key, MessageBoxImage icon) =>
+            MessageWindow.Show(owner, Localization.GetLocalizedString(key),
+                Localization.GetLocalizedString("BREAKPOINTS_START_TITLE"), MessageBoxButton.OK, icon);
+
+        // Selection respects existing filters/search and reports a hidden paused request.
+        private string ShowPausedRequest(BreakpointPauseRow row)
+        {
+            ArgumentNullException.ThrowIfNull(row);
+            WebServiceDeviceCaptureController controller = _attachedController;
+            if (controller == null || Breakpoints is not { } breakpoints || !breakpoints.Rows.Contains(row))
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_DECISION_NOT_PENDING", row.RequestNumber);
+            }
+            if (row.Row == default)
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_NO_ROW", row.RequestNumber);
+            }
+            if (controller.ProxyConnections.ByKey(row.Row) is not { } model)
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_REMOVED", row.RequestNumber);
+            }
+            ApplyPendingFilters();
+            if (!ConnectionList.Items.Contains(model))
+            {
+                return BreakpointsPresenter.Text("BREAKPOINTS_SHOW_FILTERED", row.RequestNumber);
+            }
+
+            ConnectionList.SelectedItem = model;
+            _connectionsView?.MoveCurrentTo(model);
+            ReqestResponseTab.IsSelected = true;
+            ConnectionList.ScrollIntoView(model);
+            ConnectionList.UpdateLayout();
+            DataGridColumn column = ConnectionList.Columns
+                .Where(candidate => candidate.Visibility == Visibility.Visible)
+                .OrderBy(candidate => candidate.DisplayIndex)
+                .FirstOrDefault();
+            if (column == null)
+            {
+                ConnectionList.CurrentItem = model;
+                ConnectionList.Focus();
+                return null;
+            }
+            ConnectionList.CurrentCell = new DataGridCellInfo(model, column);
+            if (column.GetCellContent(model)?.Parent is not DataGridCell cell || !cell.Focus())
+            {
+                ConnectionList.Focus();
+            }
+            return null;
         }
 
         private static async Task StopCaptureWithStatusAsync(
@@ -1702,9 +1923,10 @@ namespace XMAT.WebServiceCapture
                 (row.Item as ProxyConnectionModel)?.ActionableHost,
                 "HOST_LIST_NO_HOST",
                 row);
+            IReadOnlyList<ProxyConnectionModel> captures = CapturesFor(row);
             if (LookState.Current.IsNewLook)
             {
-                AddRequestGroup(row.ContextMenu, row);
+                AddRequestGroup(row.ContextMenu, row, captures, tab.IsReadOnly);
             }
             else
             {
@@ -1716,7 +1938,7 @@ namespace XMAT.WebServiceCapture
                     CommandTarget = this,
                     CommandParameter = row.Item
                 });
-                row.ContextMenu.Items.Add(CreateReplayMenu(CapturesFor(row)));
+                row.ContextMenu.Items.Add(CreateReplayMenu(captures));
                 if (row.Item is ProxyConnectionModel { IsReplay: true } replay)
                 {
                     row.ContextMenu.Items.Add(new MenuItem
@@ -1727,6 +1949,7 @@ namespace XMAT.WebServiceCapture
                         CommandParameter = replay,
                     });
                 }
+                row.ContextMenu.Items.Add(CreateAutoResponderRulesItem(captures, tab.IsReadOnly, newLook: false));
             }
             CaptureProcessViewAdapter.AddMenuItems(
                 row.ContextMenu,
@@ -1753,9 +1976,8 @@ namespace XMAT.WebServiceCapture
         private static MenuItem CommandItem(string header, RoutedCommand command, IInputElement target) =>
             new() { Header = Localization.GetLocalizedString(header), CommandTarget = target, Command = command };
 
-        // The new look's Request group: edit and resend the request, replay the selection, and for a row of the Replays
-        // tab, view the differences its verification found.
-        private void AddRequestGroup(ContextMenu menu, DataGridRow row)
+        // New-look Request group combines resend, replay, verification, and rule actions.
+        private void AddRequestGroup(ContextMenu menu, DataGridRow row, IReadOnlyList<ProxyConnectionModel> captures, bool readOnly)
         {
             GroupedMenu.AddGroup(menu, Localization.GetLocalizedString("MENU_GROUP_REQUEST"), null);
             MenuItem edit = GroupedMenu.Item(Localization.GetLocalizedString("COMPOSER_TITLE"), MenuGlyphs.Edit);
@@ -1764,7 +1986,7 @@ namespace XMAT.WebServiceCapture
             edit.CommandParameter = row.Item;
             menu.Items.Add(edit);
 
-            MenuItem replay = CreateReplayMenu(CapturesFor(row));
+            MenuItem replay = CreateReplayMenu(captures);
             MenuRow.SetGlyph(replay, MenuGlyphs.Replay);
             menu.Items.Add(replay);
 
@@ -1776,6 +1998,54 @@ namespace XMAT.WebServiceCapture
                 verify.CommandParameter = replayed;
                 menu.Items.Add(verify);
             }
+
+            menu.Items.Add(CreateAutoResponderRulesItem(captures, readOnly, newLook: true));
+        }
+
+        // Accessible text expands the short new-look rule action; eligibility supplies disabled reasons.
+        private MenuItem CreateAutoResponderRulesItem(IReadOnlyList<ProxyConnectionModel> captures, bool readOnly, bool newLook)
+        {
+            bool one = captures.Count == 1;
+            string name = one
+                ? Localization.GetLocalizedString("MENU_CREATE_AUTORESPONDER_RULE_NAME")
+                : Localization.GetLocalizedString("MENU_CREATE_AUTORESPONDER_RULES_NAME", captures.Count);
+            MenuItem item = newLook
+                ? GroupedMenu.Item(
+                    Localization.GetLocalizedString(one ? "MENU_CREATE_AUTORESPONDER_RULE" : "MENU_CREATE_AUTORESPONDER_RULES"),
+                    MenuGlyphs.Respond,
+                    name)
+                : new MenuItem { Header = name };
+            bool tooMany = captures.Count > AutoResponderSessionRulesOperation.MaximumSessions;
+            item.Command = WebServiceProxyCommands.CreateAutoResponderRules;
+            item.CommandTarget = this;
+            item.CommandParameter = tooMany ? null : captures;
+            item.ToolTip = readOnly
+                ? Localization.GetLocalizedString("AUTORESPONDER_SESSIONS_READ_ONLY")
+                : tooMany
+                    ? Localization.GetLocalizedString("AUTORESPONDER_SESSIONS_TOO_MANY", AutoResponderSessionRulesOperation.MaximumSessions)
+                    : null;
+            ToolTipService.SetShowOnDisabled(item, true);
+            return item;
+        }
+
+        private void CreateAutoResponderRules_CanExecute(object sender, CanExecuteRoutedEventArgs e)
+        {
+            e.CanExecute = TryGetCaptureContext(DataContext, out ICaptureDeviceContext tab, out var controller) &&
+                ReferenceEquals(controller, _attachedController) && !tab.IsReadOnly && controller.AutoResponder != null &&
+                e.Parameter is IReadOnlyList<ProxyConnectionModel> { Count: > 0 and <= AutoResponderSessionRulesOperation.MaximumSessions };
+            e.Handled = true;
+        }
+
+        private async void CreateAutoResponderRules_Executed(object sender, ExecutedRoutedEventArgs e)
+        {
+            if (e.Parameter is not IReadOnlyList<ProxyConnectionModel> sessions ||
+                !TryGetCaptureContext(DataContext, out ICaptureDeviceContext tab, out _) || tab.IsReadOnly)
+            {
+                return;
+            }
+
+            AutoResponderTab.IsSelected = true;
+            await AutoResponderEditor.AddRulesFromSessionsAsync(sessions);
         }
 
         // The new look's Sessions group: short labels under the group's header; the accessible names say "sessions".

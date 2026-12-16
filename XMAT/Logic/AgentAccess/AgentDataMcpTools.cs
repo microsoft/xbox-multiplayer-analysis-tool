@@ -21,6 +21,8 @@ namespace XMAT.AgentAccess
         [
             AgentMcpTools.Tool((Func<CancellationToken, Task<CallToolResult>>)AnalyzersAsync,
                 "xmat_list_analyzers", "AGENT_TOOL_ANALYZERS", true),
+            AgentMcpTools.Tool((Func<AgentPreviewRule[], string, string, Guid?, int?, bool, CancellationToken, Task<CallToolResult>>)PreviewAutoResponderAsync,
+                "xmat_preview_autoresponder", "AGENT_TOOL_PREVIEW_AUTORESPONDER", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)SearchAsync,
                 "xmat_search_captures", "AGENT_TOOL_SEARCH", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)AnalyzeAsync,
@@ -31,6 +33,8 @@ namespace XMAT.AgentAccess
                 "xmat_get_finding_evidence", "AGENT_TOOL_FINDING_EVIDENCE", true),
             AgentMcpTools.Tool((Func<Guid, string, CancellationToken, Task<CallToolResult>>)WebSocketsAsync,
                 "xmat_list_websocket_captures", "DATA_TOOL_WEBSOCKETS", true),
+            AgentMcpTools.Tool((Func<Guid, Guid, CancellationToken, Task<CallToolResult>>)BreakpointsAsync,
+                "xmat_get_breakpoints", "DATA_TOOL_BREAKPOINTS", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDetailKind, long, string, CancellationToken, Task<CallToolResult>>)DetailsAsync,
                 "xmat_get_data_details", "DATA_TOOL_DETAILS", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDetailKind, long, long, int, long, int, CancellationToken, Task<CallToolResult>>)DetailValueAsync,
@@ -54,6 +58,11 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> AnalyzersAsync(CancellationToken cancellationToken = default) =>
             wrap(() => application.ListAnalyzersAsync(session, cancellationToken));
+
+        private Task<CallToolResult> PreviewAutoResponderAsync(AgentPreviewRule[] rules, string url = null, string method = null,
+            Guid? resultId = null, int? rowOffset = null, bool localNotFound = false, CancellationToken cancellationToken = default) =>
+            wrap(() => Task.FromResult(application.PreviewAutoResponder(session, rules, url, method, resultId, rowOffset,
+                localNotFound, cancellationToken)));
 
         private Task<CallToolResult> SearchAsync(
             Guid sourceId, CaptureDataKind kind, string idempotencyKey, AgentCaptureDataFilter filter = null,
@@ -81,6 +90,9 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> WebSocketsAsync(Guid sourceId, string cursor = null, CancellationToken cancellationToken = default) =>
             wrap(() => application.ListWebSocketsAsync(session, sourceId, cursor, cancellationToken));
+
+        private Task<CallToolResult> BreakpointsAsync(Guid sourceId, Guid captureId, CancellationToken cancellationToken = default) =>
+            wrap(() => application.GetBreakpointsAsync(session, sourceId, captureId, cancellationToken));
 
         private Task<CallToolResult> DetailsAsync(
             Guid resultId, CaptureDetailKind kind, long itemId, string cursor = null, CancellationToken cancellationToken = default) =>

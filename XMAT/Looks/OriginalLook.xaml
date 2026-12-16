@@ -406,6 +406,10 @@
         <Setter Property="Foreground" Value="{DynamicResource PrimaryForegroundBrush}"/>
     </Style>
 
+    <!-- The toolbar has the menu that WPF's own toolbar has: the actions that don't fit move to it, and a button at the
+         toolbar's end, shown only then, opens it, so no action is lost in a narrow pane. The actions come before the button
+         in the visual tree, so Tab reaches them first. Escape in the open menu closes it and returns to the button from any
+         action in it, including a control inside one such as Auto Scroll's check box (ToolbarOverflow.ReturnsOnEscape). -->
     <Style TargetType="ToolBar">
         <Setter Property="Background" Value="{DynamicResource ToolBarBackgroundBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource ToolBarForegroundBrush}"/>
@@ -416,8 +420,40 @@
                             BorderBrush="{DynamicResource BorderBrush}"
                             BorderThickness="0,0,0,1"
                             Padding="2,1">
-                        <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True"/>
+                            <Grid x:Name="OverflowGrid" Grid.Column="1" Visibility="Collapsed">
+                                <ToggleButton x:Name="OverflowButton" ClickMode="Press"
+                                              Style="{DynamicResource {x:Static ToolBar.ToggleButtonStyleKey}}"
+                                              IsChecked="{Binding IsOverflowOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                              AutomationProperties.Name="{x:Static local:ToolbarOverflow.MoreText}"
+                                              ToolTip="{x:Static local:ToolbarOverflow.MoreText}">
+                                    <TextBlock Text="&#xE712;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                                </ToggleButton>
+                                <Popup x:Name="OverflowPopup" Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                       Focusable="False" PopupAnimation="Fade"
+                                       IsOpen="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <Border Background="{TemplateBinding Background}"
+                                            BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" Padding="2">
+                                        <ToolBarOverflowPanel x:Name="PART_ToolBarOverflowPanel" WrapWidth="200"
+                                                              Focusable="True" FocusVisualStyle="{x:Null}"
+                                                              local:ToolbarOverflow.ReturnsOnEscape="True"
+                                                              KeyboardNavigation.TabNavigation="Cycle"
+                                                              KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                        </Grid>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="HasOverflowItems" Value="True">
+                            <Setter TargetName="OverflowGrid" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -826,6 +862,8 @@
     <sys:Double x:Key="DialogTextFontSize">14</sys:Double>
     <sys:Double x:Key="DialogTitleFontSize">16</sys:Double>
     <sys:Double x:Key="EmptyStateFontSize">20</sys:Double>
+    <!-- The original look's editors already used Consolas for code. -->
+    <FontFamily x:Key="CodeFontFamily">Consolas</FontFamily>
 
     <Style x:Key="PaneTitleStyle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
         <Setter Property="FontWeight" Value="Bold"/>

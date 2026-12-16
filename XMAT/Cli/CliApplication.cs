@@ -14,15 +14,17 @@ namespace XMAT.Cli
     // Standard output receives exactly one JSON document; standard error receives data-free text for people.
     internal sealed class CliConsole
     {
-        internal CliConsole(Stream output, TextWriter error)
+        internal CliConsole(Stream output, TextWriter error, Func<CancellationToken, ValueTask<string>> readOperatorCommand = null)
         {
             Output = output;
             Error = error;
+            ReadOperatorCommand = readOperatorCommand;
         }
 
         internal Stream Output { get; }
 
         internal TextWriter Error { get; }
+        internal Func<CancellationToken, ValueTask<string>> ReadOperatorCommand { get; }
     }
 
     // Parses the command line, runs the command and writes its report. Help, --version, doctor and usage errors never
@@ -65,12 +67,24 @@ namespace XMAT.Cli
                     signals = CliSignals.Register(cancellation);
                     report = await CliMarkCaptureTextCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
                 }
+                else if (parsed.Request.Command == CliCommands.AutoResponder)
+                {
+                    var cancellation = new CancellationTokenSource();
+                    signals = CliSignals.Register(cancellation);
+                    report = await CliAutoResponderCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
+                }
                 else if (parsed.Request.Command is CliCommands.Replay or CliCommands.Compose)
                 {
                     // Not disposed: a late signal handler may still cancel it while the process exits.
                     var cancellation = new CancellationTokenSource();
                     signals = CliSignals.Register(cancellation);
                     report = await CliReplayCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
+                }
+                else if (parsed.Request.Command == CliCommands.ReplayRoutes)
+                {
+                    var cancellation = new CancellationTokenSource();
+                    signals = CliSignals.Register(cancellation);
+                    report = await CliReplayRoutesCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
                 }
                 else if (parsed.Request.Command == CliCommands.SaveRequest)
                 {

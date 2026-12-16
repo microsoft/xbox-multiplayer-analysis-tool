@@ -32,6 +32,7 @@ namespace XMAT.Tests
         private const string ClientIpFlag = "x-xmat-clientip";
         private const string TrailersFlag = "x-xmat-response-trailers";
         private const string TruncatedAtFlag = "x-xmat-response-body-truncated-at";
+        private const string InterventionFlag = "x-xmat-response-intervention";
         private const string UninspectableFlag = "x-xmat-headers-uninspectable";
         private const string RequestEncodingFlag = "x-xmat-request-header-encoding";
         private const string ResponseEncodingFlag = "x-xmat-response-header-encoding";
@@ -207,10 +208,13 @@ namespace XMAT.Tests
         {
             const string trailers = "x-checksum: abc123\r\nx-session-token: " + Secret + "\r\n";
             RawExportRow plain = Row(7, 7, ProcessCaptures.Device);
+            Guid ruleId = Guid.NewGuid();
+            string responderMetadata = ResponseIntervention.ForAutoResponder(ruleId).ToStoredValue();
             RawExportRow streamed = Row(7, 7, ProcessCaptures.Device, change: values =>
             {
                 values[WebProxyCaptureSchema.ResponseTrailers] = trailers;
                 values[WebProxyCaptureSchema.ResponseBodyTruncatedAt] = 16L;
+                values[WebProxyCaptureSchema.ResponseInterventionField] = responderMetadata;
             });
 
             string ordinaryPath = Write(false, streamed).Path;
@@ -221,17 +225,50 @@ namespace XMAT.Tests
 
             Assert.Equal(trailers, ordinary.GetValueOrDefault(TrailersFlag));
             Assert.Equal("16", ordinary.GetValueOrDefault(TruncatedAtFlag));
+            Assert.Equal(responderMetadata, ordinary.GetValueOrDefault(InterventionFlag));
             ProxyConnectionModel imported = Assert.Single(
                 FiddlerSazHandler.ImportSazFile(ordinaryPath, CancellationToken.None));
             Assert.Equal((trailers, 16L), (imported.ResponseTrailers, imported.ResponseBodyTruncatedAt));
+            Assert.Equal(ResponseIntervention.ForAutoResponder(ruleId), imported.ResponseIntervention);
             Assert.False(sanitized.ContainsKey(TrailersFlag));
             Assert.Equal("16", sanitized.GetValueOrDefault(TruncatedAtFlag));
+            Assert.Equal(responderMetadata, sanitized.GetValueOrDefault(InterventionFlag));
             Assert.DoesNotContain(
                 Secret,
                 string.Join("\n", ProcessCaptures.Entries(sanitizedPath).Values.Select(Encoding.UTF8.GetString)),
                 StringComparison.Ordinal);
             Assert.Equal(baseline.Sanitization.OmittedHeaders + 2, summary.Sanitization.OmittedHeaders);
-            Assert.DoesNotContain(Flags(Write(false, plain).Path).Keys, flag => flag is TrailersFlag or TruncatedAtFlag);
+            Assert.DoesNotContain(
+                Flags(Write(false, plain).Path).Keys,
+                flag => flag is TrailersFlag or TruncatedAtFlag or InterventionFlag);
+        }
+
+        [Theory]
+        [InlineData("drop")]
+        [InlineData("reset")]
+        public void Write_RoundTripsTerminalAutoResponderProvenanceWithoutInventingAResponse(string action)
+        {
+            Guid ruleId = Guid.NewGuid();
+            ResponseIntervention intervention = action == "drop"
+                ? ResponseIntervention.ForAutoResponderDrop(ruleId)
+                : ResponseIntervention.ForAutoResponderReset(ruleId);
+            RawExportRow row = Row(9, 9, ProcessCaptures.Device, change: values =>
+            {
+                values[WebServiceCaptureMethod.FieldKey_RequestStatus] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseTimestamp] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders] = "";
+                values[WebServiceCaptureMethod.FieldKey_ResponseBody] = "";
+                values[WebProxyCaptureSchema.ResponseInterventionField] = intervention.ToStoredValue();
+            });
+
+            string path = Write(false, row).Path;
+
+            Assert.Equal(intervention.ToStoredValue(), Flags(path).GetValueOrDefault(InterventionFlag));
+            ProxyConnectionModel imported = Assert.Single(
+                FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
+            Assert.Equal(intervention, imported.ResponseIntervention);
+            Assert.False(imported.HasRecordedResponseTimestamp);
+            Assert.True(string.IsNullOrEmpty(imported.Status));
         }
 
         // The flags come from an untrusted file: a malformed one leaves its field as a Fiddler import reads it.
@@ -245,6 +282,7 @@ namespace XMAT.Tests
         [InlineData(ClientIpFlag, "")]
         [InlineData(TruncatedAtFlag, "-16")]
         [InlineData(TruncatedAtFlag, "16 bytes")]
+        [InlineData(InterventionFlag, "auto-responder:not-a-guid")]
         public void Import_IgnoresAMalformedXmatFlag(string flag, string value)
         {
             var baseline = new Dictionary<string, string> { ["x-clientip"] = ProcessCaptures.SazClientIp };
@@ -259,6 +297,7 @@ namespace XMAT.Tests
             Assert.Equal(
                 (legacy.ResponseTrailers, legacy.ResponseBodyTruncatedAt),
                 (model.ResponseTrailers, model.ResponseBodyTruncatedAt));
+            Assert.Equal(ResponseInterventionKind.Unknown, model.ResponseIntervention.Kind);
         }
 
         // Trailer text with a line that is not a header field is kept as it is rather than dropped unread, so a sanitized

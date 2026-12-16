@@ -233,31 +233,165 @@ The [foreground CLI command and timed JSON schedules](cli.md#foreground-proxy-ca
 without changing system settings or requiring a driver.
 Developers extending this feature can use the [maintainer guide](network-shaping-design.md).
 
+## Breakpoints
+
+Breakpoints pause traffic to one URL of a local test service until you let it continue or answer it yourself.
+Breakpoints currently pause unchanged local-test traffic. General matching, non-loopback targets, response-status
+filters, request/response editing, chained pauses and bulk decisions are deferred. Streaming responses, opaque
+tunnels, WebSockets and native HTTP/3 are excluded.
+
+Only live captures of a generic proxy device can pause traffic. Set them up on the capture's **Breakpoints** tab
+while the capture is stopped:
+
+- **Listen on this PC only (127.0.0.1)** makes the capture's proxy listen on 127.0.0.1 from its next start, so only
+  programs on this PC can use it. A capture that pauses traffic always listens this way.
+- **Pause traffic to one URL from the next toolbar Start** pauses traffic to the **URL**: one exact `http` or `https`
+  URL on a loopback IP address, without credentials, a query or a fragment, such as `http://127.0.0.1:8000/sample`.
+  Every method except CONNECT matches. Other URLs follow normal capture policy.
+- **Pause** chooses what waits:
+  - **Requests, before XMAT forwards them**, and only those that policy and AutoResponder would forward.
+  - **Buffered origin responses, before the client gets them**. The origin has **already received the request**.
+  - **AutoResponder mock responses, before the client gets them**, including a configured local 404. The origin is
+    not contacted; a request that no rule answers and that passes through to the origin is not paused.
+
+Nothing changes until you choose **Apply**, and **Revert** discards your changes. A Start with changes that are not
+applied, including one that applies a port change, leaves the capture stopped until you apply or revert them.
+
+When the applied setup pauses traffic, the toolbar's **Start Capture** reads **Start with Breakpoints**, and that start
+arms it. Only the toolbar's Start arms breakpoints: starts through Agent Access or that apply a port change run without
+them, so while a port change is pending the button keeps its usual label. A setup that cannot be armed leaves the
+capture stopped. While a capture is armed, its toolbar and its tab's name say so and how many requests are paused, so
+a pause shows whichever tab is open.
+
+Each pause is a row of **Paused requests**: its request number, stage, method, body size and time left. Select it,
+then:
+
+- **Resume** lets it continue unchanged: a paused request goes to the origin once, and a paused response goes to the
+  client. Its row in the capture list shows the result.
+- **Abort** answers it with `403`. A paused request is not forwarded, and a paused mock response is replaced without
+  contacting the origin. A paused origin response is replaced with an empty `403`, but **the origin already received
+  the request; abort does not undo its effects**.
+- **Show request** selects its request in the capture list and shows it on **Request/Response**; a paused response
+  shows there only once XMAT sends a response. When the list's filters or search hide the request, XMAT says so and
+  leaves them as they are.
+
+XMAT answers a pause that waits 30 seconds with `504`. At 50 paused requests or 32 MiB of paused messages, it answers
+further matches with `503` rather than forwarding them; with 50 paused, the tab says it holds no more. The capture
+records these answers, and aborts, as XMAT's own.
+
+Stopping the capture closes every pause without a response: paused requests are never forwarded, and paused responses
+never reach the client although their origin already received the request. When a capture ends, paused requests are
+closed without a response; some clients retry them. Treat a resent request as a new one. When XMAT can no longer show
+the paused requests, it revokes the breakpoints: until the capture stops, traffic that would pause is closed without a
+response, and at the origin-response stage the origin has still received each request.
+
+[`xmat capture`](cli.md) pauses the same traffic in a local terminal with `--break-request URL`,
+`--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE`, and the person at
+the terminal types each decision. [Agent Access](agent-access.md) only observes: `xmat_get_breakpoints` reports the
+state and the pending pauses, and no tool resumes or aborts them.
+
 ## Mock responses with AutoResponder
 
-In a live web capture, open **AutoResponder** to respond to matching HTTP requests
-without contacting the origin. Enter an absolute HTTP or HTTPS URL pattern (`*`
-matches any sequence), a method or `*`, a status, optional headers and body, and a
-delay in milliseconds; then choose **Add rule**. Rules are checked in list order and
-the first match wins. URL paths are case-sensitive; host and scheme are not. Disable
-the checkbox to temporarily forward requests normally without removing the rules.
+In a live web capture, open **AutoResponder** to apply a per-rule action to matching
+HTTP requests without contacting the origin. Choose **Respond** to send the configured
+status, optional headers and body; **Drop** closes without a response; **Reset** resets
+the HTTP/1 connection or the matching HTTP/2 stream. Choose how the rule matches URLs under **Match**:
+a URL pattern (an absolute HTTP or HTTPS URL where `*` matches any sequence), an exact URL, text that the URL
+contains or does not contain, or a regular expression. Then enter a method or `*` and a delay in milliseconds,
+and choose **Add rule**. Rules are checked in list order and the first turned-on rule that matches wins.
+URL patterns and exact URLs ignore the case of the scheme and host, not of the path. Contains and does-not-contain
+rules compare text exactly (ordinal), and regular expressions are case-sensitive unless they use an inline option such
+as `(?i)`; both see the URL with its scheme and host in lower case. Each rule's check box turns that rule on or off;
+clear **Enable AutoResponder rules** to forward every request normally without changing the rules.
+**Answer requests that no rule matches with a local 404** stops unmatched requests from reaching their servers
+(see `unmatched` below). While rules apply, the tab's name says how many are turned on and whether unmatched
+requests get a 404.
+
+The list shows what each rule does. Select one or more rules: **Move up** and **Move down** (or Alt+Up and Alt+Down)
+change the order, Space turns them on or off, and **Remove** (or Delete) removes them, after asking when there are
+several. **Update selected** replaces the one selected rule without changing its position or its turned-on state.
 
 The starter scenarios fill the editor with a 429 throttling response, 401
 authentication failure with a `Basic realm="XMAT"` challenge, 503 service failure, or a 200 response delayed by five
 seconds. Adjust the fields before adding the rule. A delay can trigger a client's
-timeout but does not itself simulate a disconnect. **Update selected** replaces a
-rule without changing its position. **Use selected response** copies a complete
-captured response into the editor; responses with transfer-encoding or truncated
-bodies cannot be copied. **Load body file** loads bytes as Base64, so binary bodies
+timeout but does not itself simulate a disconnect. **Use selected response** starts a new draft for
+the captured method and exact URL. Review the URL, headers (especially `Set-Cookie`)
+and body before choosing **Add rule**. Incomplete, omitted, truncated, transfer-encoded
+or trailer-bearing responses cannot be copied. **Load body file** loads bytes as Base64, so binary bodies
 are preserved. Content-Length and connection-specific headers are managed by XMAT.
+
+To make rules from captured sessions, as Fiddler does, select up to 128 sessions and choose
+**Create AutoResponder rules** (**rule** for one session) from their context menu, or drag them onto the tab's list of
+rules. Each session becomes a rule, turned off, that answers its exact method and URL with the recorded response; review
+the URL, headers and body for private data before you turn it on. Sessions without a complete response of at most
+1 MiB that can be copied are left out and counted. The new rules are added after the last rule together, or none of
+them when that would pass 128 rules. Read-only captures take no rules. A drag of more than 128 sessions is refused, and
+the tab says why. When the rules no longer fit in a rule file of 4 MiB, the tab says that **Save rules** cannot save
+them; the rules stay as they are.
+To drag several sessions, press on one of the selected sessions and drag it; pressing and releasing it without a
+drag selects it alone.
+
+**Test the rules** shows which rule would answer a method and URL, or the selected session's, from the rules in the
+list as if they were enabled, and says so when they are not. Request scripts, the block list and the server take no
+part, and nothing is sent: it reports what `xmat autoresponder test` and Agent Access report for the same rules.
+
+To find out which existing rules would match archived requests, run `xmat autoresponder test RULES_FILE --saz INPUT.saz`.
+It prints match indices, actions and predicted statuses, never the URLs, headers or bodies. It neither replays the requests nor creates rules.
+To create rule drafts from the archived **responses** instead, run `xmat autoresponder import-saz INPUT.saz`.
+It reports only a count. Add `--out FILE --include-sensitive` to save a new private
+JSON file containing the exact URLs and response content, not request headers or bodies.
+The files are not sanitized: review before sharing, and explicitly set `enabled: true`
+only on the rules you want to use. No rule is activated by import. Sessions retain
+archive frame order; if any session cannot be converted, no output is written.
+Limits: 128 sessions, 8 MiB each for the archive and total expanded data, 2 MiB per entry,
+1 MiB per response body, and 4 MiB for the resulting JSON.
 
 Rules apply per capture, run after request scripts and the block list, and do not
 apply to bypassed TLS connections or WebSocket upgrades. Mock responses are recorded
-in the capture; response scripts do not run on them. Rules are not saved with captures
+in the capture; response scripts do not run on them. Captures distinguish a response
+created by an AutoResponder rule (including its rule ID) from a generic proxy-generated
+response. Drop and Reset are recorded as intervention provenance without fabricating a
+response status, body or response timestamp. Terminal actions are exercised for
+intercepted HTTP/1.1 and HTTP/2; no HTTP/3 Drop/Reset behavior is guaranteed.
+Older captures without this metadata remain unknown rather than being
+classified as ordinary origin responses. Rules are not saved with captures
 or active after restarting XMAT: use **Save rules** and **Load rules** to reuse them.
-Saved files can contain sensitive headers and bodies; review them before sharing.
-Bodies are limited to 1 MiB, rule files to 4 MiB, and each set to 128 rules. Loading
-replaces the current set and can immediately affect matching traffic.
+**Save rules** asks for a file name, then whether to save every rule's URL, response headers and body, No by default,
+for every save. It saves the rules and the unmatched request policy as they were when you chose it, like a request
+file: privately, only on a local NTFS drive, and never in place of another file, so choose a new filename. Closing
+XMAT while it saves stops the save; a file that was already saved by then stays saved.
+Saved files can contain credentials, cookies and other sensitive headers and bodies; review them before sharing.
+Bodies are limited to 1 MiB, rule files to 4 MiB, and each set to 128 rules. **Load rules** reads a file from a
+local drive, not a network share or a link, and asks before it replaces the rules and the unmatched request policy.
+It then turns **Enable AutoResponder rules** off, so loaded rules answer nothing until you review them and enable them;
+each rule keeps its own turned-on state. If you leave the tab or switch captures while **Load rules** reads the file,
+it stops without asking and changes nothing.
+
+For headless foreground capture, pass the saved rules with
+`xmat capture --port PORT --duration-seconds SECONDS --out FILE.xmatcap --autoresponder RULES_FILE`.
+The file is validated and staged before the listener starts. The CLI uses the shared matcher and records mock
+responses, but does not load GUI scripts or GUI policy state; TLS rules apply only when the explicit CA supplied
+with `--root-pfx` is trusted by the client and XMAT can intercept the connection.
+
+Rule files written by this version use format version 3, which adds each rule's `action` to version 2. They retain
+each rule's stable ID, match mode and enabled state. Version 1 and 2 files remain readable; version 1 files load as
+ordered legacy-glob rules. The match modes are `LegacyGlob` (the URL pattern), `Exact` (canonical absolute URL),
+`Contains` and `Not` (ordinal literal search in the absolute URL), and `Regex`
+(a bounded, non-backtracking regular expression over the absolute URL). Method
+matching is case-insensitive in every mode; URL path and query text remain
+case-sensitive. Regex patterns are limited to 512 characters and unsupported
+constructs are rejected. When the editor updates a rule, its ID and turned-on state are preserved.
+
+In versions 2 and 3, omit `unmatched` (or use `"unmatched": "passthrough"`) for normal forwarding.
+Choose `"unmatched": "local404"` to return an empty 404 for every eligible request with no matching enabled rule,
+even when the list is empty. The capture records `auto-responder-miss` rather than a rule ID.
+Disabling AutoResponder also disables this policy. It is not a network block list: opaque TLS and WebSockets are unaffected.
+
+To redirect a client, a version 2 or 3 rule can specify `"redirectPath": "/next"` instead of `status`, `headers` and `body`.
+XMAT returns a 302 with that same-origin `Location`; it never fetches the destination. A client that follows it
+makes a separate request. Use a single leading slash, no fragment and no substitutions. Saving the rule expands
+the shorthand into its equivalent status and header. This path restriction applies to the shorthand, not to
+custom response headers on ordinary rules.
 
 ## Inspect requests and responses
 
@@ -1049,8 +1183,9 @@ and HEAD, which usually have no body, the dialog says so. Add the parts, then se
 ### Drag a request into the composer
 
 Drag a request from a connections list onto an open composer to edit and send it there.
-One request is dragged at a time; CONNECT tunnels, protocol upgrades, and requests
-recorded without their body cannot be dragged. The composer loads a copy of the request
+One request is dragged at a time: the one you press on, also when several are selected.
+CONNECT tunnels, protocol upgrades, and requests recorded without their body cannot be
+dragged. The composer loads a copy of the request
 as it was when the drag began, clears the previous response, and sends nothing. If you
 have edited the request in the composer, it asks before replacing it; in Raw mode, the
 request always counts as edited, and the dropped request loads in Parsed mode. A drop

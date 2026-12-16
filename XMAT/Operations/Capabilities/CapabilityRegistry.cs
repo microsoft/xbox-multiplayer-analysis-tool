@@ -18,10 +18,13 @@ namespace XMAT.Operations.Capabilities
         internal const string MarkCaptureTextOperation = "XMAT.Operations.CaptureFiles.MarkCaptureTextOperation";
         internal const string FilterCaptureSessionsOperation = "XMAT.Operations.Captures.FilterCaptureSessionsOperation";
         internal const string ExportCaptureSessionsOperation = "XMAT.Operations.Export.ExportCaptureSessionsOperation";
+        internal const string AutoResponderRulesOperation = "XMAT.Operations.AutoResponder.AutoResponderRulesOperation";
         internal const string CaptureProxyRoute =
-            "capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] " +
+            "capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] " +
             "[--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N] " +
             "[--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]";
+        internal const string CaptureAutoResponderRoute =
+            "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE";
 
         private const string Owner = "XMAT-021";
         private const string MainWindowXaml = "Windows/MainWindow.xaml";
@@ -51,6 +54,7 @@ namespace XMAT.Operations.Capabilities
         private const string SequenceRangeXaml = "Engines/WebServiceProxy/Windows/SequenceRangeWindow.xaml";
         private const string VerifyDiffXaml = "Engines/WebServiceProxy/Windows/VerifyDiffWindow.xaml";
         private const string MultipartFormXaml = "Engines/WebServiceProxy/Windows/MultipartFormWindow.xaml";
+        private const string BreakpointsXaml = "Engines/WebServiceProxy/Views/BreakpointsView.xaml";
 
         private const string AppCommandsPrefix = "XMAT.AppCommands.";
         private const string DeviceTabsPrefix = "XMAT.AllCaptureDevicesTabControl.";
@@ -209,6 +213,21 @@ namespace XMAT.Operations.Capabilities
                     EnumValue(CaptureTypeEnum, "WebProxy"),
                 }),
             Capability.Supported(
+                "capture.break-mock-response", "Pause an exact loopback mock response", "S10",
+                cli: "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL",
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
+                gui: BreakpointEntryPoints()),
+            Capability.Supported(
+                "capture.break-origin-response", "Pause an exact loopback buffered origin response", "S10",
+                cli: "capture --port N --duration-seconds N --out FILE --break-origin-response URL",
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
+                gui: BreakpointEntryPoints()),
+            Capability.Supported(
+                "capture.break-request", "Pause an exact loopback request", "S10",
+                cli: "capture --port N --duration-seconds N --out FILE --break-request URL",
+                operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
+                gui: BreakpointEntryPoints()),
+            Capability.Supported(
                 "capture.generic", "Capture an explicit-proxy (generic) device", "S5",
                 cli: CaptureProxyRoute,
                 operation: "XMAT.Operations.Captures.CaptureProxyOperation",
@@ -285,18 +304,45 @@ namespace XMAT.Operations.Capabilities
             Capability.Planned(
                 "script.validate", "Validate a capture script without running it", "S8a", Owner,
                 gui: new[] { Command(ScriptCommandsPrefix + "ValidateScript") }),
-            Capability.Planned(
-                "capture.auto-responder", "Mock proxy responses with ordered rules", "S8a", Owner,
+            Capability.Supported(
+                "capture.auto-responder", "Mock proxy responses with ordered rules", "S10",
+                cli: CaptureAutoResponderRoute,
+                operation: "XMAT.Operations.Captures.CaptureProxyOperation",
                 gui: new[]
                 {
                     Click(AutoResponderXaml, "Add_Click"),
                     Click(AutoResponderXaml, "Update_Click"),
+                    Click(AutoResponderXaml, "MoveUp_Click"),
+                    Click(AutoResponderXaml, "MoveDown_Click"),
                     Click(AutoResponderXaml, "Remove_Click"),
                     Click(AutoResponderXaml, "BodyFile_Click"),
                     Click(AutoResponderXaml, "CapturedResponse_Click"),
                     Click(AutoResponderXaml, "Save_Click"),
                     Click(AutoResponderXaml, "Load_Click"),
                 }),
+            Capability.Supported(
+                "autoresponder.rules.import-saz", "Create disabled response rules from captured sessions or a SAZ archive", "S10",
+                cli: "autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]",
+                operation: "XMAT.Operations.AutoResponder.AutoResponderSessionRulesOperation",
+                gui: new[] { Command(ProxyCommandsPrefix + "CreateAutoResponderRules") }),
+            Capability.Supported(
+                "autoresponder.rules.offline",
+                "Validate AutoResponder rules and test their first-match behavior without sending requests",
+                "S10",
+                cli: "autoresponder validate RULES_FILE",
+                operation: AutoResponderRulesOperation,
+                gui: new[]
+                {
+                    Click(AutoResponderXaml, "Test_Click"),
+                    Click(AutoResponderXaml, "TestSelectedSession_Click"),
+                }) with
+                {
+                   AdditionalCliRoutes = new[]
+                   {
+                       "autoresponder test RULES_FILE --url URL [--method METHOD]",
+                       "autoresponder test RULES_FILE --saz INPUT.saz",
+                   },
+                },
             // The lists last only for the session, but they change what the proxy captures, so they are not
             // presentation.
             Capability.Planned(
@@ -342,11 +388,15 @@ namespace XMAT.Operations.Capabilities
             // authentication only when allowed for the run's one origin; the replays are not captured. The composer is its
             // GUI adapter for one request, or one per number of a URL with '#' (SequenceRangeWindow).
             Capability.Supported(
+                "request.managed-replay-routes", "List active desktop capture proxy routes for explicit CLI replay", "S9",
+                cli: "replay-routes [--instance ID]"),
+            Capability.Supported(
                 "request.replay", "Replay captured requests, as captured or edited", "S9",
                 cli: "replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] " +
                     "[--verify] [--verify-diff] [--url URL | --origin URL] [--method METHOD] [--header \"NAME: VALUE\"]... " +
                     "[--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
+                    "[--managed-proxy CAPTURE_ID --allow-managed-proxy] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
                     "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] " +
                     "[--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]",
@@ -384,7 +434,8 @@ namespace XMAT.Operations.Capabilities
                     "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
-                    "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy]",
+                    "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] " +
+                    "[--managed-proxy CAPTURE_ID --allow-managed-proxy]",
                 operation: ReplayOperation,
                 gui: new[]
                 {
@@ -658,6 +709,20 @@ namespace XMAT.Operations.Capabilities
                 "Presentation: session-only navigation over rows already in the Replays tab; sends go through " +
                     "request.replay, and headless runs keep no session",
                 gui: new[] { Click(ComposerXaml, "History_Click") }),
+            Capability.GuiOnly(
+                "view.breakpoints-draft", "Breakpoint setup draft",
+                "Presentation: discards setup changes that were never applied; nothing reaches the capture until Apply",
+                gui: new[] { Click(BreakpointsXaml, "Revert_Click") }),
+        };
+
+        // One Breakpoints tab operates all three stages: it applies the setup, resumes or aborts each pause and shows
+        // its request.
+        private static string[] BreakpointEntryPoints() => new[]
+        {
+            Click(BreakpointsXaml, "Apply_Click"),
+            Click(BreakpointsXaml, "Resume_Click"),
+            Click(BreakpointsXaml, "Abort_Click"),
+            Click(BreakpointsXaml, "ShowRequest_Click"),
         };
 
         private static string[] ExportEntryPoints(string fileCommand) => new[]

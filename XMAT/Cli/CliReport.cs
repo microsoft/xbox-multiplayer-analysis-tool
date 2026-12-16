@@ -13,6 +13,7 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
+using XMAT.Operations.AutoResponder;
 
 namespace XMAT.Cli
 {
@@ -106,6 +107,20 @@ namespace XMAT.Cli
         internal MarkCaptureTextCounts Counts { get; set; }
     }
 
+    // Data-free allow-listed summary of offline AutoResponder validation/testing.
+    internal sealed class CliAutoResponderReport
+    {
+        internal static CliAutoResponderReport From(CliRequest request) =>
+            new() { Operation = request.AutoResponderImport != null
+                ? (request.AutoResponderImport.Output == null ? "preview-saz" : "import-saz")
+                : request.AutoResponderRules.SazPath != null ? "test-saz"
+                : request.AutoResponderRules.TestUrl != null ? "test" : "validate" };
+
+        internal string Operation { get; private init; }
+
+        internal AutoResponderRulesResult Result { get; set; }
+    }
+
     internal sealed class CliDoctorReport
     {
         internal CliDoctorReport(string target)
@@ -147,6 +162,8 @@ namespace XMAT.Cli
         // The HTTP version that the run asks for (CliReplayCommand.RequestedHttpVersion): the options', and, once a request
         // file was read, the file's unless --http-version says otherwise.
         internal ReplayHttpVersion HttpVersion { get; set; }
+
+        internal ManagedReplayRouteInfo ManagedProxyRoute { get; set; }
 
         // How a replay run used its capture's stored text (ReplayResult.StoredText), once it sent; null for compose.
         internal StoredTextSummary StoredText { get; set; }
@@ -270,6 +287,8 @@ namespace XMAT.Cli
 
         internal CliReplayReport Replay { get; set; }
 
+        internal IReadOnlyList<ManagedReplayRouteInfo> ManagedReplayRoutes { get; set; }
+
         internal CliSaveRequestReport SaveRequest { get; set; }
 
         internal CliCurlReport Curl { get; set; }
@@ -277,6 +296,8 @@ namespace XMAT.Cli
         internal CliDoctorReport Doctor { get; set; }
 
         internal CliMarkCaptureTextReport MarkCaptureText { get; set; }
+
+        internal CliAutoResponderReport AutoResponder { get; set; }
 
         internal IReadOnlyList<CliCommandHelp> Commands { get; set; }
 
@@ -383,6 +404,10 @@ namespace XMAT.Cli
                         MaxInputMib =
                             parsed.Request.MaxInputMib,
                     };
+            }
+            else if (parsed is { Succeeded: true, Request.Command: CliCommands.AutoResponder })
+            {
+                report.AutoResponder = CliAutoResponderReport.From(parsed.Request);
             }
 
             report.Fail(CliExitCodes.Internal, "cli.internal", "xmat stopped because of an internal error.");

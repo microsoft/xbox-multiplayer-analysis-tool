@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography.X509Certificates;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Export;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -58,6 +59,7 @@ namespace XMAT.Tests.Proxy
             IDataRecord record = capture.RowFor("/resource");
             var row = new ProxyConnectionModel(record);
             Assert.Equal(((int)response.StatusCode).ToString(CultureInfo.InvariantCulture), row.Status);
+            Assert.Equal(ResponseIntervention.ProxyGenerated, row.ResponseIntervention);
             Assert.True(row.HasRecordedResponseTimestamp, $"{route} {failure}: the response time was not recorded");
             Assert.InRange(
                 DateTime.Parse(record.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp), CultureInfo.InvariantCulture),

@@ -8,6 +8,7 @@ using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using XMAT.Operations;
+using XMAT.Operations.AutoResponder;
 using XMAT.Operations.Analysis;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
@@ -29,14 +30,16 @@ namespace XMAT.Cli
         internal const string Capture = "capture";
         internal const string Help = "help";
         internal const string MarkCaptureText = "mark-capture-text";
+        internal const string AutoResponder = "autoresponder";
         internal const string Replay = "replay";
+        internal const string ReplayRoutes = "replay-routes";
         internal const string SaveRequest = "save-request";
         internal const string Version = "version";
         internal const string Agent = "agent";
 
         // The commands xmat.exe runs. Each one needs a Supported capability in the registry (XMAT.Tests/Cli checks it).
         internal static IReadOnlyList<string> Implemented { get; } =
-            new[] { Agent, Analyze, Capture, Compose, Curl, Doctor, Export, MarkCaptureText, Replay, SaveRequest };
+            new[] { Agent, Analyze, AutoResponder, Capture, Compose, Curl, Doctor, Export, MarkCaptureText, Replay, ReplayRoutes, SaveRequest };
     }
 
     internal sealed record CliRequest(
@@ -56,7 +59,12 @@ namespace XMAT.Cli
         int MaxInputMib = 0,
         CliAgentRequest Agent = null,
         CaptureProxyRequest Capture = null,
-        string ShapingProfilePath = null);
+        string ShapingProfilePath = null,
+        AutoResponderRulesRequest AutoResponderRules = null,
+        AutoResponderSazImportRequest AutoResponderImport = null,
+        string BreakpointUrl = null,
+        BreakpointStage BreakpointStage = BreakpointStage.Request,
+        Guid? ReplayRouteInstanceId = null);
 
     // What xmat replay, compose and save-request send or save, as their command lines give it. Headers and RemoveHeaders
     // keep the order they were given in; BodyFile and RequestFile are read when the run starts. Selection is the --request
@@ -113,7 +121,9 @@ namespace XMAT.Cli
         ReplayRawTarget RawTarget = null,
         bool AllowRaw = false,
         bool FixContentLength = false,
-        bool AcceptStoredText = false)
+        bool AcceptStoredText = false,
+        Guid? ManagedProxyCaptureId = null,
+        bool AllowManagedProxy = false)
     {
         internal static CliReplay Default { get; } = new();
     }
@@ -173,6 +183,8 @@ namespace XMAT.Cli
         internal const string HttpVersionOption = "--http-version";
         internal const string ConnectToOption = "--connect-to";
         internal const string ProxyOption = "--proxy";
+        internal const string ManagedProxyOption = "--managed-proxy";
+        internal const string ReplayRouteInstanceOption = "--instance";
         internal const string ClientCertOption = "--client-cert";
         internal const string AllowClientCertOption = "--allow-client-cert";
         internal const string WindowsAuthSwitch = "--windows-auth";
@@ -184,6 +196,7 @@ namespace XMAT.Cli
         internal const string AllowOriginChangeSwitch = "--allow-origin-change";
         internal const string AllowConnectToSwitch = "--allow-connect-to";
         internal const string AllowProxySwitch = "--allow-proxy";
+        internal const string AllowManagedProxySwitch = "--allow-managed-proxy";
         internal const string RequestFileOption = "--request-file";
         internal const string ClearHeadersSwitch = "--clear-headers";
         internal const string EmptyBodySwitch = "--empty-body";
@@ -255,9 +268,16 @@ namespace XMAT.Cli
         internal const string RawOptionsMessage =
             "With --raw, the file is the whole request, sent over HTTP/1.1 directly or through --connect-to, without " +
                 "following redirects: --method, --header, --remove-header, --clear-headers, --body-file, --empty-body, " +
-                "--form, --form-string, --form-type, --request-file, --sequence, --proxy, --allow-proxy, --client-cert, " +
-                "--allow-client-cert, --windows-auth, --allow-windows-auth and --allow-origin-change do not apply, nor " +
+                "--form, --form-string, --form-type, --request-file, --sequence, --proxy, --allow-proxy, --managed-proxy, " +
+                "--allow-managed-proxy, --client-cert, --allow-client-cert, --windows-auth, --allow-windows-auth and " +
+                "--allow-origin-change do not apply, nor " +
                 "--http-version other than 1.1 or --follow-redirects other than 0.";
+
+        internal const string ManagedProxyConsentMessage =
+            "--managed-proxy needs --allow-managed-proxy, and --allow-managed-proxy needs --managed-proxy.";
+
+        internal const string ManagedProxyConflictMessage =
+            "--managed-proxy cannot be used with --proxy or --connect-to; it selects the running XMAT capture proxy.";
 
         internal const string TargetMessage =
             "--target takes an origin, http://HOST or https://HOST with an optional :PORT: a host name or an IP address (an " +
@@ -356,6 +376,7 @@ namespace XMAT.Cli
             HttpVersionOption,
             ConnectToOption,
             ProxyOption,
+            ManagedProxyOption,
             ClientCertOption,
             AllowClientCertOption,
             AllowWindowsAuthOption,
@@ -398,6 +419,7 @@ namespace XMAT.Cli
             AllowUnsafeMethodsSwitch,
             AllowConnectToSwitch,
             AllowProxySwitch,
+            AllowManagedProxySwitch,
             WindowsAuthSwitch,
             SaveSazSwitch,
         };
@@ -439,6 +461,8 @@ namespace XMAT.Cli
             WindowsAuthSwitch,
             AllowWindowsAuthOption,
             AllowOriginChangeSwitch,
+            ManagedProxyOption,
+            AllowManagedProxySwitch,
         };
 
         // replay also takes --accept-stored-text, which save-request and curl take too: the acceptance of an unmarked XMAT
@@ -499,11 +523,13 @@ namespace XMAT.Cli
             AllowWindowsAuthOption,
             SequenceOption,
             OriginOption,
+            ManagedProxyOption,
         };
 
         private static readonly HashSet<string> CurlSendOnlySwitches = new(StringComparer.Ordinal)
         {
-            AllowConnectToSwitch, AllowProxySwitch, AllowUnsafeMethodsSwitch, VerifySwitch, VerifyDiffSwitch, WindowsAuthSwitch,
+            AllowConnectToSwitch, AllowProxySwitch, AllowManagedProxySwitch, AllowUnsafeMethodsSwitch,
+            VerifySwitch, VerifyDiffSwitch, WindowsAuthSwitch,
         };
 
         private static readonly HashSet<string> CurlReadOptions = new(SaveRequestOptions.Concat(CurlSendOnlyOptions), StringComparer.Ordinal);
@@ -515,7 +541,8 @@ namespace XMAT.Cli
         internal const string CurlSendOnlyMessage =
             "xmat curl exports each request with curl's default transport and sends nothing: --repeat, --parallel, " +
             "--timeout, --max-response-mib, --follow-redirects, --connect-to, --allow-connect-to, --proxy, --allow-proxy, " +
-            "--client-cert, --allow-client-cert, --windows-auth, --allow-windows-auth, --sequence, --allow-unsafe-methods, " +
+            "--managed-proxy, --allow-managed-proxy, --client-cert, --allow-client-cert, --windows-auth, " +
+            "--allow-windows-auth, --sequence, --allow-unsafe-methods, " +
             "--verify, --verify-diff and --origin do not apply.";
 
         internal const string CurlHttpVersionMessage =
@@ -593,6 +620,16 @@ namespace XMAT.Cli
             if (first == CliCommands.MarkCaptureText)
             {
                 return ParseMarkCaptureText(args);
+            }
+
+            if (first == CliCommands.AutoResponder)
+            {
+                return CliAutoResponderCommand.Parse(args);
+            }
+
+            if (first == CliCommands.ReplayRoutes)
+            {
+                return ParseReplayRoutes(args);
             }
 
             if (first == CliCommands.Replay)
@@ -845,6 +882,42 @@ namespace XMAT.Cli
                 ? CliParseResult.UsageError(command, "cli.usage.invalid-value", InvalidProcessSelectorMessage)
                 : null;
             return error == null ? selectors.Value : null;
+        }
+
+        private static CliParseResult ParseReplayRoutes(IReadOnlyList<string> args)
+        {
+            const string command = CliCommands.ReplayRoutes;
+            var arguments = new CliArguments();
+            CliParseResult error = arguments.Read(
+                args, command, new HashSet<string>(StringComparer.Ordinal) { ReplayRouteInstanceOption });
+            if (error != null)
+            {
+                return error;
+            }
+
+            if (arguments.HelpRequested)
+            {
+                return HelpFor(command);
+            }
+
+            if (arguments.Positionals.Count != 0)
+            {
+                return CliParseResult.UsageError(command, "cli.usage.unexpected-argument", "replay-routes takes no positional arguments.");
+            }
+
+            Guid? instanceId = null;
+            if (arguments.Options.TryGetValue(ReplayRouteInstanceOption, out string value))
+            {
+                if (!Guid.TryParseExact(value, "D", out Guid parsed) || parsed == Guid.Empty)
+                {
+                    return CliParseResult.UsageError(
+                        command, "cli.usage.invalid-value", "--instance takes a running desktop instance id in GUID format.");
+                }
+
+                instanceId = parsed;
+            }
+
+            return CliParseResult.Success(new CliRequest(command, ReplayRouteInstanceId: instanceId));
         }
 
         private static CliParseResult ParseDoctor(IReadOnlyList<string> args)
@@ -1692,6 +1765,33 @@ namespace XMAT.Cli
                 return CliParseResult.UsageError(command, "cli.usage.invalid-value", ProxyMessage);
             }
 
+            bool hasManagedProxy = arguments.Options.TryGetValue(ManagedProxyOption, out string managedProxyText);
+            bool allowManagedProxy = arguments.Options.ContainsKey(AllowManagedProxySwitch);
+            Guid? managedProxyCaptureId = null;
+            if (hasManagedProxy != allowManagedProxy)
+            {
+                return CliParseResult.UsageError(
+                    command, "cli.usage.conflicting-options", ManagedProxyConsentMessage);
+            }
+
+            if (hasManagedProxy)
+            {
+                if (!Guid.TryParseExact(managedProxyText, "D", out Guid captureId) || captureId == Guid.Empty)
+                {
+                    return CliParseResult.UsageError(
+                        command, "cli.usage.invalid-value", "--managed-proxy takes a capture id from xmat replay-routes.");
+                }
+
+                if (proxy != null || arguments.Options.ContainsKey(AllowProxySwitch) || connectTo != null ||
+                    arguments.Options.ContainsKey(AllowConnectToSwitch))
+                {
+                    return CliParseResult.UsageError(
+                        command, "cli.usage.conflicting-options", ManagedProxyConflictMessage);
+                }
+
+                managedProxyCaptureId = captureId;
+            }
+
             ReplayClientCertificate clientCertificate = null;
             if (arguments.Options.TryGetValue(ClientCertOption, out string thumbprint) &&
                 !ReplayClientCertificate.TryParse(thumbprint, out clientCertificate))
@@ -1735,6 +1835,8 @@ namespace XMAT.Cli
                 SaveSaz: arguments.Options.ContainsKey(SaveSazSwitch),
                 Proxy: proxy,
                 AllowProxy: arguments.Options.ContainsKey(AllowProxySwitch),
+                ManagedProxyCaptureId: managedProxyCaptureId,
+                AllowManagedProxy: allowManagedProxy,
                 ClientCertificate: clientCertificate,
                 AllowClientCertificate: allowClientCertificate,
                 WindowsAuth: arguments.Options.ContainsKey(WindowsAuthSwitch),

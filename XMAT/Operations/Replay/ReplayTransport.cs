@@ -32,7 +32,8 @@ namespace XMAT.Operations.Replay
         ReplayConnectTo ConnectTo = null,
         ReplayProxy Proxy = null,
         ReplayClientCertificate ClientCertificate = null,
-        bool WindowsAuth = false)
+        bool WindowsAuth = false,
+        ManagedReplayRouteLease ManagedRoute = null)
     {
         internal const string DirectName = "direct";
         internal const string ConnectToName = "connect-to";
@@ -41,18 +42,23 @@ namespace XMAT.Operations.Replay
 
         internal static ReplayTransportOptions Default { get; } = new();
 
+        internal ReplayProxy EffectiveProxy => ManagedRoute?.Proxy ?? Proxy;
+
         internal bool IsDefault =>
-            HttpVersion == ReplayHttpVersion.Auto && ConnectTo == null && Proxy == null && ClientCertificate == null &&
-            !WindowsAuth;
+            HttpVersion == ReplayHttpVersion.Auto && ConnectTo == null && Proxy == null && ManagedRoute == null &&
+            ClientCertificate == null && !WindowsAuth;
 
         // Whether the run needs a sender of its own, made for it and disposed when it ends: a connect-to endpoint, a proxy,
         // a client certificate and Windows authentication are settings of the handler, so no pooled connection may carry
         // the run's requests, and no connection that Windows authentication authenticated outlives the run. The HTTP
         // version is asked for per request, so it alone needs none.
-        internal bool NeedsOwnSender => ConnectTo != null || Proxy != null || ClientCertificate != null || WindowsAuth;
+        internal bool NeedsOwnSender =>
+            ConnectTo != null || EffectiveProxy != null || ClientCertificate != null || WindowsAuth;
 
         // How a send was configured to reach the server, as replay reports it: "direct", "connect-to" or "proxy".
-        internal string TransportName => ConnectTo != null ? ConnectToName : Proxy != null ? ProxyName : DirectName;
+        internal string TransportName =>
+            ConnectTo != null ? ConnectToName :
+            EffectiveProxy != null ? ProxyName : DirectName;
 
         internal string HttpVersionName => VersionName(HttpVersion);
 

@@ -69,8 +69,15 @@ namespace XMAT.Operations.Captures
             // As in the GUI, web requests are attributed to the capture device so analysis counts them as one console.
             proxy.ReceivedWebRequest += (_, args) =>
                 args.AcceptRequest &= RecordRequest(args.Request, args.Timestamp, args.ConnectionID, DeviceName);
+            proxy.RequestIntervention += (_, args) =>
+                args.CaptureSucceeded &= RecordRequestIntervention(args.Request, args.Intervention);
             // Terminal events also complete streams during shutdown; progress snapshots would double-charge prefixes.
-            proxy.ReceivedWebResponse += (_, args) => args.SendResponse &= RecordResponse(args.Request, args.Response, args.Timestamp);
+            proxy.ReceivedWebResponse += (_, args) =>
+                args.SendResponse &= args.DeferCaptureUntilWrite
+                    ? Guard(() => EnsureBudget(ResponseBytes(args.Response)))
+                    : RecordResponse(args.Request, args.Response, args.Timestamp, args.CaptureIntervention);
+            proxy.BufferedOriginResponseWritten += (_, args) =>
+                RecordResponse(args.Request, args.Response, args.Timestamp, args.CaptureIntervention);
             proxy.CompletedSslConnectionRequest += (_, args) => Guard(() =>
             {
                 using var command = _connection.CreateCommand();
@@ -83,13 +90,21 @@ namespace XMAT.Operations.Captures
             });
         }
 
-        internal bool RecordResponse(ClientRequest request, ServerResponse response, DateTime timestamp) => Guard(() =>
+        internal bool RecordResponse(
+            ClientRequest request,
+            ServerResponse response,
+            DateTime timestamp,
+            ResponseIntervention? intervention = null) => Guard(() =>
         {
             byte[] bodyBytes = response.BodyBytes ?? Array.Empty<byte>();
             string headers = response.FirstLineAndHeaders;
             string trailers = response.Trailers.ToString();
+            string responseIntervention = (intervention ??
+                (response.Intervention.Kind == ResponseInterventionKind.Unknown
+                    ? ResponseIntervention.None
+                    : response.Intervention)).ToStoredValue();
             // Reserve stored size before encoding: observers can supply bodies larger than the streaming limit.
-            CheckBudget((long)Encoding.UTF8.GetByteCount(headers) + Encoding.UTF8.GetByteCount(trailers) + Base64Length(bodyBytes));
+            CheckBudget(ResponseBytes(headers, trailers, bodyBytes));
             string body = Convert.ToBase64String(bodyBytes);
             using var command = _connection.CreateCommand();
             command.CommandText = $"UPDATE {WebServiceCaptureMethod.TableName} SET " +
@@ -98,15 +113,31 @@ namespace XMAT.Operations.Captures
                 $"\"{WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders}\"=$headers, " +
                 $"\"{WebProxyCaptureSchema.ResponseTrailers}\"=$trailers, " +
                 $"\"{WebProxyCaptureSchema.ResponseBodyTruncatedAt}\"=$truncated, " +
+                $"\"{WebProxyCaptureSchema.ResponseInterventionField}\"=$intervention, " +
                 $"\"{WebServiceCaptureMethod.FieldKey_ResponseBody}\"=$body WHERE id=$id";
             command.Parameters.AddWithValue("$time", Time(timestamp));
             command.Parameters.AddWithValue("$status", response.Status);
             command.Parameters.AddWithValue("$headers", headers);
             command.Parameters.AddWithValue("$trailers", trailers);
             command.Parameters.AddWithValue("$truncated", response.CaptureTruncatedAt);
+            command.Parameters.AddWithValue("$intervention", responseIntervention);
             command.Parameters.AddWithValue("$body", body);
             command.Parameters.AddWithValue("$id", request.RequestNumber);
             command.ExecuteNonQuery();
+        });
+
+        private bool RecordRequestIntervention(ClientRequest request, ResponseIntervention intervention) => Guard(() =>
+        {
+            string value = intervention.ToStoredValue();
+            if (string.IsNullOrEmpty(value))
+                throw new InvalidOperationException("The reason XMAT ended the request is invalid.");
+            using var command = _connection.CreateCommand();
+            command.CommandText = $"UPDATE {WebServiceCaptureMethod.TableName} SET " +
+                $"\"{WebProxyCaptureSchema.ResponseInterventionField}\"=$intervention WHERE id=$id";
+            command.Parameters.AddWithValue("$intervention", value);
+            command.Parameters.AddWithValue("$id", request.RequestNumber);
+            if (command.ExecuteNonQuery() != 1)
+                throw new InvalidOperationException("The ended request's row is missing.");
         });
 
         private bool RecordRequest(ClientRequest request, DateTime timestamp, int connection, string clientIp) => Guard(() =>
@@ -193,6 +224,12 @@ namespace XMAT.Operations.Captures
                 throw new InvalidOperationException("Capture data limit reached.");
             }
         }
+
+        private static long ResponseBytes(ServerResponse response) => ResponseBytes(
+            response.FirstLineAndHeaders, response.Trailers.ToString(), response.BodyBytes ?? Array.Empty<byte>());
+
+        private static long ResponseBytes(string headers, string trailers, byte[] body) =>
+            (long)Encoding.UTF8.GetByteCount(headers) + Encoding.UTF8.GetByteCount(trailers) + Base64Length(body);
 
         private static long Base64Length(byte[] bytes) => (bytes.LongLength + 2) / 3 * 4;
 

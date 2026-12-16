@@ -121,11 +121,33 @@ namespace XMAT.SharedInterfaces
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string MessageType = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? PayloadBytes = null,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool PayloadTruncated = false,
-        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FromHost = null);
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? FromHost = null)
+    {
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string ResponseIntervention { get; init; }
+    }
 
     public sealed record CaptureWebSocketAvailability(
         Guid SourceId, Guid CaptureId, string DeviceName, long CaptureEpoch, bool Available,
         bool IsRunning, long RetainedMessages, string UnavailableReason);
+
+    // Read-only state; Revoked fails closed and cannot undo an already-sent origin request.
+    public enum CaptureBreakpointAvailability { Unsupported, NotConfigured, Configured, Armed, Revoked }
+
+    // NoOperator: this host shows no pauses, so none can be decided here.
+    public enum CaptureBreakpointUnsupportedReason { UnsupportedCapture, ReadOnlyCapture, UnsupportedDevice, NoOperator }
+
+    public enum CaptureBreakpointStage { Request, MockResponse, OriginResponse }
+
+    // A pending pause without the ID that decides it, its URL, method, headers or body.
+    public sealed record CaptureBreakpointPause(long RequestNumber, int BodyBytes, int ExpiresInSeconds);
+
+    // Limits and admission-ordered pending rows come from one snapshot.
+    public sealed record CaptureBreakpointState(
+        Guid SourceId, Guid CaptureId, long CaptureEpoch, CaptureBreakpointAvailability Availability,
+        CaptureBreakpointUnsupportedReason? Reason, bool LocalTestCapture, CaptureBreakpointStage? Stage,
+        string ListeningEndpoint, int? Capacity, long? ByteLimit, int? MaximumPauseSeconds,
+        IReadOnlyList<CaptureBreakpointPause> Pending);
 
     public sealed record CaptureReportDocumentDescriptor(long Id, string Type, string Console, long Length);
 

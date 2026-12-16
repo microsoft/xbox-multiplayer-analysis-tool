@@ -1,0 +1,54 @@
+<ds:Story x:Class="XMAT.DesignSystem.PausedRequestsStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          xmlns:capture="clr-namespace:XMAT.WebServiceCapture;assembly=XboxMultiplayerAnalysisTool"
+          Title="Paused requests"
+          Summary="A web proxy capture's Breakpoints tab: the setup that the capture's next toolbar Start arms, and the traffic to one loopback URL that the armed capture then holds at the chosen stage until it's resumed or aborted, for at most 30 seconds. Each example is the real tab, showing a capture that the page sets up without a proxy: made-up requests, on a clock that stands still."
+          Section="Patterns"
+          DefinedIn="XMAT/Engines/WebServiceProxy/Views/BreakpointsView.xaml, XMAT/Engines/WebServiceProxy/Models/BreakpointsPresenter.cs">
+    <StackPanel>
+        <ds:StorySection Title="Setup" StyleName="BreakpointsView, SectionTitleStyle, with CheckBox, ComboBox, TextBox and Button (default styles)"
+                         Description="What the capture's next toolbar Start does. The setup changes only while the capture is stopped, and only Apply commits it; Revert discards the changes. While changes aren't applied or reverted, the toolbar's Start leaves the capture stopped and says why. Pausing always listens on 127.0.0.1 only, and once it's applied, the toolbar's Start reads Start with Breakpoints.">
+            <ds:StoryExample Caption="Stopped, with nothing applied">
+                <capture:BreakpointsView x:Name="StoppedView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Changes that aren't applied yet">
+                <capture:BreakpointsView x:Name="DraftView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Applied: the next toolbar Start pauses requests">
+                <capture:BreakpointsView x:Name="AppliedView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="A capture of a device that can't pause traffic">
+                <capture:BreakpointsView x:Name="UnsupportedView" Width="560"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Paused requests" StyleName="BreakpointsView, DataGrid (default style), MessageGridHeaderStyle, with WarningTextBrush"
+                         Description="While the armed capture runs, its setup is locked, and each request to the URL waits at the chosen stage in a row, oldest first, with the seconds it has left. Resume and Abort act on the selected row; their tooltips say what each does at its stage. At the origin-response stage the origin already has the requests, so a warning says that abort doesn't undo their effects. With 50 paused, the most XMAT holds, the tab says that XMAT answers other requests that would pause with 503. The tab's name, and an indicator beside the capture's toolbar, show the count whichever tab is open.">
+            <ds:StoryExample Caption="Armed, with nothing paused yet">
+                <capture:BreakpointsView x:Name="ArmedView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Requests paused, the oldest selected">
+                <capture:BreakpointsView x:Name="PendingView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Origin responses paused, with the warning">
+                <capture:BreakpointsView x:Name="OriginView" Width="560"/>
+            </ds:StoryExample>
+            <!-- The tab scrolls; the example is as tall as a short inspector, scrolled to the paused requests. -->
+            <ds:StoryExample Caption="Full: 50 paused, scrolled to the list">
+                <capture:BreakpointsView x:Name="FullView" Width="560" Height="440"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+
+        <ds:StorySection Title="Ended without a decision" StyleName="BreakpointsView, DataGrid (default style), MessageGridHeaderStyle"
+                         Description="A request that waits 30 seconds gets 504 from XMAT and leaves the list. A decision that comes after that says the request is no longer paused, and the next row is selected. When XMAT can no longer show the paused requests, it revokes the breakpoints: until the capture stops, the paused requests and every request that would pause are closed without a response.">
+            <ds:StoryExample Caption="Expired: Resume came after the selected request's 30 seconds">
+                <capture:BreakpointsView x:Name="ExpiredView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Revoked">
+                <capture:BreakpointsView x:Name="RevokedView" Width="560"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+    </StackPanel>
+</ds:Story>

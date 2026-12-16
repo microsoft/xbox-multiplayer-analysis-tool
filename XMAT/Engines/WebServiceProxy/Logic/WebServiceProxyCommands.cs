@@ -22,6 +22,9 @@ namespace XMAT.WebServiceCapture
         public static readonly RoutedUICommand ViewVerifyDiff =
             new("View verification differences", "ViewVerifyDiff", typeof(WebServiceProxyCommands));
 
+        public static readonly RoutedUICommand CreateAutoResponderRules =
+            new("Create AutoResponder rules", "CreateAutoResponderRules", typeof(WebServiceProxyCommands));
+
         public static readonly RoutedUICommand NetworkShaping =
             new("Network Shaping", "NetworkShaping", typeof(WebServiceProxyCommands));
 

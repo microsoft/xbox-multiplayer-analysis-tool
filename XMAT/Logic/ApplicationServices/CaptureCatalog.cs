@@ -169,7 +169,8 @@ namespace XMAT.ApplicationServices
             {
                 if (!string.IsNullOrEmpty(args.PropertyName) &&
                     args.PropertyName is not ("IsRunning" or "IsTransitioning" or "Port" or
-                        "PendingPort" or "DeviceStatus" or "IsReadOnly" or "DeviceName"))
+                        "PendingPort" or "DeviceStatus" or "IsReadOnly" or "DeviceName" or
+                        WebServiceDeviceCaptureController.BreakpointConfigurationChanged))
                 {
                     return;
                 }

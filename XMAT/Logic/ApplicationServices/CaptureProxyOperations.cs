@@ -54,8 +54,11 @@ namespace XMAT.ApplicationServices
                 return Task.FromResult<IReadOnlyList<string>>(SourceAddresses(target).ToArray());
             });
 
+        // A local test capture listens on 127.0.0.1 only, so, as for this PC, that is the one address a device can use.
         private IEnumerable<string> SourceAddresses(ICaptureDeviceContext target) =>
-            target.DeviceType == DeviceType.LocalPC ? ["127.0.0.1"] :
+            target.DeviceType == DeviceType.LocalPC ||
+                target.CaptureController is WebServiceDeviceCaptureController { Breakpoints.Configuration.LocalTestCapture: true }
+                ? ["127.0.0.1"] :
                 _addresses().Where(address => address.AddressFamily == AddressFamily.InterNetwork &&
                     !IPAddress.IsLoopback(address)).Select(address => address.ToString()).Distinct();
 

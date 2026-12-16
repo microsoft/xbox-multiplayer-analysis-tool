@@ -5,6 +5,7 @@
 using System;
 using System.ComponentModel;
 using System.IO.Pipes;
+using System.Linq;
 using System.Runtime.InteropServices;
 using Microsoft.Win32.SafeHandles;
 using XMAT.AgentConnection;
@@ -19,6 +20,16 @@ namespace XMAT.AgentAccess
         {
             if (instanceId == Guid.Empty || maximumInstances is < 1 or > 254)
                 throw new ArgumentOutOfRangeException(nameof(instanceId));
+            return CreateNamedPipe($"XMAT.Agent.{instanceId:N}", maximumInstances);
+        }
+
+        internal static NamedPipeServerStream CreateNamedPipe(string pipeName, int maximumInstances)
+        {
+            if (string.IsNullOrWhiteSpace(pipeName) || pipeName.Length > 128 ||
+                pipeName.Any(character => !char.IsAsciiLetterOrDigit(character) && character != '.'))
+                throw new ArgumentException("The local pipe name is invalid.", nameof(pipeName));
+            if (maximumInstances is < 1 or > 254)
+                throw new ArgumentOutOfRangeException(nameof(maximumInstances));
             var user = AgentProcessIdentity.Current();
             if (!ConvertStringSecurityDescriptorToSecurityDescriptor(
                 $"D:P(A;;GA;;;{user.UserSid})", 1, out var descriptor, out _))
@@ -31,7 +42,7 @@ namespace XMAT.AgentAccess
                     Descriptor = descriptor,
                     InheritHandle = false
                 };
-                var handle = CreateNamedPipe($@"\\.\pipe\XMAT.Agent.{instanceId:N}",
+                var handle = CreateNamedPipe($@"\\.\pipe\{pipeName}",
                     0x40000003, RejectRemoteClients, (uint)maximumInstances, 65536, 65536, 0, ref attributes);
                 if (handle.IsInvalid)
                 {
@@ -49,6 +60,17 @@ namespace XMAT.AgentAccess
         internal static bool IsAllowedClient(NamedPipeServerStream pipe) =>
             GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var processId) &&
             AgentProcessIdentity.MatchesCurrentUser(processId);
+
+        internal static bool IsAllowedClientAtSameElevation(NamedPipeServerStream pipe) =>
+            GetNamedPipeClientProcessId(pipe.SafePipeHandle, out var processId) &&
+            AgentProcessIdentity.Read(processId) == AgentProcessIdentity.Current();
+
+        internal static bool IsAllowedServer(
+            NamedPipeClientStream pipe, AgentInstanceRecord instance, AgentInstanceDirectory instances) =>
+            GetNamedPipeServerProcessId(pipe.SafePipeHandle, out var processId) &&
+            processId == instance.ProcessId &&
+            AgentProcessIdentity.Read(processId) == new AgentProcessIdentity(instance.UserSid, instance.Elevated) &&
+            instances.IsIntendedProcess(instance);
 
         [StructLayout(LayoutKind.Sequential)]
         private struct SecurityAttributes
@@ -73,6 +95,10 @@ namespace XMAT.AgentAccess
         [DllImport("kernel32.dll", SetLastError = true)]
         [return: MarshalAs(UnmanagedType.Bool)]
         private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint processId);
 
         [DllImport("kernel32.dll")]
         private static extern IntPtr LocalFree(IntPtr value);

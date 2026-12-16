@@ -265,5 +265,29 @@ namespace XMAT.Tests
                 Assert.Equal(0, setup.ConfigurationWrites);
             });
         }
+
+        [Fact]
+        public void LocalTestCapture_OffersOnlyTheLoopbackAddressItListensOn()
+        {
+            application.Run(_ =>
+            {
+                using var setup = new CaptureDeviceTestData();
+                var added = setup.Add(new(CaptureDeviceKind.GenericProxyDevice, CaptureType.WebProxy));
+                var operations = Operations(setup);
+                Assert.Equal(["192.0.2.10"], Complete(operations.GetSourceAddressesAsync(added.CaptureId)));
+
+                setup.Created.Single().Proxy.ApplyBreakpointConfiguration(new(true, false, null));
+                Assert.Equal(["127.0.0.1"], Complete(operations.GetSourceAddressesAsync(added.CaptureId)));
+                var capture = Complete(setup.Model.CaptureCatalog.GetCapturesAsync()).Single();
+                var queued = Complete(setup.Devices.SetPendingProxyPortAsync(capture.Id, capture.Revision, 9001));
+                Assert.Equal(CaptureProxyFailure.NoLocalAddress, Assert.Throws<CaptureProxyException>(() =>
+                    Complete(operations.PrepareAsync(queued.CaptureId, queued.Revision,
+                        CaptureProxyAction.ApplyPendingPort, "192.0.2.10"))).Failure);
+                var plan = Complete(operations.PrepareAsync(queued.CaptureId, queued.Revision,
+                    CaptureProxyAction.ApplyPendingPort, "127.0.0.1"));
+                Assert.Equal("127.0.0.1", plan.SourceAddress);
+                Assert.True(plan.RequiresManualSetup);
+            });
+        }
     }
 }

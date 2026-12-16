@@ -148,6 +148,7 @@ namespace XMAT.Tests.Operations.Export
                 [WebProxyCaptureSchema.ClientProcessStatus] = "local",
                 [WebProxyCaptureSchema.ResponseTrailers] = string.Empty,
                 [WebProxyCaptureSchema.ResponseBodyTruncatedAt] = 0L,
+                [WebProxyCaptureSchema.ResponseInterventionField] = ResponseIntervention.None.ToStoredValue(),
                 ["HeadersUninspectable"] = 0L,
             };
         }

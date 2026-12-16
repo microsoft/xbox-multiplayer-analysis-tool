@@ -433,6 +433,66 @@ namespace XMAT.Tests.Cli
                 new[] { "compose", "--url", "https://a.test/", "--out", "r", "--parallel", "16", "--max-response-mib", "64" }).Succeeded);
         }
 
+        [Fact]
+        public void Parse_ManagedReplayRequiresConsentAndExcludesOtherTransports()
+        {
+            const string captureId = "62af68e0-8d81-48a5-b684-631ca64ff825";
+            foreach (string[] command in new[]
+            {
+                new[] { "compose", "--url", "https://a.test/", "--out", "o" },
+                new[] { "replay", "input.saz", "--request", "1", "--out", "o" },
+            })
+            {
+                string[] selected = command.Concat(new[] { "--managed-proxy", captureId, "--allow-managed-proxy" }).ToArray();
+                CliParseResult allowed = CliCommandLine.Parse(selected);
+                Assert.True(allowed.Succeeded, allowed.Error?.Message);
+                Assert.Equal(captureId, allowed.Request.Replay.ManagedProxyCaptureId?.ToString("D"));
+                Assert.True(allowed.Request.Replay.AllowManagedProxy);
+
+                Assert.Equal(
+                    ("cli.usage.conflicting-options", CliCommandLine.ManagedProxyConsentMessage),
+                    (CliCommandLine.Parse(command.Concat(new[] { "--managed-proxy", captureId }).ToArray()).Error?.Code,
+                        CliCommandLine.Parse(command.Concat(new[] { "--managed-proxy", captureId }).ToArray()).Error?.Message));
+
+                foreach (string[] conflicting in new[]
+                {
+                    new[] { "--proxy", "http://127.0.0.1:8080", "--allow-proxy" },
+                    new[] { "--connect-to", "127.0.0.1:8080", "--allow-connect-to" },
+                })
+                {
+                    CliParseResult rejected = CliCommandLine.Parse(command.Concat(
+                        new[] { "--managed-proxy", captureId, "--allow-managed-proxy" }.Concat(conflicting)).ToArray());
+                    Assert.Equal(
+                        ("cli.usage.conflicting-options", CliCommandLine.ManagedProxyConflictMessage),
+                        (rejected.Error?.Code, rejected.Error?.Message));
+                }
+            }
+
+            Assert.Equal(
+                "cli.usage.invalid-value",
+                CliCommandLine.Parse(new[]
+                {
+                    "compose", "--url", "https://a.test/", "--out", "o",
+                    "--managed-proxy", "not-a-guid", "--allow-managed-proxy",
+                }).Error?.Code);
+        }
+
+        [Fact]
+        public void Parse_ReplayRoutesAcceptsOnlyAnOptionalDesktopInstanceId()
+        {
+            const string instanceId = "13f2af9d-9ec0-4cdf-9530-611c0a08aeb7";
+            CliRequest all = CliCommandLine.Parse(new[] { "replay-routes" }).Request;
+            CliParseResult selected = CliCommandLine.Parse(new[] { "replay-routes", "--instance", instanceId });
+
+            Assert.Equal(CliCommands.ReplayRoutes, all.Command);
+            Assert.Null(all.ReplayRouteInstanceId);
+            Assert.Equal(instanceId, selected.Request.ReplayRouteInstanceId?.ToString("D"));
+            Assert.Equal("cli.usage.invalid-value",
+                CliCommandLine.Parse(new[] { "replay-routes", "--instance", "not-a-guid" }).Error?.Code);
+            Assert.Equal("cli.usage.unexpected-argument",
+                CliCommandLine.Parse(new[] { "replay-routes", "capture-id" }).Error?.Code);
+        }
+
         // compose starts from --url or a request file; save-request from a capture, a request file or --url. Only a file's
         // request takes the completions, and a template's URL may stay a sequence template.
         [Fact]
@@ -611,9 +671,9 @@ namespace XMAT.Tests.Cli
             Assert.Equal(
                 new[]
                 {
-                    CliCommands.Agent, CliCommands.Analyze, CliCommands.Capture, CliCommands.Compose,
+                    CliCommands.Agent, CliCommands.Analyze, CliCommands.AutoResponder, CliCommands.Capture, CliCommands.Compose,
                     CliCommands.Curl, CliCommands.Doctor, CliCommands.Export,
-                    CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.SaveRequest,
+                    CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.ReplayRoutes, CliCommands.SaveRequest,
                 },
                 report.Commands.Select(command => command.Name));
             foreach (string route in CapabilityRegistry.All

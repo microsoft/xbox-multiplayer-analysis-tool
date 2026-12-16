@@ -6,6 +6,7 @@ using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.Operations.Captures
@@ -109,8 +110,46 @@ namespace XMAT.Tests.Operations.Captures
             var row = Assert.Single(saved.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
             Assert.Equal(response.CaptureTruncatedAt, WebProxyCaptureSchema.ReadResponseBodyTruncatedAt(row));
             Assert.Equal(response.Trailers.ToString(), WebProxyCaptureSchema.ReadResponseTrailers(row));
+            Assert.Equal(ResponseIntervention.None, WebProxyCaptureSchema.ReadResponseIntervention(row));
             Assert.Equal(HeaderProvenance.NoKnownLoss, WebProxyCaptureSchema.ReadHeaderProvenance(row));
             Assert.Equal(response.BodyBytes, Convert.FromBase64String(row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody)));
+        }
+
+        [Theory]
+        [InlineData(AutoResponderAction.Drop)]
+        [InlineData(AutoResponderAction.Reset)]
+        public async Task AutoResponderFailureActionsPersistProvenanceWithoutResponseFields(AutoResponderAction action)
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "failure-action.xmatcap");
+            var proxy = new WebServiceProxy();
+            var request = new ClientRequest
+            {
+                RequestNumber = 1,
+                Version = "HTTP/1.1",
+                Scheme = "http",
+                Host = "127.0.0.1",
+                Port = 12345,
+                Method = "GET",
+                Path = "/synthetic",
+            };
+            Guid ruleId = Guid.NewGuid();
+            ResponseIntervention intervention = action == AutoResponderAction.Drop
+                ? ResponseIntervention.ForAutoResponderDrop(ruleId)
+                : ResponseIntervention.ForAutoResponderReset(ruleId);
+            using (var recorder = new ProxyCaptureRecorder(path))
+            {
+                recorder.Attach(proxy);
+                Assert.True(await proxy.RaiseReceivedWebRequestAsync(1, request, CancellationToken.None));
+                Assert.True(proxy.RaiseRequestIntervention(
+                    1, request, intervention, null, CancellationToken.None));
+            }
+
+            using var saved = new SqLtReadonlyDatabase(path);
+            var row = Assert.Single(saved.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal(intervention, WebProxyCaptureSchema.ReadResponseIntervention(row));
+            Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_RequestStatus)));
+            Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp)));
         }
     }
 }

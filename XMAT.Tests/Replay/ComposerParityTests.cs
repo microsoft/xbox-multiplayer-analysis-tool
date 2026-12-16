@@ -1086,7 +1086,7 @@ namespace XMAT.Tests.Replay
         });
 
         // A drag carries an opaque id in XMAT's own format only, never the request's headers or body, and lends one
-        // replayable request: the only selected row, past the system's drag distance.
+        // replayable request: the pressed row when selected, alone or with others, past the system's drag distance.
         [Fact]
         public void DraggingARow_LendsOneReplayableRequest_ThroughAnOpaqueId()
         {
@@ -1129,7 +1129,15 @@ namespace XMAT.Tests.Replay
                 Select(grid, notKept);
                 Assert.Null(view.BeginSessionDrag(notKept));
                 grid.SelectedItems.Add(post);
-                Assert.Null(view.BeginSessionDrag(post));
+                Assert.Null(view.BeginSessionDrag(notKept));
+                using (ComposerSessionDragToken pressed = view.BeginSessionDrag(post))
+                {
+                    Assert.NotNull(pressed);
+                    ComposerSession lent = ComposerSessionDrag.Take(pressed.Data);
+                    Assert.NotSame(post, lent.Capture);
+                    Assert.Equal(("POST", "/secret"), (lent.Capture.Method, lent.Capture.Path));
+                }
+
                 Select(grid, post);
                 Assert.Null(view.BeginSessionDrag(get));
                 Assert.Null(view.BeginSessionDrag(null));
