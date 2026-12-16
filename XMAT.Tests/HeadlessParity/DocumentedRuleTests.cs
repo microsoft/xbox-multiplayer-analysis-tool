@@ -179,20 +179,22 @@ namespace XMAT.Tests.HeadlessParity
             var seams = new Dictionary<string, string>(StringComparer.Ordinal);
             foreach (Type type in assembly.GetTypes())
             {
-                foreach (MemberInfo member in type.GetMembers(All).Where(member => member.IsDefined(typeof(TestSeamAttribute), false)))
+                IEnumerable<string> names = type.GetMembers(All)
+                    .Where(member => member.IsDefined(typeof(TestSeamAttribute), false))
+                    .SelectMany(SeamNames);
+                foreach (string name in names)
                 {
-                    IEnumerable<string> names = member is PropertyInfo property
-                        ? new[] { property.GetMethod, property.SetMethod }.Where(method => method != null).Select(method => method.Name)
-                        : new[] { member.Name };
-                    foreach (string name in names)
-                    {
-                        seams[type.FullName + "::" + name] = type.FullName;
-                    }
+                    seams[type.FullName + "::" + name] = type.FullName;
                 }
             }
 
             return seams;
         }
+
+        private static IEnumerable<string> SeamNames(MemberInfo member) =>
+            member is PropertyInfo property
+                ? new[] { property.GetMethod, property.SetMethod }.Where(method => method != null).Select(method => method.Name)
+                : new[] { member.Name };
 
         private static bool IsWithin(string callerType, string owner) =>
             callerType == owner || callerType.StartsWith(owner + "+", StringComparison.Ordinal);
