@@ -17,6 +17,10 @@ or contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any addi
 
 All contributions to this project must successfully pass all current build pipelines and tests.
 
+Use a supported .NET 10 SDK; `global.json` selects the latest installed stable .NET 10
+feature band. AvalonEdit is built from pinned source as part of the solution; see
+[dependency provenance and update instructions](ThirdParty/AvalonEdit/README.md).
+
 Any new functionality added, must include appropriate testing alongside the new functionality.
 
 # Headless Parity

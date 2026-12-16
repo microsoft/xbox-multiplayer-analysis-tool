@@ -97,9 +97,18 @@ jobs:
         foreach ($root in @($output, "XMAT.Cli\bin\x64\$env:Configuration\net10.0-windows10.0.17763.0\win-x64", $desktopPublish, $cliPublish)) {
           foreach ($name in @("XboxMultiplayerAnalysisTool.exe", "xmat.exe", "xmat.dll", "xmat.deps.json",
                              "xmat.runtimeconfig.json", "AGENTS.md", "CLAUDE.md", "GEMINI.md",
-                             "docs\agent-access.md", "docs\cli.md", "docs\sql-workspace.md", "AgentBridge\XMAT.AgentBridge.exe")) {
+                             "docs\agent-access.md", "docs\cli.md", "docs\sql-workspace.md", "AgentBridge\XMAT.AgentBridge.exe",
+                             "ICSharpCode.AvalonEdit.dll", "Resources\Sql\AvalonEdit.LICENSE.txt", "Resources\Sql\AvalonEdit.source.json")) {
             if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) {
               throw "The distributed output is missing agent setup artifact: $name"
+            }
+          }
+          foreach ($depsName in @("XboxMultiplayerAnalysisTool.deps.json", "xmat.deps.json")) {
+            $deps = Get-Content -LiteralPath (Join-Path $root $depsName) -Raw | ConvertFrom-Json
+            $sourceBuild = @($deps.libraries.PSObject.Properties | Where-Object { $_.Name -like 'ICSharpCode.AvalonEdit/*' })
+            $publicPackage = @($deps.libraries.PSObject.Properties | Where-Object { $_.Name -like 'AvalonEdit/*' })
+            if ($sourceBuild.Count -ne 1 -or $sourceBuild[0].Value.type -ne 'project' -or $publicPackage.Count -ne 0) {
+              throw "The distributed output must use the AvalonEdit source project, not the public package."
             }
           }
           $agent = (& (Join-Path $root "xmat.exe") doctor --for agent) -join "`n" | ConvertFrom-Json

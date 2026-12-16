@@ -3,6 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.Versioning;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
@@ -25,6 +28,21 @@ namespace XMAT.Tests
         private static readonly XNamespace Xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
 
         public SqlQueryWorkspaceViewTests(CaptureUiApplicationFixture application) => _application = application;
+
+        [Fact]
+        public void EditorLoadsTheNet10SourceBuildWithDistributedProvenance()
+        {
+            var assembly = typeof(ICSharpCode.AvalonEdit.TextEditor).Assembly;
+            Assert.Equal(".NETCoreApp,Version=v10.0",
+                assembly.GetCustomAttribute<TargetFrameworkAttribute>().FrameworkName);
+            var metadata = assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .ToDictionary(attribute => attribute.Key, attribute => attribute.Value);
+            Assert.Equal("source", metadata["XmatDependencyBuild"]);
+            using var provenance = JsonDocument.Parse(File.ReadAllText(Path.Combine(
+                AppContext.BaseDirectory, "Resources", "Sql", "AvalonEdit.source.json")));
+            Assert.Equal(provenance.RootElement.GetProperty("commit").GetString(),
+                metadata["AvalonEditUpstreamCommit"]);
+        }
 
         [Fact]
         public void ToolbarBindingsUseOnlyTheWorkspaceAttachedToTheLazyView()
