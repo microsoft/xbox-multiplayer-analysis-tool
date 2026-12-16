@@ -421,7 +421,7 @@ namespace XMAT.Tests
                     report.CreateFilesAsync(total - 1, default))).Error);
 
             await using ICaptureReportFiles files = await report.CreateFilesAsync(total, default);
-            string script = File.ReadAllText(Path.Combine(files.SourceDirectory, interpretation.RelativePath));
+            string script = File.ReadAllText(Path.Join(files.SourceDirectory, interpretation.RelativePath));
             Assert.Equal(
                 Encoding.UTF8.GetString(
                     XMAT.Operations.Analysis.CaptureAnalysisInterpretationBuilder.ReportScript(
@@ -432,7 +432,7 @@ namespace XMAT.Tests
             Assert.Equal(
                 interpretation.Sha256,
                 Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(
-                    Path.Combine(files.SourceDirectory, interpretation.RelativePath)))));
+                    Path.Join(files.SourceDirectory, interpretation.RelativePath)))));
         }
 
         private static bool IsStaging(string path) => Path.GetFileName(path).StartsWith(AnalysisReportExporter.StagingDirectoryPrefix, StringComparison.Ordinal);

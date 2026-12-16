@@ -110,8 +110,7 @@ namespace XMAT.Tests
                 Assert.Equal(
                     (ReplayOutcome.Completed, 200, 1, ReplayTransportOptions.ManagedName, (string)null),
                     (item.Outcome, item.StatusCode, item.Redirects, item.Transport, item.ManagedRefusal));
-                Assert.NotNull(item.ManagedSendId);
-                sendId = item.ManagedSendId.Value;
+                sendId = Assert.NotNull(item.ManagedSendId);
                 Assert.Equal(
                     new[] { InterchangeRedirectPath, InterchangeTargetPath },
                     origin.Arrivals.Select(arrival => arrival.Url.AbsolutePath));

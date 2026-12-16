@@ -358,7 +358,7 @@ namespace XMAT.Tests.DesignSystem
         public void StatusCell_LabelsWhatXmatDidInTheServersPlace_InBothLooks()
         {
             var rule = Guid.Parse("0c4f6a3e-5d2b-4e1a-9f00-a4a4a4a4a4a4");
-            var requests = new (string Status, ResponseIntervention? Intervention, string Spoken)[]
+            var requests = new (string Status, ResponseIntervention Intervention, string Spoken)[]
             {
                 ("200", ResponseIntervention.ForAutoResponder(rule), "200; XMAT intervention: Mock"),
                 ("503", ResponseIntervention.ForAutoResponder(rule), "503, problem; XMAT intervention: Mock"),
@@ -378,7 +378,7 @@ namespace XMAT.Tests.DesignSystem
             };
             Assert.Equal(
                 Enum.GetValues<ResponseInterventionKind>().Order(),
-                requests.Select(request => request.Intervention.Value.Kind).Distinct().Order());
+                requests.Select(request => request.Intervention.Kind).Distinct().Order());
 
             _application.Run(window =>
             {
@@ -390,13 +390,13 @@ namespace XMAT.Tests.DesignSystem
                         string look = newLook ? "new" : "original";
                         Color Of(string key) => ((SolidColorBrush)window.FindResource(key)).Color;
                         (DataGrid grid, IReadOnlyList<ProxyConnectionModel> models) = ShowRequests(
-                            window, newLook, requests.Select(request => (request.Status, request.Intervention)));
+                            window, newLook, requests.Select(request => (request.Status, (ResponseIntervention?)request.Intervention)));
                         DataGridColumn column = grid.Columns.Single(candidate => Equals(candidate.Header, "STATUS"));
                         Assert.Equal("Status", column.SortMemberPath);
                         for (int index = 0; index < requests.Length; index++)
                         {
                             (DataGridRow _, StatusText status, TextBlock code) = StatusCell(grid, models[index]);
-                            ResponseInterventionKind kind = requests[index].Intervention.Value.Kind;
+                            ResponseInterventionKind kind = requests[index].Intervention.Kind;
                             string expected = kind is ResponseInterventionKind.None or ResponseInterventionKind.Unknown
                                 ? null
                                 : InterventionText.Name(kind);
