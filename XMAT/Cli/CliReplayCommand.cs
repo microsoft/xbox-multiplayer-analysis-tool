@@ -134,11 +134,7 @@ namespace XMAT.Cli
                         Path.Join(AppContext.BaseDirectory, "XboxMultiplayerAnalysisTool.exe"));
                     managedRoute = await ManagedReplayRouteClient.AcquireAsync(
                         instances, managedCaptureId, cancellationToken).ConfigureAwait(false);
-                    report.Replay.ManagedProxyRoute = new(
-                        managedRoute.InstanceId,
-                        managedRoute.Lease.CaptureId,
-                        managedRoute.Lease.RunId,
-                        $"http://{managedRoute.Lease.Proxy.Host}:{managedRoute.Lease.Proxy.Port}");
+                    report.Replay.ManagedProxyRoute = RouteInfo(managedRoute);
                 }
                 catch (ManagedReplayRouteException exception)
                 {
@@ -157,7 +153,7 @@ namespace XMAT.Cli
                 {
                     report.Fail(
                         CliExitCodes.Prerequisite,
-                        "replay.route-discovery-failed",
+                        ManagedReplayRouteClient.DiscoveryFailedCode,
                         "xmat could not safely acquire that active desktop replay route.");
                     return report;
                 }
@@ -573,7 +569,8 @@ namespace XMAT.Cli
                 AllowProxy: replay.AllowProxy,
                 AllowClientCertificate: replay.AllowClientCertificate,
                 AllowWindowsAuth: replay.AllowWindowsAuth,
-                AcceptStoredText: replay.AcceptStoredText);
+                AcceptStoredText: replay.AcceptStoredText,
+                AllowManagedProxy: replay.AllowManagedProxy);
             if (request.Command == CliCommands.Compose)
             {
                 // The operation applies and checks the method, headers and body of a composed request like any edit; with
@@ -636,10 +633,14 @@ namespace XMAT.Cli
             }
         }
 
+        // Route discovery's proxy form keeps IPv6 addresses bracketed.
+        internal static ManagedReplayRouteInfo RouteInfo(ManagedReplayRouteSession route) =>
+            new(route.InstanceId, route.Lease.CaptureId, route.Lease.RunId, route.Lease.Proxy.ToString());
+
         // Copies the allow-listed results and maps the outcome to the exit code. alreadyReported is the warnings that
         // ReportPreparedInput reported before reservation; those same objects are skipped here. On failure an informational
         // diagnostic (for example replay.cancelled) explains the exit code, so it is reported as an error.
-        private static void Apply(
+        internal static void Apply(
             CliReport report,
             OperationResult<ReplayResult> result,
             IReadOnlyList<OperationDiagnostic> alreadyReported = null)

@@ -36,20 +36,16 @@ namespace XMAT.Operations.Replay
         internal static ReplaySendOptions Default { get; } = new(DefaultTimeout, DefaultMaxResponseBytes);
     }
 
-    // What a sender's handler is made for (ReplaySender.CreateHandler): directly to the URL's host, to one connect-to
-    // endpoint, or through one proxy, never both of the last two; for a run that may offer a client certificate, the
-    // resolved certificate (ReplayClientCredential's copy); for a run that may authenticate with Windows, WindowsAuth; and,
-    // for either, the one origin that may receive them (CredentialOrigin), never with a proxy, and never with a connect-to
-    // endpoint for Windows authentication. ChainPolicyFactory is null except in tests: it gives the trust anchors for
-    // the chain policy that the handler and its client-certificate check each build (ReplayTls), so they trust the same
-    // roots; null keeps the platform's trust.
+    // Setup selects one direct, connect-to, proxy, or managed route. Credentials share one allowed origin and no proxy;
+    // Windows authentication is never combined with connect-to. ChainPolicyFactory is a test seam for trust roots.
     internal sealed record ReplaySenderSetup(
         ReplayConnectTo ConnectTo = null,
         ReplayProxy Proxy = null,
         X509Certificate2 ClientCertificate = null,
         ReplayCredentialOrigin CredentialOrigin = null,
         Func<X509ChainPolicy> ChainPolicyFactory = null,
-        bool WindowsAuth = false)
+        bool WindowsAuth = false,
+        ManagedReplayRouteLease ManagedRoute = null)
     {
         internal static ReplaySenderSetup Direct { get; } = new();
 
@@ -71,11 +67,12 @@ namespace XMAT.Operations.Replay
 
             return new(
                 transport.ConnectTo,
-                transport.EffectiveProxy,
+                transport.Proxy,
                 credential?.Certificate,
                 credential?.Origin ?? windows,
                 chainPolicyFactory,
-                transport.WindowsAuth);
+                transport.WindowsAuth,
+                transport.ManagedRoute);
         }
     }
 
@@ -94,7 +91,8 @@ namespace XMAT.Operations.Replay
     // back to the URL's host. Each hop is recorded, and a redirect built, from what replay put in the request before the
     // HTTP stack sent it, never from what the stack added while sending. With Windows authentication, the Authorization
     // header that the stack added is removed from the live message after each hop, its scheme label alone kept, and the
-    // response's Negotiate, NTLM and Kerberos challenges are recorded without their tokens (ReplayAuthChallenges).
+    // response challenge schemes are recorded without tokens. Managed verdict precedes response semantics;
+    // a managed refusal response is never returned as the origin result.
     internal sealed class ReplaySender : IDisposable
     {
         // Why a redirect was not followed; the redirect response is then the result.
@@ -114,6 +112,9 @@ namespace XMAT.Operations.Replay
         internal const string ProxyTunnelFailedCode = "replay.proxy.tunnel-failed";
         internal const string ProxyUnreachableCode = "replay.proxy.unreachable";
 
+        // Bounded retry allowance for transient managed-route capacity.
+        internal static TimeSpan ManagedBusyAllowance { get; } = TimeSpan.FromSeconds(1);
+
         private readonly HttpMessageInvoker _invoker;
         private readonly bool _ownsInvoker;
         private readonly ReplaySenderSetup _setup;
@@ -123,13 +124,25 @@ namespace XMAT.Operations.Replay
         {
         }
 
-        // A sender of its own for its setup, which no other sender shares.
+        // Run-scoped sender; managed routes create a fresh invoker per hop.
         internal ReplaySender(ReplaySenderSetup setup)
-            : this(
-                new HttpMessageInvoker(CreateHandler(setup ?? throw new ArgumentNullException(nameof(setup))), disposeHandler: true),
-                ownsInvoker: true,
-                setup)
         {
+            ArgumentNullException.ThrowIfNull(setup);
+            if (setup.ManagedRoute != null)
+            {
+                if (setup.ConnectTo != null || setup.Proxy != null || setup.ClientCertificate != null ||
+                    setup.CredentialOrigin != null || setup.WindowsAuth)
+                {
+                    throw new ArgumentException("A sender for a managed route has no other setting.", nameof(setup));
+                }
+            }
+            else
+            {
+                _invoker = new HttpMessageInvoker(CreateHandler(setup), disposeHandler: true);
+                _ownsInvoker = true;
+            }
+
+            _setup = setup;
         }
 
         // An injected invoker, such as an HttpClient or one over a test handler, belongs to its caller unless ownsInvoker.
@@ -137,7 +150,13 @@ namespace XMAT.Operations.Replay
         // failures are reported.
         internal ReplaySender(HttpMessageInvoker invoker, bool ownsInvoker = false, ReplaySenderSetup setup = null)
         {
-            _invoker = invoker ?? throw new ArgumentNullException(nameof(invoker));
+            ArgumentNullException.ThrowIfNull(invoker);
+            if (setup?.ManagedRoute != null)
+            {
+                throw new ArgumentException("A sender for a managed route makes its own handlers.", nameof(setup));
+            }
+
+            _invoker = invoker;
             _ownsInvoker = ownsInvoker;
             _setup = setup ?? ReplaySenderSetup.Direct;
         }
@@ -154,6 +173,12 @@ namespace XMAT.Operations.Replay
         internal static SocketsHttpHandler CreateHandler(ReplaySenderSetup setup = null)
         {
             setup ??= ReplaySenderSetup.Direct;
+            if (setup.ManagedRoute != null)
+            {
+                throw new ArgumentException(
+                    "A managed route's handlers are made for each hop as it is sent (ManagedHandler).", nameof(setup));
+            }
+
             if (setup.ConnectTo != null && setup.Proxy != null)
             {
                 throw new ArgumentException("A sender connects to another endpoint or sends through a proxy, not both.", nameof(setup));
@@ -259,6 +284,12 @@ namespace XMAT.Operations.Replay
             int redirects = 0;
             ReplayMessage sent = null;
             string observed = null;
+
+            // Managed redirects keep one send ID but use a fresh connection/handler per hop.
+            ManagedReplayRouteLease route = _setup.ManagedRoute;
+            Guid? managedSendId = route != null ? Guid.NewGuid() : null;
+            using var hopInvoker = new ManagedHopInvoker();
+            ManagedHopConnector connector = null;
             try
             {
                 while (true)
@@ -269,12 +300,27 @@ namespace XMAT.Operations.Replay
                     }
 
                     Hop hop = Hop.Of(request, body);
+                    HttpMessageInvoker invoker = _invoker;
+                    if (managedSendId is Guid sendId)
+                    {
+                        if (!ManagedReplayHop.IsManagedScope(hop.Uri))
+                        {
+                            return Failure(
+                                ReplayOutcome.Failed, ReplayOperation.ManagedRouteScopeCode, sent, hop.Uri, started, redirects,
+                                stopwatch, error: null, observed, provenance, managedSendId);
+                        }
+
+                        connector = new ManagedHopConnector(
+                            route, new ManagedReplayHop(hop.Method.Method, hop.Uri, sendId, redirects));
+                        invoker = hopInvoker.Replace(route, connector);
+                    }
+
                     sent = DescribeRequest(hop, AttemptedVersion(hop));
                     observed = null;
                     HttpResponseMessage received;
                     try
                     {
-                        received = await _invoker.SendAsync(request, timeout.Token).ConfigureAwait(false);
+                        received = await invoker.SendAsync(request, timeout.Token).ConfigureAwait(false);
                     }
                     finally
                     {
@@ -293,6 +339,13 @@ namespace XMAT.Operations.Replay
                     }
 
                     sent = DescribeRequest(hop, SentVersion(response.Version));
+
+                    // The capture's verdict comes before anything that the response says: it set the verdict before it wrote
+                    // a byte of the response, which is then its refusal, never the server's, whatever its status.
+                    if (connector?.Refusal is ManagedReplayRefusal refusal)
+                    {
+                        return Refused(refusal, sent, hop.Uri, started, redirects, stopwatch, provenance, managedSendId);
+                    }
 
                     // A 407 on a run through a proxy asks for proxy authentication, which XMAT never gives, whichever hop it
                     // answers and whether the proxy or a server inside its tunnel sent it: it is never the server's response.
@@ -349,30 +402,46 @@ namespace XMAT.Operations.Replay
                         Redirects = redirects,
                         AuthHeaderSchemeObserved = observed,
                         ProvenanceOrigin = provenance,
+                        ManagedSendId = managedSendId,
                     };
                 }
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
             {
+                if (connector?.Refusal is ManagedReplayRefusal refusal)
+                {
+                    return Refused(refusal, sent, request.RequestUri, started, redirects, stopwatch, provenance, managedSendId);
+                }
+
                 return Failure(
                     ReplayOutcome.TimedOut, TimeoutCode, sent, request.RequestUri, started, redirects, stopwatch, error: null, observed,
-                    provenance);
+                    provenance, managedSendId);
             }
             catch (Exception ex) when (ex is HttpRequestException or IOException)
             {
+                if (connector?.Refusal is ManagedReplayRefusal refusal)
+                {
+                    return Refused(refusal, sent, request.RequestUri, started, redirects, stopwatch, provenance, managedSendId);
+                }
+
                 // A 407 is the proxy's answer, never an error of the send: auth-required keeps no exception, whether the
                 // 407 answered the request or the CONNECT of its tunnel. A Windows-authentication send keeps none either.
                 string code = FailureCode(ex);
                 return Failure(
                     ReplayOutcome.Failed, code, sent, request.RequestUri, started, redirects, stopwatch,
-                    code == ProxyAuthRequiredCode || _setup.WindowsAuth ? null : ex, observed, provenance);
+                    code == ProxyAuthRequiredCode || _setup.WindowsAuth ? null : ex, observed, provenance, managedSendId);
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex) && ex is not OperationCanceledException)
             {
+                if (connector?.Refusal is ManagedReplayRefusal refusal)
+                {
+                    return Refused(refusal, sent, request.RequestUri, started, redirects, stopwatch, provenance, managedSendId);
+                }
+
                 // Anything else a server can provoke, such as a Location the URL parser refuses, ends this send only.
                 return Failure(
                     ReplayOutcome.Failed, SendFailedCode, sent, request.RequestUri, started, redirects, stopwatch,
-                    _setup.WindowsAuth ? null : ex, observed, provenance);
+                    _setup.WindowsAuth ? null : ex, observed, provenance, managedSendId);
             }
             finally
             {
@@ -398,7 +467,9 @@ namespace XMAT.Operations.Replay
             Stopwatch stopwatch,
             Exception error,
             string observed,
-            Uri provenance) =>
+            Uri provenance,
+            Guid? managedSendId = null,
+            string managedRefusal = null) =>
             new()
             {
                 Outcome = outcome,
@@ -411,7 +482,23 @@ namespace XMAT.Operations.Replay
                 Error = error,
                 AuthHeaderSchemeObserved = observed,
                 ProvenanceOrigin = provenance,
+                ManagedSendId = managedSendId,
+                ManagedRefusal = managedRefusal,
             };
+
+        // The capture refused the managed hop: the send failed, and the response that the capture wrote is not kept.
+        private static ReplayExchange Refused(
+            ManagedReplayRefusal refusal,
+            ReplayMessage sent,
+            Uri requestUri,
+            DateTime started,
+            int redirects,
+            Stopwatch stopwatch,
+            Uri provenance,
+            Guid? managedSendId) =>
+            Failure(
+                ReplayOutcome.Failed, ReplayOperation.ManagedRouteRefusedCode, sent, requestUri, started, redirects, stopwatch,
+                error: null, observed: null, provenance, managedSendId, ManagedReplayRefusals.ToCode(refusal));
 
         // Windows authentication: the scheme label of the Authorization header that the HTTP stack put on the live message,
         // "Negotiate" or "NTLM" (null for any other, or for none), then that header removed, whatever reading its label did,
@@ -459,9 +546,23 @@ namespace XMAT.Operations.Replay
 
         // Through a proxy, every connection goes to the proxy, so a connection or name failure is the proxy's, and the HTTP
         // stack reports the CONNECT of an HTTPS request that the proxy did not answer with 200 as a tunnel error with that
-        // status. Any other failure, and every failure of a direct or connect-to send, is SendFailedCode.
+        // status. Managed open failures retain route codes; once the route is noncurrent use ManagedRouteClosedCode.
+        // Any other failure, and every failure of a direct or connect-to send, is SendFailedCode.
         private string FailureCode(Exception ex)
         {
+            if (_setup.ManagedRoute != null)
+            {
+                for (Exception inner = ex; inner != null; inner = inner.InnerException)
+                {
+                    if (inner is ManagedReplayRouteException route)
+                    {
+                        return route.Code;
+                    }
+                }
+
+                return _setup.ManagedRoute.IsCurrent ? SendFailedCode : ReplayOperation.ManagedRouteClosedCode;
+            }
+
             if (_setup.Proxy != null && ex is HttpRequestException failure)
             {
                 switch (failure.HttpRequestError)
@@ -511,6 +612,21 @@ namespace XMAT.Operations.Replay
                     socket.Dispose();
                     throw;
                 }
+            };
+
+        // Per-hop in-memory handler; FixedProxy formats absolute targets and is never connected to.
+        private static SocketsHttpHandler ManagedHandler(ManagedReplayRouteLease route, ManagedHopConnector connector) =>
+            new()
+            {
+                UseProxy = true,
+                Proxy = new FixedProxy(route.Proxy),
+                DefaultProxyCredentials = null,
+                UseCookies = false,
+                AllowAutoRedirect = false,
+                AutomaticDecompression = DecompressionMethods.None,
+                MaxConnectionsPerServer = 1,
+                PooledConnectionLifetime = TimeSpan.Zero,
+                ConnectCallback = connector.ConnectAsync,
             };
 
         // The version of the request line that the HTTP stack sent on the connection that answered, never the version that
@@ -752,6 +868,95 @@ namespace XMAT.Operations.Replay
 
             private static List<KeyValuePair<string, string[]>> Snapshot(HttpHeadersNonValidated headers) =>
                 headers.Select(header => new KeyValuePair<string, string[]>(header.Key, header.Value.ToArray())).ToList();
+        }
+
+        // Retry only pre-open busy capacity on the same lease/hop; no request can be sent twice.
+        // HTTP timeout/cancellation remains authoritative, avoiding a competing linked-token outcome.
+        private sealed class ManagedHopConnector
+        {
+            private static readonly TimeSpan FirstBusyDelay = TimeSpan.FromMilliseconds(25);
+            private static readonly TimeSpan LongestBusyDelay = TimeSpan.FromMilliseconds(200);
+
+            private readonly ManagedReplayRouteLease _route;
+            private readonly ManagedReplayHop _hop;
+            private ManagedReplayStream _stream;
+            private int _connected;
+
+            internal ManagedHopConnector(ManagedReplayRouteLease route, ManagedReplayHop hop)
+            {
+                _route = route;
+                _hop = hop;
+            }
+
+            internal ManagedReplayRefusal? Refusal => Volatile.Read(ref _stream)?.Refusal;
+
+            internal async ValueTask<Stream> ConnectAsync(SocketsHttpConnectionContext context, CancellationToken cancellationToken)
+            {
+                if (Interlocked.Exchange(ref _connected, 1) != 0)
+                {
+                    throw new InvalidOperationException("A managed replay hop has one connection.");
+                }
+
+                ManagedReplayStream stream;
+                try
+                {
+                    stream = await _route.OpenStreamAsync(_hop, client: null, cancellationToken).ConfigureAwait(false);
+                }
+                catch (ManagedReplayRouteException refused) when (IsBusy(refused))
+                {
+                    stream = await OpenOnceFreeAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                Volatile.Write(ref _stream, stream);
+                return stream;
+            }
+
+            private static bool IsBusy(ManagedReplayRouteException refused) =>
+                refused.Code == ReplayOperation.ManagedRouteBusyCode;
+
+            // Retry busy until allowance/route end; only caller cancellation throws OperationCanceledException.
+            private async Task<ManagedReplayStream> OpenOnceFreeAsync(CancellationToken cancellationToken)
+            {
+                using var allowance = CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken, _route.CancellationToken);
+                allowance.CancelAfter(ManagedBusyAllowance);
+                TimeSpan delay = FirstBusyDelay;
+                try
+                {
+                    while (true)
+                    {
+                        await Task.Delay(delay, allowance.Token).ConfigureAwait(false);
+                        try
+                        {
+                            return await _route.OpenStreamAsync(_hop, client: null, allowance.Token)
+                                .ConfigureAwait(false);
+                        }
+                        catch (ManagedReplayRouteException refused) when (IsBusy(refused))
+                        {
+                            delay = delay * 2 < LongestBusyDelay ? delay * 2 : LongestBusyDelay;
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    throw new ManagedReplayRouteException(
+                        _route.IsCurrent ? ReplayOperation.ManagedRouteBusyCode : ReplayOperation.ManagedRouteClosedCode);
+                }
+            }
+        }
+
+        private sealed class ManagedHopInvoker : IDisposable
+        {
+            private HttpMessageInvoker _current;
+
+            internal HttpMessageInvoker Replace(ManagedReplayRouteLease route, ManagedHopConnector connector)
+            {
+                _current?.Dispose();
+                _current = new HttpMessageInvoker(ManagedHandler(route, connector), disposeHandler: true);
+                return _current;
+            }
+
+            public void Dispose() => _current?.Dispose();
         }
     }
 }

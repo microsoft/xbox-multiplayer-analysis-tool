@@ -138,6 +138,43 @@ namespace XMAT.Tests.Replay
             Assert.Equal("x-xmat-replay-outcome=failed", Flags(Archive((Result(1), With(exchange, outcome: ReplayOutcome.Failed, code: null, redirects: 0))), 1)[2]);
         }
 
+        // Never its route, its capture or a token; other sends name neither.
+        [Fact]
+        public void AManagedSend_NamesItsLogicalSend_AndWhyItsCaptureRefusedIt()
+        {
+            var send = Guid.Parse("0123456789abcdef0123456789abcdef");
+            ReplayExchange exchange = Exchange(
+                new Uri("http://127.0.0.1:18080/item"), "GET", new[] { Header("Host", "127.0.0.1:18080") }, [],
+                Response("HTTP/1.1 200 OK", Array.Empty<KeyValuePair<string, string>>(), []));
+            ReplayItemResult managed = Result(1) with { Transport = ReplayTransportOptions.ManagedName, ManagedSendId = send };
+            ReplayItemResult refused = Result(1, outcome: ReplayOutcome.Failed, code: ReplayOperation.ManagedRouteRefusedCode) with
+            {
+                Transport = ReplayTransportOptions.ManagedName,
+                ManagedSendId = send,
+                ManagedRefusal = "scope",
+            };
+
+            Assert.Equal(
+                new[]
+                {
+                    "x-clientip=0.0.0.0", "x-xmat-replay-id=1", "x-xmat-replay-outcome=completed", "x-xmat-replay-redirects=0",
+                    "x-xmat-replay-transport=managed", "x-xmat-replay-managed-send=0123456789abcdef0123456789abcdef",
+                },
+                Flags(Archive((managed, exchange)), 1));
+            Assert.Equal(
+                new[]
+                {
+                    "x-clientip=0.0.0.0", "x-xmat-replay-id=1", "x-xmat-replay-outcome=failed",
+                    "x-xmat-replay-code=" + ReplayOperation.ManagedRouteRefusedCode, "x-xmat-replay-redirects=0",
+                    "x-xmat-replay-transport=managed", "x-xmat-replay-managed-send=0123456789abcdef0123456789abcdef",
+                    "x-xmat-replay-managed-refusal=scope",
+                },
+                Flags(Archive((refused, With(exchange, outcome: ReplayOutcome.Failed, code: ReplayOperation.ManagedRouteRefusedCode))), 1));
+            Assert.DoesNotContain(
+                Flags(Archive((Result(1) with { Transport = ReplayTransportOptions.ProxyName }, exchange)), 1),
+                flag => flag.StartsWith("x-xmat-replay-managed-", StringComparison.Ordinal));
+        }
+
         // A send that was not direct says how it was sent, by its transport's name and never its endpoint or proxy, and one
         // that could offer a client certificate or answer with Windows authentication says so, last and in that order, never
         // which certificate or label nor whether a server received or asked for either; a direct send's flags are unchanged.

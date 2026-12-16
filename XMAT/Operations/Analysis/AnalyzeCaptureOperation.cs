@@ -1043,6 +1043,7 @@ namespace XMAT.Operations.Analysis
                     [WebProxyCaptureSchema.ResponseBodyTruncatedAt] = model.ResponseBodyTruncatedAt,
                     [WebProxyCaptureSchema.ResponseInterventionField] = model.ResponseIntervention.ToStoredValue(),
                     [WebProxyCaptureSchema.HeadersUninspectable] = (long)model.HeaderProvenance,
+                    [WebProxyCaptureSchema.ManagedReplay] = model.ManagedReplay?.ToStoredValue() ?? string.Empty,
                 };
                 foreach (IFieldValue field in ClientProcessRecordCodec.ToFields(model.ClientProcess))
                 {

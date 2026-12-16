@@ -20,9 +20,7 @@ namespace XMAT.Operations.Replay
     }
 
     // How replay reaches the server, fixed for a whole run: the HTTP version to ask for and, optionally, either another
-    // endpoint to connect to instead of the address of the URL's host (Fiddler's Fiddler-Host) or an upstream HTTP proxy
-    // to send through (Fiddler's gateway). The URL, the Host header and the TLS server name and certificate check stay
-    // those of the URL. The operation refuses a run with both an endpoint and a proxy before anything is sent. A client
+    // endpoint, proxy, or in-memory managed capture route. URL/Host/TLS identity remains the request URL's. A client
     // certificate, named by its thumbprint, is offered to a server that asks for one and that proves it is the run's
     // consented origin (ReplayServerCertificateCheck), and WindowsAuth answers that origin's Negotiate and NTLM challenges
     // with the Windows credentials that XMAT runs with (ReplayWindowsCredentials); neither is a way to reach the server, so
@@ -37,28 +35,25 @@ namespace XMAT.Operations.Replay
     {
         internal const string DirectName = "direct";
         internal const string ConnectToName = "connect-to";
+        internal const string ManagedName = "managed";
         internal const string ProxyName = "proxy";
         internal const string AutoVersionName = "auto";
 
         internal static ReplayTransportOptions Default { get; } = new();
 
-        internal ReplayProxy EffectiveProxy => ManagedRoute?.Proxy ?? Proxy;
-
         internal bool IsDefault =>
             HttpVersion == ReplayHttpVersion.Auto && ConnectTo == null && Proxy == null && ManagedRoute == null &&
             ClientCertificate == null && !WindowsAuth;
 
-        // Whether the run needs a sender of its own, made for it and disposed when it ends: a connect-to endpoint, a proxy,
-        // a client certificate and Windows authentication are settings of the handler, so no pooled connection may carry
-        // the run's requests, and no connection that Windows authentication authenticated outlives the run. The HTTP
-        // version is asked for per request, so it alone needs none.
+        // Connect-to, proxy, managed route, certificate, or Windows auth requires a private run-scoped sender.
+        // No Windows-authenticated connection outlives the run; HTTP version alone needs no private sender.
         internal bool NeedsOwnSender =>
-            ConnectTo != null || EffectiveProxy != null || ClientCertificate != null || WindowsAuth;
+            ConnectTo != null || ManagedRoute != null || Proxy != null || ClientCertificate != null || WindowsAuth;
 
-        // How a send was configured to reach the server, as replay reports it: "direct", "connect-to" or "proxy".
         internal string TransportName =>
             ConnectTo != null ? ConnectToName :
-            EffectiveProxy != null ? ProxyName : DirectName;
+            ManagedRoute != null ? ManagedName :
+            Proxy != null ? ProxyName : DirectName;
 
         internal string HttpVersionName => VersionName(HttpVersion);
 

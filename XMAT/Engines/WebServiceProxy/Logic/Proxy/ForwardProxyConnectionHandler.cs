@@ -118,12 +118,16 @@ namespace XMAT.WebServiceCapture.Proxy
 
         public override async Task OnConnectedAsync(ConnectionContext connection)
         {
+            // Managed replay context is in-process only, never network-supplied.
+            ManagedReplayConnectionFeature managed = connection.Features.Get<ManagedReplayConnectionFeature>();
             using var connectionCancellation = _breakpoints == null
                 ? CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, _applicationStopping)
                 : CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, _applicationStopping, _breakpointRunStopping);
             var cancellationToken = connectionCancellation.Token;
             var connectionID = _proxy.GetNextConnectionID();
-            var remoteEndPoint = connection.RemoteEndPoint?.ToString() ?? "unknown";
+            var remoteEndPoint = managed != null
+                ? "managed replay"
+                : connection.RemoteEndPoint?.ToString() ?? "unknown";
             ClientProcessResolver processResolver = _proxy.ProcessResolver;
             IClientProcessResolverClock processClock = processResolver.Clock;
             var processContext = new ClientProcessContext(
@@ -133,16 +137,25 @@ namespace XMAT.WebServiceCapture.Proxy
                 connection.LocalEndPoint as IPEndPoint,
                 processClock.UtcNow,
                 processClock.Timestamp);
-            try
+            if (managed != null)
             {
-                _ = processResolver.TryEnqueue(processContext);
+                // In-process replay has no socket; it supplies its process identity.
+                processContext.Publish(managed.Client);
             }
-            catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+            else
             {
-                processContext.Publish(new ClientProcessInfo(string.Empty, 0, null, ClientProcessStatus.Unresolved));
+                try
+                {
+                    _ = processResolver.TryEnqueue(processContext);
+                }
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+                {
+                    processContext.Publish(new ClientProcessInfo(string.Empty, 0, null, ClientProcessStatus.Unresolved));
+                }
             }
 
             if (cancellationToken.IsCancellationRequested ||
+                (managed != null && managed.RunId != _proxy.RunId) ||
                 !_proxy.RaiseReceivedInitialConnection(connectionID, remoteEndPoint, processContext))
             {
                 _logger.Log(connectionID, LogLevel.WARN, $"REJECTING connection from {remoteEndPoint}");
@@ -170,6 +183,8 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (readResult.Failure !=
                     ProxyRequestReadFailure.None)
                 {
+                    // The replay must not take the capture's 400, 408, 413, 431 or 503 for the origin's.
+                    managed?.Outcome.TryRefuse(ManagedReplayRefusal.Rejected);
                     _logger.Log(
                         connectionID,
                         LogLevel.WARN,
@@ -221,6 +236,16 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 ClientRequest request =
                     readResult.Request;
+                if (managed != null &&
+                    ManagedReplayPolicy.CheckReceived(managed.Hop, request) is ManagedReplayRefusal received)
+                {
+                    // Refused before any policy runs, so the request takes no request number and gets no row.
+                    await RefuseManagedReplayAsync(
+                        managed, received, connectionID, stream, request, processContext, recorded: false,
+                        cancellationToken).ConfigureAwait(false);
+                    return;
+                }
+
                 request.RequestNumber =
                     _proxy.GetNextRequestID();
                 if (request.Method == "CONNECT")
@@ -239,7 +264,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 else
                 {
                     request.Scheme = "http";
-                    await HandleHttpRequestAsync(connection, connectionID, stream, request, processContext,
+                    await HandleHttpRequestAsync(connection, connectionID, stream, request, processContext, managed,
                         cancellationToken).ConfigureAwait(false);
                 }
             }
@@ -366,39 +391,46 @@ namespace XMAT.WebServiceCapture.Proxy
             Stream clientStream,
             ClientRequest request,
             ClientProcessContext processContext,
+            ManagedReplayConnectionFeature managed,
             CancellationToken ct)
         {
             if (!await _proxy.RaiseReceivedWebRequestAsync(
                 connectionID,
                 request,
                 ct,
-                processContext).ConfigureAwait(false))
+                processContext,
+                managed?.Hop).ConfigureAwait(false))
             {
                 _logger.Log(connectionID, LogLevel.WARN, "Client request was aborted.");
                 return;
             }
 
-            if (!Uri.TryCreate(request.Path, UriKind.Absolute, out Uri uri))
+            Uri uri;
+            try
             {
-                string path = request.Path;
-                string query = string.Empty;
-
-                if (path.Contains('?'))
-                {
-                    var parts = path.Split('?', 2);
-                    path = parts[0];
-                    query = "?" + parts[1];
-                }
-                else if (path.Contains('#'))
-                {
-                    var parts = path.Split('#', 2);
-                    path = parts[0];
-                    query = "#" + parts[1];
-                }
-
-                var ub = new UriBuilder(request.Scheme, request.Host, request.Port, path, query);
-                uri = ub.Uri;
+                uri = ResolveTarget(request);
             }
+            catch (Exception ex) when (managed != null && ex is UriFormatException or ArgumentException)
+            {
+                // A script left the request without a target that a managed replay could have approved.
+                await RefuseManagedReplayAsync(
+                    managed, ManagedReplayRefusal.Changed, connectionID, clientStream, request, processContext,
+                    recorded: true, ct).ConfigureAwait(false);
+                return;
+            }
+
+            // Validate before AutoResponder so a mock cannot hide an unapproved target.
+            if (managed != null &&
+                (_proxy.IsOwnListener(uri.Host, uri.Port)
+                    ? ManagedReplayRefusal.Loop
+                    : ManagedReplayPolicy.CheckTarget(managed.Hop, request, uri)) is ManagedReplayRefusal target)
+            {
+                await RefuseManagedReplayAsync(
+                    managed, target, connectionID, clientStream, request, processContext, recorded: true, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             if (!HostListEntry.IsSupportedTargetScheme(uri.Scheme))
             {
                 _logger.Log(connectionID, LogLevel.WARN, "Client request used an unsupported target scheme.");
@@ -445,9 +477,78 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             else
             {
-                await ForwardHttpAsync(connectionID, uri, clientStream, request, processContext, ct).ConfigureAwait(
-                    false);
+                await ForwardHttpAsync(connectionID, uri, clientStream, request, processContext, managed, ct)
+                    .ConfigureAwait(false);
             }
+        }
+
+        private static Uri ResolveTarget(ClientRequest request)
+        {
+            if (Uri.TryCreate(request.Path, UriKind.Absolute, out Uri uri))
+            {
+                return uri;
+            }
+
+            string path = request.Path;
+            string query = string.Empty;
+
+            if (path.Contains('?'))
+            {
+                var parts = path.Split('?', 2);
+                path = parts[0];
+                query = "?" + parts[1];
+            }
+            else if (path.Contains('#'))
+            {
+                var parts = path.Split('#', 2);
+                path = parts[0];
+                query = "#" + parts[1];
+            }
+
+            var ub = new UriBuilder(request.Scheme, request.Host, request.Port, path, query);
+            return ub.Uri;
+        }
+
+        // Set the refusal verdict before writing bytes so it cannot be mistaken for an origin response.
+        private async Task RefuseManagedReplayAsync(
+            ManagedReplayConnectionFeature managed,
+            ManagedReplayRefusal refusal,
+            int connectionID,
+            Stream clientStream,
+            ClientRequest request,
+            ClientProcessContext processContext,
+            bool recorded,
+            CancellationToken ct)
+        {
+            managed.Outcome.TryRefuse(refusal);
+            LogConnection(
+                connectionID,
+                LogLevel.WARN,
+                $"Refused a managed replay request ({ManagedReplayRefusals.ToCode(refusal)}).");
+            if (refusal == ManagedReplayRefusal.Loop)
+            {
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    request,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected",
+                    processContext,
+                    captureCompletion: recorded,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+
+            await WriteProxyErrorAsync(
+                connectionID,
+                clientStream,
+                request,
+                HttpStatusCode.Forbidden,
+                ManagedReplayPolicy.RefusedReason,
+                processContext,
+                captureCompletion: recorded,
+                ct,
+                ResponseIntervention.ManagedReplayRefused).ConfigureAwait(false);
         }
 
         private async Task ApplyAutoResponderFailureActionAsync(
@@ -490,6 +591,7 @@ namespace XMAT.WebServiceCapture.Proxy
             Stream clientStream,
             ClientRequest clientRequest,
             ClientProcessContext processContext,
+            ManagedReplayConnectionFeature managed,
             CancellationToken ct)
         {
             if (ProxyHeaderUtilities.HasUnsupportedTransferCoding(clientRequest))
@@ -535,6 +637,16 @@ namespace XMAT.WebServiceCapture.Proxy
             clientRequest.ContentHeaders.CopyTo(requestMessage.Content.Headers);
             // Scripts may replace the body; let the buffered content calculate its length.
             requestMessage.Content.Headers.Remove("Content-Length");
+
+            // The request as it leaves, after any pause: still the hop that the replay approved.
+            if (managed != null &&
+                ManagedReplayPolicy.CheckOutbound(managed.Hop, requestMessage) is ManagedReplayRefusal outbound)
+            {
+                await RefuseManagedReplayAsync(
+                    managed, outbound, connectionID, clientStream, clientRequest, processContext, recorded: true, ct)
+                    .ConfigureAwait(false);
+                return;
+            }
 
             HttpResponseMessage result;
             try

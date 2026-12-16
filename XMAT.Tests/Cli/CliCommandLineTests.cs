@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Net;
 using System.Text;
 using System.Text.Json;
 using XMAT.Cli;
@@ -822,9 +823,16 @@ namespace XMAT.Tests.Cli
                 {
                     "id", "device", "request", "sequence", "iteration", "outcome", "status", "durationMs", "responseBytes",
                     "redirects", "transport", "httpVersion", "responseVersion", "authHeaderSchemeObserved", "raw",
-                    "requestWrite", "requestBytesWritten", "responseFraming", "code", "verify", "files",
+                    "requestWrite", "requestBytesWritten", "responseFraming", "managedSendId", "managedRefusal", "code", "verify",
+                    "files",
                 },
                 replays[0].EnumerateObject().Select(property => property.Name));
+            Assert.All(
+                replays,
+                replay => Assert.Equal(
+                    (JsonValueKind.Null, JsonValueKind.Null),
+                    (replay.GetProperty("managedSendId").ValueKind, replay.GetProperty("managedRefusal").ValueKind)));
+            Assert.False(published.RootElement.TryGetProperty("managedProxyRoute", out _));
             Assert.Equal(
                 ("connect-to", "2", "2", "NTLM"),
                 (replays[0].GetProperty("transport").GetString(), replays[0].GetProperty("httpVersion").GetString(),
@@ -842,6 +850,106 @@ namespace XMAT.Tests.Cli
             Assert.False(unpublished.RootElement.GetProperty("replays")[0].TryGetProperty("files", out _));
             JsonElement totals = published.RootElement.GetProperty("totals");
             Assert.Equal((2, 1, 1, 0, 1), (totals.GetProperty("replays").GetInt32(), totals.GetProperty("completed").GetInt32(), totals.GetProperty("failed").GetInt32(), totals.GetProperty("matched").GetInt32(), totals.GetProperty("mismatched").GetInt32()));
+        }
+
+        // Each send also gets the identity its hops were recorded under and, when the capture refused its last hop, why;
+        // both are null for any other send.
+        [Fact]
+        public void ReplayJson_OfAManagedRun_NamesItsRoute_AndEachSendsIdentityAndRefusal()
+        {
+            Guid instanceId = Guid.NewGuid();
+            Guid captureId = Guid.NewGuid();
+            Guid runId = Guid.NewGuid();
+            Guid sendId = Guid.NewGuid();
+            var report = new CliReport(CliCommands.Replay, "run")
+            {
+                Replay = new CliReplayReport(
+                    new CliReplay(Selection: "1", ManagedProxyCaptureId: captureId, AllowManagedProxy: true),
+                    CliLimits.Default)
+                {
+                    ManagedProxyRoute = new ManagedReplayRouteInfo(instanceId, captureId, runId, "http://127.0.0.1:8888"),
+                    Items = new[]
+                    {
+                        new ReplayItemResult(
+                            1, "d1", 7, 1, ReplayOutcome.Failed, 0, TimeSpan.Zero, 0, 0, ReplayOperation.ManagedRouteRefusedCode,
+                            null, Transport: ReplayTransportOptions.ManagedName, ManagedSendId: sendId, ManagedRefusal: "changed"),
+                        new ReplayItemResult(
+                            2, "d1", 7, 2, ReplayOutcome.Failed, 0, TimeSpan.Zero, 0, 0, ReplayOperation.ManagedRouteClosedCode,
+                            null, Transport: ReplayTransportOptions.ManagedName),
+                    },
+                },
+            };
+
+            using JsonDocument json = JsonDocument.Parse(CliJson.Serialize(report));
+
+            JsonElement options = json.RootElement.GetProperty("options");
+            Assert.Equal(
+                (true, true, false, false),
+                (options.GetProperty("managedProxy").GetBoolean(), options.GetProperty("allowManagedProxy").GetBoolean(),
+                    options.GetProperty("proxy").GetBoolean(), options.GetProperty("allowProxy").GetBoolean()));
+            JsonElement route = json.RootElement.GetProperty("managedProxyRoute");
+            Assert.Equal(
+                (instanceId.ToString("D"), captureId.ToString("D"), runId.ToString("D"), "http://127.0.0.1:8888"),
+                (route.GetProperty("instanceId").GetString(), route.GetProperty("captureId").GetString(),
+                    route.GetProperty("runId").GetString(), route.GetProperty("proxyUrl").GetString()));
+            JsonElement[] replays = json.RootElement.GetProperty("replays").EnumerateArray().ToArray();
+            Assert.Equal(
+                ("managed", sendId.ToString("N"), "changed", ReplayOperation.ManagedRouteRefusedCode),
+                (replays[0].GetProperty("transport").GetString(), replays[0].GetProperty("managedSendId").GetString(),
+                    replays[0].GetProperty("managedRefusal").GetString(), replays[0].GetProperty("code").GetString()));
+            Assert.Equal(
+                ("managed", JsonValueKind.Null, JsonValueKind.Null, ReplayOperation.ManagedRouteClosedCode),
+                (replays[1].GetProperty("transport").GetString(), replays[1].GetProperty("managedSendId").ValueKind,
+                    replays[1].GetProperty("managedRefusal").ValueKind, replays[1].GetProperty("code").GetString()));
+        }
+
+        // A replay cancelled by the end of its managed route reports that diagnostic as the run's error, in the JSON too,
+        // exits 130 and publishes nothing; a caller's cancellation keeps replay.cancelled.
+        [Theory]
+        [InlineData(ReplayOperation.ManagedRouteClosedCode)]
+        [InlineData("replay.cancelled")]
+        public void ACancelledManagedReplay_KeepsItsCause_InTheCommandLinesReport(string code)
+        {
+            var report = new CliReport(CliCommands.Replay, "run")
+            {
+                Replay = new CliReplayReport(
+                    new CliReplay(Selection: "1", ManagedProxyCaptureId: Guid.NewGuid(), AllowManagedProxy: true),
+                    CliLimits.Default),
+            };
+
+            CliReplayCommand.Apply(
+                report,
+                OperationResult<ReplayResult>.Failure(
+                    OperationOutcome.Cancelled,
+                    new OperationDiagnostic(code, OperationDiagnosticSeverity.Info, "The replay was cancelled.")));
+
+            using JsonDocument json = JsonDocument.Parse(CliJson.Serialize(report));
+            Assert.Equal(
+                (CliExitCodes.Cancelled, false, code),
+                (report.ExitCode, CliExitCodes.IsPublished(report.ExitCode), Assert.Single(report.Errors).Code));
+            Assert.Equal(
+                ("cancelled", code),
+                (json.RootElement.GetProperty("status").GetString(),
+                    Assert.Single(json.RootElement.GetProperty("errors").EnumerateArray().ToArray())
+                        .GetProperty("code").GetString()));
+        }
+
+        // As route discovery lists it, an IPv6 proxy in brackets, never an address that no HTTP stack would read.
+        [Theory]
+        [InlineData("http://127.0.0.1:8888")]
+        [InlineData("http://[::1]:8888")]
+        public void AManagedRunsRoute_IsReportedAsRouteDiscoveryListsIt(string proxyUrl)
+        {
+            Assert.True(ReplayProxy.TryParse(proxyUrl, out ReplayProxy proxy));
+            Guid instanceId = Guid.NewGuid();
+            Guid captureId = Guid.NewGuid();
+            Guid runId = Guid.NewGuid();
+            using var session = new ManagedReplayRouteSession(
+                new MemoryStream(), instanceId, captureId, runId, proxy, IPAddress.Parse(proxy.Host),
+                ManagedReplayPipeProtocol.NewToken(), _ => throw new InvalidOperationException("Nothing is opened."));
+
+            Assert.Equal(
+                new ManagedReplayRouteInfo(instanceId, captureId, runId, proxyUrl), CliReplayCommand.RouteInfo(session));
         }
 
         // The options report the version that the run asks for: --http-version, or else the request file's, which a run with

@@ -2,12 +2,15 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using XMAT.Operations.Replay;
+using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -292,6 +295,194 @@ namespace XMAT.Tests.Proxy
             await proxy.StartProxyAsync(Options(port));
             await proxy.StopProxyAsync();
             Assert.Equal(ProxyState.Stopped, proxy.State);
+        }
+
+        // A forwarded stream whose recording hadn't begun when the stop budget ran out is recorded once, within the grace;
+        // only its WebResponse policy learns that the finalization was cut short, and the stop succeeds.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task Stop_StillRecordsAStreamWhoseFinalizationHadNotBegunWhenTheBudgetRanOut(bool preparing)
+        {
+            int port = GetFreePort();
+            var proxy = new WebServiceProxy { StopDeadline = TimeSpan.FromMilliseconds(300) };
+            var recorded = 0;
+            var policies = new ConcurrentQueue<bool>();
+            proxy.ReceivedWebResponse += (_, args) =>
+            {
+                if (args.ResponseForwarded)
+                    Interlocked.Increment(ref recorded);
+            };
+            proxy.WebResponsePolicyAsync = (args, cancellationToken) =>
+            {
+                if (args.ResponseForwarded)
+                    policies.Enqueue(cancellationToken.IsCancellationRequested);
+                return Task.FromResult(true);
+            };
+            await proxy.StartProxyAsync(Options(port));
+            var request = new ClientRequest
+            {
+                RequestNumber = 1, Version = "HTTP/1.1", Scheme = "http", Host = "127.0.0.1", Port = 1, Method = "GET",
+                Path = "/stream",
+            };
+            var response = new ServerResponse
+            {
+                RequestNumber = 1, Version = "HTTP/1.1", Status = "200", StatusDescription = "OK",
+                BodyBytes = "data: first\n\n"u8.ToArray(),
+            };
+            WebServiceProxy.StreamedResponseFinalizer finalizer =
+                proxy.RegisterStreamedResponseFinalizer(1001, request, response, processContext: null);
+            var cutShort = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using CancellationTokenRegistration registration =
+                finalizer.CancellationToken.Register(() => cutShort.TrySetResult());
+            if (preparing)
+            {
+                finalizer.Complete(DateTime.Now, () => cutShort.Task.Wait(TimeSpan.FromSeconds(30)));
+            }
+            else
+            {
+                _ = cutShort.Task.ContinueWith(
+                    _ => finalizer.Complete(DateTime.Now, prepareResponse: null),
+                    CancellationToken.None,
+                    TaskContinuationOptions.None,
+                    TaskScheduler.Default);
+            }
+
+            var clock = Stopwatch.StartNew();
+            await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            clock.Stop();
+
+            Assert.Equal(ProxyState.Stopped, proxy.State);
+            Assert.Equal(1, Volatile.Read(ref recorded));
+            Assert.Equal(new[] { true }, policies);
+            Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"stop took {clock.Elapsed}");
+        }
+
+        // The work still counts as its run's while the proxy stays Faulted.
+        [Fact]
+        public async Task Stop_WithAStreamStillBeingRecordedAfterTheGrace_StaysFaulted_ThenRetrySucceeds()
+        {
+            int port = GetFreePort();
+            var proxy = new WebServiceProxy { StopDeadline = TimeSpan.FromMilliseconds(300) };
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            proxy.WebResponsePolicyAsync = async (args, _) =>
+            {
+                // Ignores its cancellation, as a recording that is stuck would.
+                if (args.ResponseForwarded)
+                    await release.Task;
+                return true;
+            };
+            await proxy.StartProxyAsync(Options(port));
+            try
+            {
+                var request = new ClientRequest
+                {
+                    RequestNumber = 1, Version = "HTTP/1.1", Scheme = "http", Host = "127.0.0.1", Port = 1,
+                    Method = "GET", Path = "/stream",
+                };
+                var response = new ServerResponse { RequestNumber = 1, Version = "HTTP/1.1", Status = "200" };
+                proxy.RegisterStreamedResponseFinalizer(1001, request, response, processContext: null)
+                    .Complete(DateTime.Now, prepareResponse: null);
+
+                var clock = Stopwatch.StartNew();
+                TimeoutException failure = await FailingStopAsync(proxy);
+                clock.Stop();
+
+                Assert.Equal(ProxyState.Faulted, proxy.State);
+                Assert.Same(failure, proxy.FaultException);
+                Assert.True(proxy.HasUnfinishedRunWork);
+                Assert.True(proxy.HasOutstandingResources);
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"stop took {clock.Elapsed}");
+                await Assert.ThrowsAsync<InvalidOperationException>(() => proxy.StartProxyAsync(Options(port)));
+
+                release.SetResult();
+                await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(ProxyState.Stopped, proxy.State);
+                Assert.False(proxy.HasUnfinishedRunWork);
+                Assert.False(proxy.HasOutstandingResources);
+                await proxy.StartProxyAsync(Options(port));
+                await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                release.TrySetResult();
+                if (proxy.State != ProxyState.Stopped)
+                    await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
+
+        // A managed pipeline still running when the budget runs out fails the stop: Faulted, admitting no managed
+        // connection and refusing to start; once it ends, a retried stop succeeds and the proxy starts again.
+        [Fact]
+        public async Task Stop_WithAManagedPipelineHeldPastTheDeadline_StaysFaulted_ThenRetrySucceeds()
+        {
+            int port = GetFreePort();
+            var origin = GateOrigin.Answering();
+            var proxy = new WebServiceProxy
+            {
+                StopDeadline = TimeSpan.FromMilliseconds(500),
+                UpstreamHandlerFactory = origin.Handler,
+            };
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            proxy.WebRequestPolicyAsync = async (_, _) =>
+            {
+                // Ignores its cancellation, as work that is stuck in a pipeline would.
+                held.TrySetResult();
+                await release.Task;
+                return true;
+            };
+            await proxy.StartProxyAsync(Options(port));
+            try
+            {
+                using ManagedReplayClientStream client =
+                    proxy.OpenManagedConnection(proxy.RunId, GateCapture.Hop(), ManagedReplayClients.Unresolved);
+                await client.WriteAsync(
+                    Encoding.ASCII.GetBytes($"GET {GateCapture.OriginUrl}/ HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"));
+                await held.Task.WaitAsync(TimeSpan.FromSeconds(30));
+
+                TimeoutException failure = await FailingStopAsync(proxy);
+
+                Assert.Equal(ProxyState.Faulted, proxy.State);
+                Assert.Same(failure, proxy.FaultException);
+                Assert.True(proxy.HasUnfinishedRunWork);
+                Assert.NotNull(proxy.PublicHost);
+                Assert.NotNull(proxy.InterceptedHost);
+                Assert.True(proxy.HasOutstandingResources);
+                ManagedReplayRouteException refused = Assert.Throws<ManagedReplayRouteException>(
+                    () => proxy.OpenManagedConnection(proxy.RunId, GateCapture.Hop(), ManagedReplayClients.Unresolved));
+                Assert.Equal(ReplayOperation.ManagedRouteClosedCode, refused.Code);
+                await Assert.ThrowsAsync<InvalidOperationException>(() => proxy.StartProxyAsync(Options(port)));
+
+                release.SetResult();
+                await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+
+                Assert.Equal(ProxyState.Stopped, proxy.State);
+                Assert.False(proxy.HasUnfinishedRunWork);
+                Assert.False(proxy.HasOutstandingResources);
+                Assert.True(CanBindExclusively(port), "port still held after the retried stop");
+                await proxy.StartProxyAsync(Options(port));
+                await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+            finally
+            {
+                release.TrySetResult();
+                if (proxy.State != ProxyState.Stopped)
+                    await proxy.StopProxyAsync().WaitAsync(TimeSpan.FromSeconds(30));
+            }
+        }
+
+        // Fails the test, rather than waiting, if the stop doesn't end within 30 seconds.
+        private static async Task<TimeoutException> FailingStopAsync(WebServiceProxy proxy)
+        {
+            Task stopping = proxy.StopProxyAsync();
+            if (await Task.WhenAny(stopping, Task.Delay(TimeSpan.FromSeconds(30))) != stopping)
+            {
+                Assert.Fail("The stop did not end within 30 seconds.");
+            }
+
+            return await Assert.ThrowsAsync<TimeoutException>(() => stopping);
         }
     }
 }

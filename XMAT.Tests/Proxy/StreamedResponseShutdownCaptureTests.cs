@@ -2,13 +2,16 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using Microsoft.AspNetCore.Http;
 using XMAT.Operations.Export;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
+using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.Proxy.ResponseStreamingTests;
 
 namespace XMAT.Tests.Proxy
@@ -58,6 +61,118 @@ namespace XMAT.Tests.Proxy
             Assert.True(
                 snapshot.Sessions.Single(session => session.Path.EndsWith("/events", StringComparison.Ordinal)).IsComplete,
                 $"{route}: the stopped stream's session is not complete for export");
+        }
+
+        // The stop ends within its budget and grace, far within the script's own deadline, and the row keeps the forwarded
+        // body and end time, recorded before the script ran.
+        [Fact]
+        public async Task StoppingTheCapture_CutsAHeldResponseScriptShort_AndKeepsTheStreamRecorded()
+        {
+            await using var origin = await LoopbackOrigin.StartAsync(OneEvent);
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            using var entered = new ScriptSignal();
+            using var release = new ScriptSignal();
+            await using LiveProxyCapture capture = await LiveProxyCapture.StartAsync(certificate);
+            try
+            {
+                capture.Proxy.StopDeadline = TimeSpan.FromSeconds(1);
+                capture.Controller.CaptureCallbackDrainTimeoutOverride = TimeSpan.FromSeconds(30);
+                await capture.EnableResponseScriptAsync(
+                    "if (Params.Request.Method != \"CONNECT\") { " +
+                    $"{entered.Open}.Set(); {release.Open}.WaitOne(30000); }}");
+                using HttpClient client = capture.CreateClient();
+                using (HttpResponseMessage response = await client.GetAsync(origin.Url("/events")))
+                {
+                    Assert.Equal("data: first\n\n", await response.Content.ReadAsStringAsync());
+                }
+                Assert.True(await entered.WaitAsync(), "the WebResponse script never ran");
+
+                var clock = Stopwatch.StartNew();
+                await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+                clock.Stop();
+
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"the stop took {clock.Elapsed}");
+                Assert.False(capture.Controller.IsRunning);
+                Assert.Equal(ProxyState.Stopped, capture.Proxy.State);
+                var row = new ProxyConnectionModel(capture.RowFor("/events"));
+                Assert.Equal("data: first\n\n", Encoding.ASCII.GetString(row.ResponseBody ?? Array.Empty<byte>()));
+                Assert.True(row.HasRecordedResponseTimestamp, "the stream's capture was not completed");
+            }
+            finally
+            {
+                release.Set();
+            }
+        }
+
+        // The capture stays open meanwhile, so the finalization still records its row once when it ends.
+        [Fact]
+        public async Task AStopThatAFinalizationOutlasts_Fails_KeepsTheCaptureOpen_AndARetryEndsIt()
+        {
+            await using var origin = await LoopbackOrigin.StartAsync(OneEvent);
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = await LiveProxyCapture.StartAsync(certificate);
+            var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var recorded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            int finalizations = 0;
+            Func<HttpResponseEventArgs, CancellationToken, Task<bool>> record = capture.Proxy.WebResponsePolicyAsync;
+            capture.Proxy.WebResponsePolicyAsync = async (args, cancellationToken) =>
+            {
+                if (!args.ResponseForwarded)
+                    return await record(args, cancellationToken);
+
+                // Ignores its cancellation, as a finalization that is stuck would.
+                Interlocked.Increment(ref finalizations);
+                held.TrySetResult();
+                await release.Task;
+                bool accepted = await record(args, cancellationToken);
+                recorded.TrySetResult();
+                return accepted;
+            };
+            try
+            {
+                capture.Proxy.StopDeadline = TimeSpan.FromMilliseconds(500);
+                capture.Controller.CaptureCallbackDrainTimeoutOverride = TimeSpan.FromSeconds(30);
+                using HttpClient client = capture.CreateClient();
+                using (HttpResponseMessage response = await client.GetAsync(origin.Url("/events")))
+                {
+                    Assert.Equal("data: first\n\n", await response.Content.ReadAsStringAsync());
+                }
+                await held.Task.WaitAsync(LiveProxyCapture.StopBudget);
+
+                var clock = Stopwatch.StartNew();
+                await Assert.ThrowsAsync<TimeoutException>(
+                    () => capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget));
+                clock.Stop();
+
+                Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"the stop took {clock.Elapsed}");
+                Assert.Equal(ProxyState.Faulted, capture.Proxy.State);
+                Assert.True(capture.Controller.IsRunning, "the failed stop closed the capture");
+                Assert.False(
+                    new ProxyConnectionModel(capture.RowFor("/events")).HasRecordedResponseTimestamp,
+                    "the stream was recorded before its finalization ended");
+
+                release.SetResult();
+                await recorded.Task.WaitAsync(LiveProxyCapture.StopBudget);
+                await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+
+                Assert.False(capture.Controller.IsRunning);
+                Assert.Equal(ProxyState.Stopped, capture.Proxy.State);
+                Assert.Equal(1, Volatile.Read(ref finalizations));
+                var row = new ProxyConnectionModel(capture.RowFor("/events"));
+                Assert.Equal("data: first\n\n", Encoding.ASCII.GetString(row.ResponseBody ?? Array.Empty<byte>()));
+                Assert.True(row.HasRecordedResponseTimestamp, "the stream's capture was not completed");
+            }
+            finally
+            {
+                release.TrySetResult();
+            }
+        }
+
+        private static async Task OneEvent(HttpContext context)
+        {
+            context.Response.ContentType = "text/event-stream";
+            await context.Response.WriteAsync("data: first\n\n");
         }
 
         // An event stream that sends one event, then stays open until its request is aborted.

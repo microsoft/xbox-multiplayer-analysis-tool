@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Processes;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -101,7 +102,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         private bool _logOpen;
 
-        // One budget for stopping both hosts; tests shorten it.
+        // Test seam.
         internal TimeSpan StopDeadline { get; set; } = ProxyShutdownPolicy.Deadline;
 
         // Accepted connections that were still open when the deadline expired on the last stop.
@@ -189,9 +190,12 @@ namespace XMAT.WebServiceCapture.Proxy
         private readonly object _streamedResponseFinalizersLock = new();
         private readonly HashSet<StreamedResponseFinalizer> _streamedResponseFinalizers = new();
         private CancellationTokenSource _streamedResponseFinalizationCancellation;
+        // Tracks script-cancellation callbacks after a stop budget expires.
+        private Task _streamedResponseFinalizationCancelled;
         private bool _acceptingStreamedResponseFinalizers;
         private int _port = -1;
         private volatile ListenEndpoint _listenEndpoint;
+        private readonly ManagedReplayConnections _managedConnections = new();
 
         private int _availableConnectionId;
         private int _availableRequestId;
@@ -266,6 +270,17 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal IPAddress ListenAddress => _listenEndpoint?.Address;
 
+        internal int ListenPort => _listenEndpoint?.Port ?? 0;
+
+        internal ManagedReplayConnections ManagedConnections => _managedConnections;
+
+        // Admission is run-bound and fails closed during stop or at capacity.
+        internal ManagedReplayClientStream OpenManagedConnection(
+            Guid runId,
+            ManagedReplayHop hop,
+            ClientProcessInfo client) =>
+            _managedConnections.Connect(runId, hop, client);
+
         internal bool IsOwnListener(string host, int port)
         {
             ListenEndpoint endpoint = _listenEndpoint;
@@ -283,6 +298,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 previous = _streamedResponseFinalizationCancellation;
                 _streamedResponseFinalizationCancellation = new CancellationTokenSource();
+                _streamedResponseFinalizationCancelled = null;
                 _acceptingStreamedResponseFinalizers = true;
             }
             previous?.Dispose();
@@ -397,20 +413,98 @@ namespace XMAT.WebServiceCapture.Proxy
             }
         }
 
-        private async Task DrainStreamedResponseFinalizersAsync()
+        // Response recording survives script cancellation.
+        // After the budget, scripts not yet started never start; recording still receives one grace period.
+        // Work beyond the grace faults the proxy and remains for retry.
+        private async Task DrainStreamedResponseFinalizersAsync(CancellationToken budget)
         {
-            Task[] pending;
+            Task drained = StopAcceptingStreamedResponseFinalizers();
+            if (await EndsWithinAsync(drained, budget).ConfigureAwait(false))
+                return;
+
+            _logger.Log(
+                0,
+                LogLevel.WARN,
+                "Stop deadline expired while streamed responses were still being recorded; cutting their scripts short.");
+            Task cancelled = CancelStreamedResponseFinalization();
+            using var grace = new CancellationTokenSource(ProxyShutdownPolicy.FinalizationGrace);
+            if (await EndsWithinAsync(Task.WhenAll(drained, cancelled), grace.Token).ConfigureAwait(false))
+                return;
+
+            _logger.Log(0, LogLevel.ERROR, "Streamed responses were still being recorded after the stop deadline.");
+            throw new TimeoutException("Streamed responses were still being recorded after the stop deadline.");
+        }
+
+        // Closing admission drains finalizers and any earlier script-cancellation callbacks.
+        private Task StopAcceptingStreamedResponseFinalizers()
+        {
             lock (_streamedResponseFinalizersLock)
             {
                 _acceptingStreamedResponseFinalizers = false;
-                pending = new Task[_streamedResponseFinalizers.Count];
-                var index = 0;
+                var pending = new List<Task>(_streamedResponseFinalizers.Count + 1);
                 foreach (StreamedResponseFinalizer finalizer in _streamedResponseFinalizers)
                 {
-                    pending[index++] = finalizer.Completion;
+                    pending.Add(finalizer.Completion);
                 }
+                if (_streamedResponseFinalizationCancelled != null)
+                {
+                    pending.Add(_streamedResponseFinalizationCancelled);
+                }
+                return Task.WhenAll(pending);
             }
-            await Task.WhenAll(pending).ConfigureAwait(false);
+        }
+
+        // Cancel scripts once outside the lock; callbacks are asynchronous and retained for later stops.
+        private Task CancelStreamedResponseFinalization()
+        {
+            CancellationTokenSource cancellation;
+            lock (_streamedResponseFinalizersLock)
+            {
+                if (_streamedResponseFinalizationCancelled != null)
+                    return _streamedResponseFinalizationCancelled;
+                cancellation = _streamedResponseFinalizationCancellation;
+            }
+            if (cancellation == null)
+                return Task.CompletedTask;
+
+            Task cancelled = CancelStreamedResponseFinalizationAsync(cancellation);
+            lock (_streamedResponseFinalizersLock)
+            {
+                _streamedResponseFinalizationCancelled = cancelled;
+            }
+            return cancelled;
+        }
+
+        private async Task CancelStreamedResponseFinalizationAsync(CancellationTokenSource cancellation)
+        {
+            try
+            {
+                await cancellation.CancelAsync().ConfigureAwait(false);
+            }
+            catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+            {
+                if (_applicationDiagnostics)
+                {
+                    PublicUtilities.AppLog(LogLevel.ERROR, $"A streamed response cancellation callback failed: {ex}");
+                }
+                _logger.Log(0, LogLevel.ERROR, "A streamed response cancellation callback failed.");
+            }
+        }
+
+        private static async Task<bool> EndsWithinAsync(Task task, CancellationToken deadline)
+        {
+            try
+            {
+                await task.WaitAsync(deadline).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested)
+            {
+                // At a tie, the task's completed state wins.
+            }
+            if (!task.IsCompleted)
+                return false;
+            await task.ConfigureAwait(false);
+            return true;
         }
 
         private void DisposeStreamedResponseFinalization()
@@ -423,6 +517,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 cancellation = _streamedResponseFinalizationCancellation;
                 _streamedResponseFinalizationCancellation = null;
+                _streamedResponseFinalizationCancelled = null;
                 _acceptingStreamedResponseFinalizers = false;
             }
             cancellation?.Dispose();
@@ -631,13 +726,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     webBuilder.UseKestrel(serverOptions =>
                     {
                         serverOptions.Listen(options.ListenAddress ?? IPAddress.Any, _port, listenOptions =>
-                        {
-                            if (options.Shaping != null)
-                            {
-                                listenOptions.UseNetworkShaping(options.Shaping);
-                            }
-                            listenOptions.UseConnectionHandler<ForwardProxyConnectionHandler>();
-                        });
+                            BuildConnectionPipeline(listenOptions, options.Shaping));
                         if (http3Enabled)
                         {
                             serverOptions.Limits.MinRequestBodyDataRate = null;
@@ -684,6 +773,21 @@ namespace XMAT.WebServiceCapture.Proxy
                 _logger.Log(0, LogLevel.INFO, $"Native HTTP/3 capture listening on UDP port {_port}; clients must route QUIC to this endpoint.");
             StartupFaultInjection?.Invoke("PublicStarted");
             startCts.Token.ThrowIfCancellationRequested();
+
+            var managedPipeline = new ConnectionBuilder(host.Services);
+            BuildConnectionPipeline(managedPipeline, options.Shaping);
+            _managedConnections.Open(_runId, managedPipeline.Build(), _cts.Token);
+        }
+
+        // Shared pipeline for socket and managed replay connections.
+        private static void BuildConnectionPipeline(IConnectionBuilder pipeline, NetworkShapingController shaping)
+        {
+            if (shaping != null)
+            {
+                pipeline.UseNetworkShaping(shaping);
+            }
+
+            pipeline.UseConnectionHandler<ForwardProxyConnectionHandler>();
         }
 
         // Kestrel does not set SO_EXCLUSIVEADDRUSE, so on Windows a wildcard bind can succeed
@@ -780,6 +884,9 @@ namespace XMAT.WebServiceCapture.Proxy
 
         private async Task StopCoreAsync(IProgress<WebProxyStopProgress> progress)
         {
+            // No managed replay connection is admitted once a stop begins.
+            _managedConnections.Close();
+
             // Cancel before taking the gate so a start in progress aborts promptly.
             await CancelRunAsync().ConfigureAwait(false);
 
@@ -839,6 +946,21 @@ namespace XMAT.WebServiceCapture.Proxy
             _host != null || _interceptedHost != null || _httpClient != null ||
             _cts != null || _streamedResponseFinalizationCancellation != null || _logOpen;
 
+        // Failed stop may leave run-owned connections or response finalizers able to call the capture.
+        internal bool HasUnfinishedRunWork
+        {
+            get
+            {
+                if (!_openConnections.IsEmpty || _managedConnections.ActiveCount != 0)
+                    return true;
+                lock (_streamedResponseFinalizersLock)
+                {
+                    return _streamedResponseFinalizers.Count != 0 ||
+                        _streamedResponseFinalizationCancelled is { IsCompleted: false };
+                }
+            }
+        }
+
         // The callbacks belong to in-flight work. One that throws must not abort the stop or a
         // rollback before cleanup (or before the shared stop task is retired), so the failure is
         // logged and cleanup continues. Cancellation has still been requested at that point.
@@ -877,7 +999,7 @@ namespace XMAT.WebServiceCapture.Proxy
             if (RequestBreakpoints != null)
                 await RequestBreakpoints.StopAcceptingAndDrainAsync().ConfigureAwait(false);
 
-            // One budget covers both hosts. When it expires the hosts abort what is left.
+            // One budget covers managed connections, hosts, and forwarded-response finalizers.
             using var budget = new CancellationTokenSource();
             budget.CancelAfter(StopDeadline);
             using var deadlineRegistration = budget.Token.Register(() =>
@@ -891,6 +1013,13 @@ namespace XMAT.WebServiceCapture.Proxy
                         $"Stop deadline expired with {AbortedConnectionCount} open connection(s); aborting them.");
                 }
             });
+
+            // Drain managed pipelines before stopping services they use; a failed drain is retried by later stop.
+            if (!await _managedConnections.AbortAndDrainAsync(budget.Token).ConfigureAwait(false))
+            {
+                _logger.Log(0, LogLevel.ERROR, "Managed replay connections did not end within the stop deadline.");
+                throw new TimeoutException("Managed replay connections did not end within the stop deadline.");
+            }
 
             var publicHost = _host;
             var interceptedHost = _interceptedHost;
@@ -907,7 +1036,7 @@ namespace XMAT.WebServiceCapture.Proxy
                     disposalFailures.Add(failure);
             }
 
-            await DrainStreamedResponseFinalizersAsync().ConfigureAwait(false);
+            await DrainStreamedResponseFinalizersAsync(budget.Token).ConfigureAwait(false);
             ShutdownFaultInjection?.Invoke();
 
             if (disposalFailures.Count != 0)
@@ -1241,7 +1370,8 @@ namespace XMAT.WebServiceCapture.Proxy
             int connectionID,
             ClientRequest request,
             CancellationToken cancellationToken,
-            ClientProcessContext processContext = null)
+            ClientProcessContext processContext = null,
+            ManagedReplayHop managedReplay = null)
         {
             if (_cts?.IsCancellationRequested == true || cancellationToken.IsCancellationRequested)
             {
@@ -1255,6 +1385,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 Request = request,
                 AcceptRequest = true,
                 ProcessContext = processContext,
+                ManagedReplay = managedReplay,
             };
 
             bool observersAccepted = InvokeVetoObservers(
@@ -1338,8 +1469,9 @@ namespace XMAT.WebServiceCapture.Proxy
             bool proxyGenerated = false,
             bool deferCaptureUntilWrite = false)
         {
-            if ((!responseForwarded && _cts?.IsCancellationRequested == true) ||
-                cancellationToken.IsCancellationRequested)
+            // Cancellation may cut the post-capture script, never recording of an already-forwarded response.
+            if (!responseForwarded &&
+                (_cts?.IsCancellationRequested == true || cancellationToken.IsCancellationRequested))
             {
                 return false;
             }

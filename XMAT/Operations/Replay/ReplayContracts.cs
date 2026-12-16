@@ -192,6 +192,7 @@ namespace XMAT.Operations.Replay
     // accepts the stored text of the run's capture file as stored (ReplaySource.FromFile), which an XMAT capture without
     // the text-format marker needs before any of it is sent or exported: it covers that file only, which the run reads
     // once (one input SHA-256), and never captures or drafts that the caller holds, which carry their own source.
+    // Explicit-proxy and managed-capture consents are independent.
     internal sealed record ReplayOptions(
         int Repeat = 1,
         int Parallelism = 1,
@@ -208,7 +209,8 @@ namespace XMAT.Operations.Replay
         ReplayCredentialOrigin AllowClientCertificate = null,
         ReplayCredentialOrigin AllowWindowsAuth = null,
         ReplayRawConsent AllowRaw = null,
-        bool AcceptStoredText = false)
+        bool AcceptStoredText = false,
+        bool AllowManagedProxy = false)
     {
         internal const int MaxRepeat = 1000;
         internal const int MaxParallelism = 16;
@@ -270,12 +272,8 @@ namespace XMAT.Operations.Replay
     // What a composed request, one per number of a sequence, or a raw request would send (ReplayOperation.Preview). Template
     // is a copy of the draft that was checked, so later edits to that draft change nothing here; send it with ToSource and
     // Transport, which is how the plan was checked to reach the server. Sends counts every send, repeats included.
-    // UsesUnsafeMethod, ChangesOrigin, UsesConnectTo, UsesProxy, UsesClientCertificate and UsesWindowsAuth say which consent
-    // the options must carry (AllowUnsafeMethods, AllowOriginChange, AllowConnectTo, AllowProxy, and AllowClientCertificate
-    // and AllowWindowsAuth naming CredentialOrigin, the one origin of the plan) for the operation to send them; it checks
-    // them again when it runs. A raw plan has no Template: Raw is its image, which AllowRaw must cover
-    // (ReplayRawConsent.For), ProvenanceOrigin the origin that it inherits and RawTextSource the source of its text
-    // (ReplaySource.FromRaw). A raw plan without a source runs as Unknown, so it is refused, never sent as Literal.
+    // Usage flags require matching consent, checked again when the operation runs.
+    // Raw plans require exact image consent and proven text provenance.
     internal sealed record ReplayPlanPreview(
         RequestReplayDraft Template,
         ReplaySequence Sequence,
@@ -292,7 +290,7 @@ namespace XMAT.Operations.Replay
 
         internal bool UsesConnectTo => Transport?.ConnectTo != null;
 
-        internal bool UsesProxy => Transport?.EffectiveProxy != null;
+        internal bool UsesProxy => Transport?.Proxy != null;
 
         internal bool UsesManagedProxy => Transport?.ManagedRoute != null;
 
@@ -309,8 +307,8 @@ namespace XMAT.Operations.Replay
     // iteration, iterations in turn. DeviceId and RequestNumber are null for a composed request. SourceIndex is the
     // position of the sent request in ReplaySource.Captures (the GUI's rows), and null for other sources. Sequence is the
     // number that a sequence put in the URL, and null for other sources. Transport is how the send was configured to reach
-    // the server ("direct", "connect-to" or "proxy"), HttpVersion the version it asked for ("auto", "1.1" or "2") and
-    // ResponseVersion the version of the response that it got ("1.1" or "2"), null without a response.
+    // the server ("direct", "connect-to", "managed" or "proxy"), HttpVersion the version it asked for ("auto", "1.1" or "2")
+    // and ResponseVersion the version of the response that it got ("1.1" or "2"), null without a response.
     // ClientCertificateConfigured says that the send could offer a client certificate, never that one was sent: a server
     // that does not ask for one, or that fails the check, receives none. WindowsAuthConfigured says that the send could
     // answer its origin's Negotiate and NTLM challenges, never that it did; AuthHeaderSchemeObserved is the Authorization
@@ -318,7 +316,9 @@ namespace XMAT.Operations.Replay
     // that authentication succeeded nor which package was negotiated, and null is no proof that none was used. A raw send
     // (Raw) also has RequestBytesWritten and RequestWrite, how much of its image was handed to the connection and whether
     // all of it was ("none", "partial", "uncertain" or "complete"), and ResponseFraming ("content-length", "chunked", "close"
-    // or "none", null without a response); all three are null for other sends.
+    // or "none", null without a response); all three are null for other sends. A managed send (Transport "managed") has
+    // ManagedSendId, the identity under which its capture recorded each of its hops, and, when the capture refused its last
+    // hop, ManagedRefusal (ReplayExchange.ManagedRefusal); both are null for other sends.
     internal sealed record ReplayItemResult(
         int Id,
         string DeviceId,
@@ -342,7 +342,9 @@ namespace XMAT.Operations.Replay
         bool Raw = false,
         long? RequestBytesWritten = null,
         string RequestWrite = null,
-        string ResponseFraming = null);
+        string ResponseFraming = null,
+        Guid? ManagedSendId = null,
+        string ManagedRefusal = null);
 
     // InputKind and InputSha256 describe a capture file and are null for other sources. StoredText is how the file's stored
     // text was used, as summaries report it: literal or ambiguousUnmarked for an XMAT capture, notApplicable for a SAZ

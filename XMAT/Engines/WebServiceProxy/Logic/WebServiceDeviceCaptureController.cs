@@ -1725,14 +1725,24 @@ namespace XMAT.WebServiceCapture
 
         private void PublishManagedReplayRoute()
         {
+            // The port that the listener is bound to, not the configured one: they differ once the setting changes.
             if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||
                 proxy.ListenAddress is not IPAddress listen || ManagedReplayRouteHost(listen) is not string host ||
-                !ReplayProxy.TryParse($"http://{host}:{Port}", out ReplayProxy endpoint))
+                proxy.ListenPort is not (> 0 and int port) ||
+                !ReplayProxy.TryParse($"http://{host}:{port}", out ReplayProxy endpoint))
             {
                 return;
             }
 
-            var route = new ManagedReplayRouteState(_sourceId, proxy.RunId, endpoint, listen);
+            // Managed connections use the active run's normal pipeline.
+            Guid runId = proxy.RunId;
+            var route = new ManagedReplayRouteState(
+                _sourceId,
+                runId,
+                endpoint,
+                (hop, client, _) => ValueTask.FromResult<ManagedReplayStream>(
+                    proxy.OpenManagedConnection(runId, hop, client ?? ManagedReplayClients.Current)),
+                listen);
             ManagedReplayRouteState previous;
             lock (_managedReplayRouteGate)
             {
@@ -1900,8 +1910,7 @@ namespace XMAT.WebServiceCapture
             CommandManager.InvalidateRequerySuggested();
         }
 
-        // Whether the proxy stopped, or failed to: either way it has completed the capture of every stream that it
-        // admitted. False while it is still stopping after the capture budget.
+        // True only when no admitted stream can still call back into the capture.
         private async Task<bool> TryStopProxyAfterFailedStartAsync()
         {
             try
@@ -1921,7 +1930,7 @@ namespace XMAT.WebServiceCapture
                 PublicUtilities.AppLog(
                     LogLevel.ERROR,
                     $"Cleanup after a failed proxy start could not stop the proxy: {ex}");
-                return true;
+                return (_webProxy as WebServiceProxy)?.HasUnfinishedRunWork != true;
             }
         }
 
@@ -2153,7 +2162,8 @@ namespace XMAT.WebServiceCapture
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
-                proxyFinished = true;
+                // A stop that failed has not necessarily ended the run's work, which may still complete its rows.
+                proxyFinished = concreteProxy?.HasUnfinishedRunWork != true;
                 proxyStopException = ex;
             }
             if (!proxyFinished)
@@ -2162,6 +2172,10 @@ namespace XMAT.WebServiceCapture
                 if (resolver != null && runId != Guid.Empty)
                 {
                     resolver.UnsealRun(runId);
+                }
+                if (proxyStopException != null)
+                {
+                    ExceptionDispatchInfo.Capture(proxyStopException).Throw();
                 }
                 throw CaptureBudgetExceeded();
             }
@@ -2299,8 +2313,9 @@ namespace XMAT.WebServiceCapture
         }
 
         // Waits for a proxy stop, which ends only after the proxy has completed the capture of every stream it forwarded.
-        // Their WebResponse scripts get the capture budget; then they are cut short (each row is saved before its script
-        // runs). Returns false if the proxy still has not stopped after another budget, and rethrows its failure.
+        // Their WebResponse scripts share the proxy's stop budget and are cut short when it runs out
+        // (each row is saved before its script runs); this capture budget is the backstop.
+        // Returns false if the proxy still has not stopped after another budget, and rethrows its failure.
         private async Task<bool> WaitForProxyStopAsync(Task proxyStopped)
         {
             TimeSpan budget = CaptureCallbackDrainTimeoutOverride ?? CaptureCallbackDrainTimeout;
@@ -2800,6 +2815,11 @@ namespace XMAT.WebServiceCapture
             {
                 return ScriptPolicyResult.Completed;
             }
+            // Never start script code after cancellation; running script code cannot be interrupted safely.
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return ScriptPolicyResult.Aborted;
+            }
 
             using var scriptCancellation =
                 CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -2999,6 +3019,9 @@ namespace XMAT.WebServiceCapture
                                 [WebProxyCaptureSchema
                                     .HeadersUninspectable] =
                                     (long)HeaderProvenance.NoKnownLoss,
+                                // The managed replay hop that this request is, which only XMAT's own replay can open.
+                                [WebProxyCaptureSchema.ManagedReplay] =
+                                    requestEvent.ManagedReplay?.Provenance.ToStoredValue() ?? string.Empty,
                             },
                             requestEvent.ProcessContext,
                             requestEvent.Request

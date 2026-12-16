@@ -125,6 +125,13 @@ namespace XMAT.SharedInterfaces
     {
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public string ResponseIntervention { get; init; }
+
+        // Managed send correlation and zero-based hop observed by this record.
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string ManagedSendId { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public int? ManagedHop { get; init; }
     }
 
     public sealed record CaptureWebSocketAvailability(

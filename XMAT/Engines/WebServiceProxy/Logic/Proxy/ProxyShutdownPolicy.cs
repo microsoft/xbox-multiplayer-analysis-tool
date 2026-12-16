@@ -8,7 +8,10 @@ namespace XMAT.WebServiceCapture.Proxy
 {
     internal static class ProxyShutdownPolicy
     {
-        // One budget for stopping both proxy hosts. It does not cover the capture callback drain.
+        // Shared stop budget; capture callback draining is separate.
         internal static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
+
+        // Final grace period for streamed-response recording after the shared budget expires.
+        internal static readonly TimeSpan FinalizationGrace = TimeSpan.FromSeconds(1);
     }
 }

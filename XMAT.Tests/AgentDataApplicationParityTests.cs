@@ -49,6 +49,49 @@ namespace XMAT.Tests
             Assert.DoesNotContain(secret, Encoding.UTF8.GetString(Convert.FromBase64String((string)result[3])));
         }
 
+        // Redaction keeps an exact XMAT-recorded hop value, a null and an empty one; any other value could be anything, so
+        // it is redacted and counted once.
+        [Theory]
+        [MemberData(nameof(ManagedReplayValues))]
+        public async Task RedactedProjectionKeepsOnlyTheManagedReplayHopsThatXmatRecords(object value, bool kept)
+        {
+            await using var runtime = new AgentRuntime();
+            var projection = new AgentCaptureProjection(new AgentDataPolicy(runtime), 1024 * 1024);
+            string[] names =
+            [
+                WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_RequestBody,
+                WebServiceCaptureMethod.FieldKey_ResponseBody,
+                WebProxyCaptureSchema.ManagedReplay,
+            ];
+            var columns = names.Select((name, index) => new QuerySchemaColumn(index, name, "TEXT", true, false, false)).ToArray();
+            var table = new QueryTable(WebServiceCaptureMethod.TableName, "table", columns);
+
+            object projected = projection.Project(
+                table,
+                ["GET / HTTP/1.1\r\nHost: example.test\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n", string.Empty, string.Empty, value],
+                CancellationToken.None)[4];
+
+            Assert.Equal(kept ? value : SazSanitizer.Redacted, projected);
+            Assert.Equal(kept ? 0L : 1L, projection.RedactedValues);
+        }
+
+        public static IEnumerable<object[]> ManagedReplayValues()
+        {
+            string hop = new ManagedReplayProvenance(new Guid("5b0f5d0e-8c1a-4b7e-9d3f-2a6c4e8b1f07"), 4).ToStoredValue();
+            yield return new object[] { hop, true };
+            yield return new object[] { string.Empty, true };
+            yield return new object[] { null, true };
+            yield return new object[] { "send:replay-secret-731;hop:1", false };
+            yield return new object[] { hop.ToUpperInvariant(), false };
+            yield return new object[] { hop.Replace(";hop:4", ";hop:04", StringComparison.Ordinal), false };
+            yield return new object[] { hop + " ", false };
+            yield return new object[] { 731L, false };
+            yield return new object[] { 7.31, false };
+            yield return new object[] { Encoding.UTF8.GetBytes(hop), false };
+        }
+
         [Fact]
         public async Task RawDetailsRequireBothExactGrantsAndConnectionOwnershipAndBindCursorsToTheItem()
         {

@@ -311,11 +311,17 @@ namespace XMAT.ApplicationServices
                 if (analyze)
                     projection += string.Concat(WebProcessFields.Where(available.Contains).Select(field => $",\"{field}\""));
                 const string intervention = WebProxyCaptureSchema.ResponseInterventionField;
-                // Older captures lack this field. Do not copy arbitrary imported text or blobs into the snapshot result.
+                // Older captures lack these fields. Do not copy arbitrary imported text or blobs into the snapshot result.
                 string value = available.Contains(intervention)
                     ? $"CASE WHEN typeof(\"{intervention}\")='text' AND length(CAST(\"{intervention}\" AS BLOB))<=64 THEN \"{intervention}\" END"
                     : "NULL";
                 projection += $",{value} AS \"{intervention}\"";
+                const string managedReplay = WebProxyCaptureSchema.ManagedReplay;
+                string replayLength = ManagedReplayProvenance.MaximumStoredLength.ToString(CultureInfo.InvariantCulture);
+                string replay = available.Contains(managedReplay)
+                    ? $"CASE WHEN typeof(\"{managedReplay}\")='text' AND length(CAST(\"{managedReplay}\" AS BLOB))<={replayLength} THEN \"{managedReplay}\" END"
+                    : "NULL";
+                projection += $",{replay} AS \"{managedReplay}\"";
             }
             var sql = $"SELECT {projection} FROM \"{table}\" ORDER BY \"id\"";
             await using var data = await snapshot.ExecuteAsync(sql, options, cancellationToken);
@@ -613,12 +619,16 @@ namespace XMAT.ApplicationServices
                 (!string.IsNullOrEmpty(responseText) && (responseTime == null || responseTime < requestTime)) ||
                 (!string.IsNullOrEmpty(statusText) && status == null) ||
                 (!string.IsNullOrEmpty(hostText) && host == null) || method == null;
+            ManagedReplayProvenance? managed = ManagedReplayProvenance.TryParse(
+                reader.Text(row, WebProxyCaptureSchema.ManagedReplay), out ManagedReplayProvenance hop) ? hop : null;
             return new(reader.Id(row), Label(device, 256), requestTime, reader.Number(row, Web.FieldKey_RequestNumber),
                 host, method, status, duration, null, null, null, null, false, false,
                 row.Cells.Take(WebMetadataFields.Length).Any(cell => cell.IsTruncated) || device?.Length > 256)
             {
                 ResponseIntervention = ResponseIntervention.ParseStoredValue(
-                    reader.Text(row, WebProxyCaptureSchema.ResponseInterventionField)).Kind.ToString()
+                    reader.Text(row, WebProxyCaptureSchema.ResponseInterventionField)).Kind.ToString(),
+                ManagedSendId = managed?.SendId.ToString("N"),
+                ManagedHop = managed?.Hop,
             };
         }
 

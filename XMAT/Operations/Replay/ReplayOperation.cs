@@ -46,6 +46,16 @@ namespace XMAT.Operations.Replay
         internal const string ProxyPolicyCode = "replay.policy.proxy";
         internal const string ManagedRouteInvalidCode = "replay.managed-route.invalid";
         internal const string ManagedRouteLoopCode = "replay.managed-route.loop";
+
+        // Managed route ended or reached connection capacity.
+        internal const string ManagedRouteClosedCode = "replay.managed-route.closed";
+        internal const string ManagedRouteBusyCode = "replay.managed-route.busy";
+
+        // Managed-route policy, scope, incompatible setting, and consent refusals.
+        internal const string ManagedRouteRefusedCode = "replay.managed-route.refused";
+        internal const string ManagedRouteScopeCode = "replay.managed-route.scope";
+        internal const string ManagedRouteUnsupportedCode = "replay.managed-route.unsupported";
+        internal const string ManagedRoutePolicyCode = "replay.policy.managed-route";
         internal const string ClientCertificateProxyCode = "replay.client-cert.proxy";
         internal const string ClientCertificateHttpsCode = "replay.client-cert.https-required";
         internal const string ClientCertificateOriginInvalidCode = "replay.client-cert.origin-invalid";
@@ -84,9 +94,7 @@ namespace XMAT.Operations.Replay
         // The sender of a run that connects to the URL's host; the GUI's composer passes one over its pooled connections.
         internal Func<ReplaySender> SenderFactory { get; set; } = static () => new ReplaySender();
 
-        // The sender of a run whose transport is a setting of the handler (ReplayTransportOptions.NeedsOwnSender: a
-        // connect-to endpoint, a proxy, a client certificate or Windows authentication): always one made for that run and
-        // disposed when it ends, so no pooled connection carries its requests, and none of its connections serve another run.
+        // Handler-scoped transports use a private run sender, preventing pooled connection reuse across runs.
         internal Func<ReplaySenderSetup, ReplaySender> OwnSenderFactory { get; set; } =
             static setup => new ReplaySender(setup);
 
@@ -165,9 +173,7 @@ namespace XMAT.Operations.Replay
             }
             catch (OperationCanceledException) when (runToken.IsCancellationRequested)
             {
-                return PreparedRun.Failed(Failure(
-                    OperationOutcome.Cancelled, "replay.cancelled", OperationDiagnosticSeverity.Info,
-                    "Replay was cancelled."));
+                return PreparedRun.Failed(Cancelled(transport, cancellationToken));
             }
             catch (ReplayInputException ex)
             {
@@ -256,8 +262,7 @@ namespace XMAT.Operations.Replay
             }
             catch (OperationCanceledException) when (runToken.IsCancellationRequested)
             {
-                return Failure(
-                    OperationOutcome.Cancelled, "replay.cancelled", OperationDiagnosticSeverity.Info, "Replay was cancelled.");
+                return Cancelled(prepared.Options?.EffectiveTransport, cancellationToken);
             }
             catch (ReplayInputException ex)
             {
@@ -1001,7 +1006,7 @@ namespace XMAT.Operations.Replay
                 throw ConnectToRefused();
             }
 
-            if (transport.EffectiveProxy != null && !options.AllowProxy)
+            if (transport.Proxy != null && !options.AllowProxy)
             {
                 throw new ReplayInputException(
                     ProxyPolicyCode,
@@ -1009,6 +1014,15 @@ namespace XMAT.Operations.Replay
                         "included. For HTTPS, the unencrypted CONNECT request exposes the destination host and port and, " +
                         "when supplied, User-Agent information that may identify the application/title, SDK or device. " +
                         "Sending through the proxy was not allowed; nothing was sent.");
+            }
+
+            if (transport.ManagedRoute != null && !options.AllowManagedProxy)
+            {
+                throw new ReplayInputException(
+                    ManagedRoutePolicyCode,
+                    "Sending through a running XMAT capture records the whole of every request and its response in that " +
+                        "capture, headers and bodies included, and the capture's scripts, rules and breakpoints apply to " +
+                        "them. Sending through the capture was not allowed; nothing was sent.");
             }
 
             // The consents name the one origin that may receive the certificate or Windows authentication's answers, and it
@@ -1037,7 +1051,9 @@ namespace XMAT.Operations.Replay
             }
         }
 
-        // How the requests may reach the server, in this order: an XMAT-managed route must still be current, and never
+        // How the requests may reach the server, in this order: an XMAT-managed route must still be current, carries no other
+        // way to reach the server and none of a connect-to endpoint, a client certificate, Windows authentication or HTTP/2
+        // only, reaches only HTTP origins named by a loopback IP address (ManagedReplayHop.IsManagedScope), and never
         // carries a request whose URL names the proxy's listener, judged by the address that the proxy listens on (which,
         // for a wildcard listener, also covers the machine's other local addresses and its name); a proxy chooses where it
         // connects, so it cannot be combined with a connect-to endpoint, a client certificate or Windows authentication, nor
@@ -1050,7 +1066,7 @@ namespace XMAT.Operations.Replay
         {
             bool certificate = transport.ClientCertificate != null;
             bool windows = transport.WindowsAuth;
-            bool proxy = transport.EffectiveProxy != null;
+            bool proxy = transport.Proxy != null;
             if (transport.ManagedRoute != null && transport.Proxy != null)
             {
                 throw new ReplayInputException(
@@ -1063,6 +1079,21 @@ namespace XMAT.Operations.Replay
                 throw new ReplayInputException(
                     ManagedRouteInvalidCode,
                     "The selected XMAT proxy capture is no longer active; nothing was sent.");
+            }
+
+            if (transport.ManagedRoute != null &&
+                (transport.ConnectTo != null || certificate || windows || transport.HttpVersion == ReplayHttpVersion.Http2))
+            {
+                throw ManagedRouteUnsupported();
+            }
+
+            if (transport.ManagedRoute != null &&
+                !drafts.All(draft => Uri.TryCreate(draft.Url, UriKind.Absolute, out Uri uri) && ManagedReplayHop.IsManagedScope(uri)))
+            {
+                throw new ReplayInputException(
+                    ManagedRouteScopeCode,
+                    "Sending through a running XMAT capture reaches only http:// URLs whose host is a loopback IP address " +
+                        "(such as 127.0.0.1 or [::1]); nothing was sent.");
             }
 
             if (transport.ManagedRoute is { } route &&
@@ -1221,8 +1252,13 @@ namespace XMAT.Operations.Replay
             }
 
             ReplayTransportOptions transport = options.EffectiveTransport;
+            if (transport.ManagedRoute != null)
+            {
+                throw ManagedRouteUnsupported();
+            }
+
             string refused =
-                transport.EffectiveProxy != null ? RawCodes.Proxy :
+                transport.Proxy != null ? RawCodes.Proxy :
                 transport.ClientCertificate != null ? RawCodes.ClientCert :
                 transport.WindowsAuth ? RawCodes.WindowsAuth :
                 transport.HttpVersion != ReplayHttpVersion.Http11 ? RawCodes.HttpVersion :
@@ -1283,6 +1319,12 @@ namespace XMAT.Operations.Replay
             !ReplayAuthority.SameOrigin(source.ProvenanceOrigin, source.Raw.Target.Origin);
 
         private static ReplayInputException RawRefusal(string code) => new(code, RawRequest.Message(code));
+
+        private static ReplayInputException ManagedRouteUnsupported() =>
+            new(
+                ManagedRouteUnsupportedCode,
+                "Sending through a running XMAT capture carries no raw request, connect-to endpoint, client certificate, " +
+                    "Windows authentication or HTTP/2 only; nothing was sent.");
 
         // One wording for every mode: the three baselines that a request inherits its origin from.
         private static ReplayInputException OriginChangeRefused() =>
@@ -1477,7 +1519,9 @@ namespace XMAT.Operations.Replay
                         exchange.Raw,
                         exchange.RequestBytesWritten,
                         exchange.RequestWrite,
-                        exchange.ResponseFraming);
+                        exchange.ResponseFraming,
+                        exchange.ManagedSendId,
+                        exchange.ManagedRefusal);
                     lock (gate)
                     {
                         // A raw send that began is always recorded, even when the run is being cancelled: it
@@ -1539,6 +1583,19 @@ namespace XMAT.Operations.Replay
         private static OperationResult<ReplayResult> Failure(
             OperationOutcome outcome, string code, OperationDiagnosticSeverity severity, string message) =>
             OperationResult<ReplayResult>.Failure(outcome, new OperationDiagnostic(code, severity, message));
+
+        // Caller cancellation wins a tie with managed-route closure.
+        private static OperationResult<ReplayResult> Cancelled(
+            ReplayTransportOptions transport, CancellationToken cancellationToken) =>
+            !cancellationToken.IsCancellationRequested &&
+                transport?.ManagedRoute?.CancellationToken.IsCancellationRequested == true
+                ? Failure(
+                    OperationOutcome.Cancelled,
+                    ManagedRouteClosedCode,
+                    OperationDiagnosticSeverity.Info,
+                    "The managed replay route ended, so the replay was cancelled.")
+                : Failure(
+                    OperationOutcome.Cancelled, "replay.cancelled", OperationDiagnosticSeverity.Info, "Replay was cancelled.");
 
         // Raw is a raw request's admitted image and Provenance the origin that it inherits; a raw item has no
         // Draft, and is the run's only request.

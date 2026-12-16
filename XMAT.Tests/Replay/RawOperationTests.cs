@@ -26,6 +26,10 @@ namespace XMAT.Tests.Replay
             "A selected request would go to another origin than the one it was captured or saved for, or first sent to, " +
             "with its headers, and origin changes are not allowed; nothing was sent.";
 
+        private const string ManagedUnsupportedMessage =
+            "Sending through a running XMAT capture carries no raw request, connect-to endpoint, client certificate, " +
+            "Windows authentication or HTTP/2 only; nothing was sent.";
+
         private static readonly TimeSpan Wait = TimeSpan.FromSeconds(60);
         private static readonly ReplayTransportOptions Http11 = new(ReplayHttpVersion.Http11);
 
@@ -33,6 +37,9 @@ namespace XMAT.Tests.Replay
         [Theory]
         [InlineData("changed", RawCodes.Changed)]
         [InlineData("changed-before-proxy", RawCodes.Changed)]
+        [InlineData("changed-before-managed", RawCodes.Changed)]
+        [InlineData("managed", ReplayOperation.ManagedRouteUnsupportedCode)]
+        [InlineData("managed-before-proxy", ReplayOperation.ManagedRouteUnsupportedCode)]
         [InlineData("proxy", RawCodes.Proxy)]
         [InlineData("proxy-before-client-cert", RawCodes.Proxy)]
         [InlineData("client-cert", RawCodes.ClientCert)]
@@ -72,11 +79,22 @@ namespace XMAT.Tests.Replay
             var captured = new Uri("http://captured.example/a");
             Func<RawRequestImage, CancellationToken, string> wrongDigest = (_, _) => new string('0', 64);
 
+            // A running capture's route, which no raw request may go through, even with its consent: it opens nothing.
+            using ManagedReplayRouteLease managed = new ManagedReplayRouteState(
+                Guid.NewGuid(),
+                Guid.NewGuid(),
+                proxy,
+                (_, _, _) => throw new InvalidOperationException("A raw request opened a managed connection.")).Acquire();
+            var managedConsent = new ReplayOptions(AllowProxy: true, AllowManagedProxy: true);
+
             (RawRequestImage Image, Uri Provenance, ReplayTransportOptions Transport, ReplayOptions Extra, ReplayEdits Edits,
                 Func<RawRequestImage, CancellationToken, string> Digest, RawRequestImage Consented) scenario = check switch
             {
                 "changed" => (get, null, Http11, null, null, wrongDigest, get),
                 "changed-before-proxy" => (get, null, Http11 with { Proxy = proxy }, null, null, wrongDigest, get),
+                "changed-before-managed" => (get, null, Http11 with { ManagedRoute = managed }, managedConsent, null, wrongDigest, get),
+                "managed" => (get, null, Http11 with { ManagedRoute = managed }, managedConsent, null, null, get),
+                "managed-before-proxy" => (get, null, Http11 with { ManagedRoute = managed, Proxy = proxy }, managedConsent, null, null, get),
                 "proxy" => (get, null, Http11 with { Proxy = proxy }, null, null, null, get),
                 "proxy-before-client-cert" => (httpsGet, null, Http11 with { Proxy = proxy, ClientCertificate = certificate }, null, null, null, httpsGet),
                 "client-cert" => (httpsGet, null, Http11 with { ClientCertificate = certificate }, null, null, null, httpsGet),
@@ -120,9 +138,16 @@ namespace XMAT.Tests.Replay
             Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
             OperationDiagnostic diagnostic = Assert.Single(result.Diagnostics);
             Assert.Equal(code, diagnostic.Code);
-            Assert.Equal(RawRequest.Message(code) ?? (code == "replay.policy.origin-change" ? OriginChangeMessage : diagnostic.Message), diagnostic.Message);
+            string message = RawRequest.Message(code) ?? code switch
+            {
+                "replay.policy.origin-change" => OriginChangeMessage,
+                ReplayOperation.ManagedRouteUnsupportedCode => ManagedUnsupportedMessage,
+                _ => diagnostic.Message,
+            };
+            Assert.Equal(message, diagnostic.Message);
             Assert.Equal((0, 0, 0), (seams.Factories, seams.Lookups, seams.Connects));
             Assert.Empty(sink.Results);
+            Assert.True(managed.IsCurrent);
         }
 
         // The consent covers the image of the plan that it was given for: the same target and bytes, never another

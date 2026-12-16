@@ -2,14 +2,19 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using XMAT.Operations;
+using XMAT.Operations.Analysis;
+using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Proxy;
+using XMAT.Tests.Fixtures;
 using XMAT.Tests.Proxy;
 
 namespace XMAT.Tests.Replay
@@ -23,8 +28,14 @@ namespace XMAT.Tests.Replay
         private const string Host = "xmat-proxy.test";
         private const string Canary = "XMATPROXYCANARY";
         private readonly TestCertificateAuthority _authority = new();
+        private readonly string _directory = Path.Join(
+            AppContext.BaseDirectory, "HeadlessTestArtifacts", "Replay", Guid.NewGuid().ToString("N"));
 
-        public void Dispose() => _authority.Dispose();
+        public void Dispose()
+        {
+            _authority.Dispose();
+            TestFolderCleanup.Delete(_directory);
+        }
 
         [Theory]
         [InlineData("http://proxy.test", "proxy.test", 80, "http://proxy.test:80")]
@@ -196,51 +207,19 @@ namespace XMAT.Tests.Replay
             }
         }
 
-        [Fact]
-        public async Task ManagedRoute_UsesOnlyTheCaptureOwnedProxy_AndRequiresProxyConsent()
+        // A proxy consent covers no capture. The send's one connection is the route's, for the approved hop, carrying the
+        // request in absolute form with the URL's Host, under the identity that the capture records for the hop.
+        [Theory]
+        [InlineData(false, false, ReplayOperation.ManagedRoutePolicyCode)]
+        [InlineData(true, false, ReplayOperation.ManagedRoutePolicyCode)]
+        [InlineData(false, true, null)]
+        public async Task ManagedRoute_SendsOnlyWithItsOwnConsent_ThroughTheRoutesConnectionForTheHop(
+            bool allowProxy, bool allowManagedProxy, string code)
         {
-            await using var proxy = new LoopbackProxy(_ => new ProxyAnswer.Respond(LoopbackResponse.Ok("managed")));
-            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy(proxy.Url));
-            using ManagedReplayRouteLease lease = state.Acquire();
+            var route = new ScriptedRoute(ScriptedConnection.Answering(Ok("managed")));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
             var transport = new ReplayTransportOptions(ManagedRoute: lease);
-            int senders = 0;
-            var operation = new ReplayOperation
-            {
-                OwnSenderFactory = setup =>
-                {
-                    senders++;
-                    return new ReplaySender(setup);
-                },
-            };
-            ReplaySource source = ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/item" });
-
-            OperationResult<ReplayPlanPreview> preview = operation.Preview(
-                source, new ReplayOptions(Transport: transport));
-            OperationResult<ReplayResult> refused = await operation.ExecuteAsync(
-                new ReplayRequest(source, new ReplayOptions(Transport: transport)),
-                OperationContext.None,
-                CancellationToken.None);
-            OperationResult<ReplayResult> sent = await operation.ExecuteAsync(
-                new ReplayRequest(source, new ReplayOptions(AllowProxy: true, Transport: transport)),
-                OperationContext.None,
-                CancellationToken.None);
-
-            Assert.True(preview.Succeeded);
-            Assert.True(preview.Value.UsesProxy);
-            Assert.True(preview.Value.UsesManagedProxy);
-            Assert.Equal(ReplayOperation.ProxyPolicyCode, refused.Diagnostics.Single().Code);
-            Assert.Equal(1, senders);
-            Assert.Equal(ReplayTransportOptions.ProxyName, Assert.Single(sent.Value.Items).Transport);
-            LoopbackRequest request = Assert.Single(proxy.Requests);
-            Assert.Equal($"http://{Host}/item", request.Target);
-        }
-
-        [Fact]
-        public async Task ManagedRoute_InvalidationCancelsTheRunAndNeverFallsBackToDirect()
-        {
-            var handler = new TrackingHandler(hang: true);
-            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:9"));
-            using ManagedReplayRouteLease lease = state.Acquire();
+            var setups = new List<ReplaySenderSetup>();
             int directSenders = 0;
             var operation = new ReplayOperation
             {
@@ -250,30 +229,477 @@ namespace XMAT.Tests.Replay
                     return Answering();
                 },
                 OwnSenderFactory = setup =>
-                    new ReplaySender(new HttpMessageInvoker(handler), ownsInvoker: true, setup),
+                {
+                    setups.Add(setup);
+                    return new ReplaySender(setup);
+                },
             };
-            Task<OperationResult<ReplayResult>> running = operation.ExecuteAsync(
+            ReplaySource source = ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/item" });
+
+            OperationResult<ReplayPlanPreview> preview = operation.Preview(source, new ReplayOptions(Transport: transport));
+            OperationResult<ReplayResult> run = await operation.ExecuteAsync(
                 new ReplayRequest(
-                    ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/" }),
-                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                    source,
+                    new ReplayOptions(AllowProxy: allowProxy, AllowManagedProxy: allowManagedProxy, Transport: transport)),
                 OperationContext.None,
                 CancellationToken.None);
 
-            await handler.Sending.WaitAsync(TimeSpan.FromSeconds(10));
-            state.Invalidate();
+            Assert.True(preview.Succeeded);
+            Assert.Equal((true, false), (preview.Value.UsesManagedProxy, preview.Value.UsesProxy));
+            Assert.Equal(code, run.Diagnostics.SingleOrDefault()?.Code);
+            Assert.Equal(0, directSenders);
+            if (code != null)
+            {
+                Assert.Empty(setups);
+                Assert.Empty(route.Opened);
+                return;
+            }
+
+            Assert.Equal(new[] { new ReplaySenderSetup(ManagedRoute: lease) }, setups);
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            (ManagedReplayHop hop, ScriptedConnection connection) = Assert.Single(route.Opened);
+            Assert.Equal(
+                (ReplayOutcome.Completed, 200, ReplayTransportOptions.ManagedName, (string)null),
+                (item.Outcome, item.StatusCode, item.Transport, item.ManagedRefusal));
+            Assert.Equal(
+                ("GET", "http://127.0.0.1:8081/", "127.0.0.1:8081", item.ManagedSendId, 0),
+                (hop.Method, hop.Origin.ToString(), hop.Authority, (Guid?)hop.SendId, hop.Hop));
+            Assert.StartsWith("GET http://127.0.0.1:8081/item HTTP/1.1\r\n", connection.Request, StringComparison.Ordinal);
+            Assert.Contains("\r\nHost: 127.0.0.1:8081\r\n", connection.Request, StringComparison.Ordinal);
+            Assert.True(connection.Disposed);
+        }
+
+        // Neither connection outlives the send.
+        [Fact]
+        public async Task ManagedRoute_SendsEachRedirectHopOnAConnectionOfItsOwn_UnderOneSendIdentity()
+        {
+            var route = new ScriptedRoute(
+                ScriptedConnection.Answering("HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+                ScriptedConnection.Answering(Ok("next")));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            var operation = new ReplayOperation();
+
+            OperationResult<ReplayResult> run = await operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://[::1]:8081/first" }),
+                    new ReplayOptions(MaxRedirects: 1, AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal((ReplayOutcome.Completed, 200, 1), (item.Outcome, item.StatusCode, item.Redirects));
+            Assert.Equal(
+                new[] { (item.ManagedSendId, 0), (item.ManagedSendId, 1) },
+                route.Opened.Select(opened => ((Guid?)opened.Hop.SendId, opened.Hop.Hop)));
+            Assert.NotNull(item.ManagedSendId);
+            Assert.StartsWith("GET http://[::1]:8081/first HTTP/1.1\r\n", route.Opened[0].Connection.Request, StringComparison.Ordinal);
+            Assert.StartsWith("GET http://[::1]:8081/next HTTP/1.1\r\n", route.Opened[1].Connection.Request, StringComparison.Ordinal);
+            Assert.All(route.Opened, opened => Assert.True(opened.Connection.Disposed));
+        }
+
+        // A refused hop fails with the refusal; the capture's response for it, whatever its status, is never the result.
+        [Theory]
+        [InlineData("changed", "HTTP/1.1 403 Managed Replay Refused\r\nContent-Length: 0\r\n\r\n")]
+        [InlineData("loop", "HTTP/1.1 508 Loop Detected\r\nContent-Length: 0\r\n\r\n")]
+        [InlineData("rejected", "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")]
+        public async Task ManagedRoute_ACapturesRefusal_IsTheResult_NeverTheResponseItWrote(string reason, string response)
+        {
+            Assert.True(ManagedReplayRefusals.TryParse(reason, out ManagedReplayRefusal refusal));
+            var route = new ScriptedRoute(ScriptedConnection.Answering(response, refusal));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+
+            OperationResult<ReplayResult> run = await new ReplayOperation().ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal(
+                (ReplayOutcome.Failed, 0, ReplayOperation.ManagedRouteRefusedCode, reason, 0L),
+                (item.Outcome, item.StatusCode, item.Code, item.ManagedRefusal, item.ResponseBytes));
+            Assert.Equal(Assert.Single(route.Opened).Hop.SendId, item.ManagedSendId);
+        }
+
+        // For any reason but a lack of room, the send fails at once with that reason, after one attempt.
+        [Theory]
+        [InlineData(ReplayOperation.ManagedRouteClosedCode)]
+        [InlineData(ManagedReplayRouteClient.FailedCode)]
+        [InlineData(ManagedReplayRouteClient.InvalidRequestCode)]
+        [InlineData(ManagedReplayRouteClient.IdentityInvalidCode)]
+        [InlineData(ManagedReplayRouteClient.UnavailableCode)]
+        public async Task ManagedRoute_AConnectionThatTheCaptureCannotOpen_FailsTheSendWithItsReason(string reason)
+        {
+            var route = new CrowdedRoute((_, _) => throw new ManagedReplayRouteException(reason));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+
+            OperationResult<ReplayResult> run = await new ReplayOperation().ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal((ReplayOutcome.Failed, reason, (string)null), (item.Outcome, item.Code, item.ManagedRefusal));
+            Assert.Single(route.Attempts);
+        }
+
+        // For the same hop of the same send, on each redirect hop alike; only the opened connection carries the request.
+        [Fact]
+        public async Task ManagedRoute_ACaptureWithoutRoomYet_IsAskedAgainForEachHop_AndTheRequestIsSentOnce()
+        {
+            ScriptedConnection[] connections =
+            [
+                ScriptedConnection.Answering(
+                    "HTTP/1.1 307 Temporary Redirect\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n"),
+                ScriptedConnection.Answering(Ok("next")),
+            ];
+            int[] refusals = [2, 1];
+            var route = new CrowdedRoute((hop, earlier) =>
+                earlier < refusals[hop.Hop] ? throw Busy() : ValueTask.FromResult<ManagedReplayStream>(connections[hop.Hop]));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            var draft = new RequestReplayDraft
+            {
+                Method = "POST",
+                Url = "http://127.0.0.1:8081/first",
+                HeadersText = "Content-Type: text/plain",
+            };
+            draft.SetBodyBytes(Encoding.ASCII.GetBytes(Canary + "-body"));
+
+            OperationResult<ReplayResult> run = await new ReplayOperation().ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(draft),
+                    new ReplayOptions(
+                        MaxRedirects: 1,
+                        AllowUnsafeMethods: true,
+                        AllowManagedProxy: true,
+                        Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal((ReplayOutcome.Completed, 200, 1), (item.Outcome, item.StatusCode, item.Redirects));
+            Assert.NotNull(item.ManagedSendId);
+            Assert.Equal(
+                new[] { 0, 0, 0, 1, 1 }.Select(hop => (item.ManagedSendId, hop)),
+                route.Attempts.Select(attempt => ((Guid?)attempt.SendId, attempt.Hop)));
+            Assert.StartsWith("POST http://127.0.0.1:8081/first HTTP/1.1\r\n", connections[0].Request, StringComparison.Ordinal);
+            Assert.StartsWith("POST http://127.0.0.1:8081/next HTTP/1.1\r\n", connections[1].Request, StringComparison.Ordinal);
+            Assert.All(connections, connection => Assert.Equal(1, Occurrences(connection.Request, Canary + "-body")));
+        }
+
+        // Asked again in between, never in a tight loop, and always for the same hop of the same send.
+        [Fact]
+        public async Task ManagedRoute_ACaptureThatStaysWithoutRoom_FailsTheSendAsBusy_OnceTheAllowanceHasPassed()
+        {
+            var route = new CrowdedRoute((_, _) => throw Busy());
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            var elapsed = Stopwatch.StartNew();
+
+            OperationResult<ReplayResult> run = await new ReplayOperation().ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+            elapsed.Stop();
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal((ReplayOutcome.Failed, ReplayOperation.ManagedRouteBusyCode), (item.Outcome, item.Code));
+            Assert.True(
+                elapsed.Elapsed >= ReplaySender.ManagedBusyAllowance - TimeSpan.FromMilliseconds(50),
+                elapsed.Elapsed.ToString());
+            List<ManagedReplayHop> attempts = route.Attempts;
+            Assert.InRange(attempts.Count, 2, 1 + (int)(ReplaySender.ManagedBusyAllowance / TimeSpan.FromMilliseconds(25)));
+            Assert.All(attempts, attempt => Assert.Equal((item.ManagedSendId, 0), ((Guid?)attempt.SendId, attempt.Hop)));
+            Assert.True(lease.IsCurrent);
+        }
+
+        // The caller's cancellation or the send's own timeout ends the send while the capture is still asked, and a
+        // connection opened after that carries nothing: the hop's handler, gone with the send, closes it.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ManagedRoute_WaitingForRoom_EndsWithTheCallersCancellation_OrTheSendsTimeout(bool timesOut)
+        {
+            var asking = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var opening = new TaskCompletionSource<ManagedReplayStream>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var route = new CrowdedRoute((_, earlier) =>
+            {
+                if (earlier == 0)
+                {
+                    throw Busy();
+                }
+
+                asking.TrySetResult();
+                return new ValueTask<ManagedReplayStream>(opening.Task);
+            });
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            using var caller = new CancellationTokenSource();
+
+            Task<OperationResult<ReplayResult>> running = new ReplayOperation().ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(
+                        Timeout: timesOut ? TimeSpan.FromMilliseconds(250) : null,
+                        AllowManagedProxy: true,
+                        Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                caller.Token);
+            await asking.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            if (!timesOut)
+            {
+                caller.Cancel();
+            }
+
+            OperationResult<ReplayResult> result = await running.WaitAsync(TimeSpan.FromSeconds(10));
+            if (timesOut)
+            {
+                ReplayItemResult item = Assert.Single(result.Value.Items);
+                Assert.Equal((ReplayOutcome.TimedOut, ReplaySender.TimeoutCode), (item.Outcome, item.Code));
+            }
+            else
+            {
+                Assert.Equal(
+                    (OperationOutcome.Cancelled, "replay.cancelled"),
+                    (result.Outcome, Assert.Single(result.Diagnostics).Code));
+            }
+
+            Assert.False(opening.Task.IsCompleted);
+            ScriptedConnection late = ScriptedConnection.Answering(Ok("late"));
+            opening.SetResult(late);
+            await GateCapture.UntilAsync(() => late.Disposed);
+            Assert.Equal(string.Empty, late.Request);
+            Assert.Equal(2, route.Attempts.Count);
+            Assert.True(lease.IsCurrent);
+        }
+
+        // Never as busy, and nothing goes direct.
+        [Fact]
+        public async Task ManagedRoute_ThatEndsWhileAHopWaitsForRoom_CancelsTheRunAsClosed()
+        {
+            var refusedAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var route = new CrowdedRoute((_, earlier) =>
+            {
+                if (earlier > 0)
+                {
+                    refusedAgain.TrySetResult();
+                }
+
+                throw Busy();
+            });
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            int directSenders = 0;
+            var operation = new ReplayOperation
+            {
+                SenderFactory = () =>
+                {
+                    directSenders++;
+                    return Answering();
+                },
+            };
+
+            Task<OperationResult<ReplayResult>> running = operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+            await refusedAgain.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            route.State.Invalidate();
+            OperationResult<ReplayResult> result = await running.WaitAsync(TimeSpan.FromSeconds(10));
+
+            OperationDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+            Assert.Equal(
+                (OperationOutcome.Cancelled, ReplayOperation.ManagedRouteClosedCode, OperationDiagnosticSeverity.Info),
+                (result.Outcome, diagnostic.Code, diagnostic.Severity));
+            Assert.Equal(0, directSenders);
+            Assert.False(lease.IsCurrent);
+        }
+
+        [Fact]
+        public async Task ManagedRoute_InvalidationCancelsTheRunAndNeverFallsBackToDirect()
+        {
+            ScriptedConnection connection = ScriptedConnection.Silent();
+            var route = new ScriptedRoute(connection);
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            int directSenders = 0;
+            var operation = new ReplayOperation
+            {
+                SenderFactory = () =>
+                {
+                    directSenders++;
+                    return Answering();
+                },
+            };
+            Task<OperationResult<ReplayResult>> running = operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                CancellationToken.None);
+
+            await connection.Written.WaitAsync(TimeSpan.FromSeconds(10));
+            route.State.Invalidate();
             OperationResult<ReplayResult> result = await running;
 
-            Assert.Equal(OperationOutcome.Cancelled, result.Outcome);
+            OperationDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+            Assert.Equal(
+                (OperationOutcome.Cancelled, ReplayOperation.ManagedRouteClosedCode, OperationDiagnosticSeverity.Info),
+                (result.Outcome, diagnostic.Code, diagnostic.Severity));
             Assert.Equal(0, directSenders);
-            Assert.True(handler.Disposed);
+            Assert.True(connection.Aborted);
             Assert.False(lease.IsCurrent);
+        }
+
+        // Only the route's end gives ManagedRouteClosedCode; a caller's cancellation, even with the route ended too, gives
+        // replay.cancelled; the run is Cancelled either way. The send waits for release, so the run sees both at once.
+        [Theory]
+        [InlineData(true, false, ReplayOperation.ManagedRouteClosedCode)]
+        [InlineData(false, true, "replay.cancelled")]
+        [InlineData(true, true, "replay.cancelled")]
+        public async Task ManagedRoute_ARunThatOnlyItsRouteEnded_SaysSo_ButTheCallersCancellationWins(
+            bool routeEnds, bool callerCancels, string code)
+        {
+            var route = new ScriptedRoute();
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            var handler = new GatedHandler();
+            using var caller = new CancellationTokenSource();
+            var operation = new ReplayOperation
+            {
+                OwnSenderFactory = _ => new ReplaySender(new HttpMessageInvoker(handler), ownsInvoker: true),
+            };
+            Task<OperationResult<ReplayResult>> running = operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                OperationContext.None,
+                caller.Token);
+            await handler.Sending.WaitAsync(TimeSpan.FromSeconds(10));
+
+            if (callerCancels)
+            {
+                caller.Cancel();
+            }
+
+            if (routeEnds)
+            {
+                route.State.Invalidate();
+            }
+
+            handler.Release();
+            OperationResult<ReplayResult> result = await running.WaitAsync(TimeSpan.FromSeconds(30));
+
+            OperationDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+            Assert.Equal(
+                (OperationOutcome.Cancelled, code, OperationDiagnosticSeverity.Info),
+                (result.Outcome, diagnostic.Code, diagnostic.Severity));
+        }
+
+        // As the capture file is about to be read, after the route is linked; with neither it succeeds, opening nothing.
+        [Theory]
+        [InlineData(true, false, ReplayOperation.ManagedRouteClosedCode)]
+        [InlineData(false, true, "replay.cancelled")]
+        [InlineData(true, true, "replay.cancelled")]
+        [InlineData(false, false, null)]
+        public async Task ManagedRoute_APreparationThatOnlyItsRouteEnded_SaysSo_ButTheCallersCancellationWins(
+            bool routeEnds, bool callerCancels, string code)
+        {
+            string capture = ReplayCaptures.WriteSaz(
+                _directory, "capture.saz", new CapturedExchange("GET", "http://127.0.0.1:8081/"));
+            Assert.True(ReplaySelection.TryParse("1", out ReplaySelection selection));
+            var route = new ScriptedRoute();
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            using var caller = new CancellationTokenSource();
+            var operation = new ReplayOperation
+            {
+                CaptureReaderFactory = () =>
+                {
+                    if (callerCancels)
+                    {
+                        caller.Cancel();
+                    }
+
+                    if (routeEnds)
+                    {
+                        route.State.Invalidate();
+                    }
+
+                    return new AnalyzeCaptureOperation();
+                },
+            };
+
+            ReplayOperation.PreparedRun prepared = await operation.PrepareRunAsync(
+                new ReplayRequest(
+                    ReplaySource.FromFile(capture, selection),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                caller.Token);
+
+            if (code == null)
+            {
+                Assert.Null(prepared.Failure);
+            }
+            else
+            {
+                OperationDiagnostic diagnostic = Assert.Single(prepared.Failure.Diagnostics);
+                Assert.Equal(
+                    (OperationOutcome.Cancelled, code, OperationDiagnosticSeverity.Info),
+                    (prepared.Failure.Outcome, diagnostic.Code, diagnostic.Severity));
+            }
+
+            Assert.Empty(route.Opened);
+        }
+
+        // Refused as invalid, never closed: before preparation, or between it and execution, as the command line executes
+        // once it has reserved its output. Nothing is sent.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task ManagedRoute_ThatEndedBeforeTheRunWasAdmitted_RefusesItAsInvalid(bool afterPreparing)
+        {
+            var route = new ScriptedRoute();
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            int senders = 0;
+            var operation = new ReplayOperation
+            {
+                OwnSenderFactory = _ =>
+                {
+                    senders++;
+                    return Answering();
+                },
+            };
+            var request = new ReplayRequest(
+                ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease)));
+
+            OperationResult<ReplayResult> result;
+            if (afterPreparing)
+            {
+                ReplayOperation.PreparedRun prepared = await operation.PrepareRunAsync(request, CancellationToken.None);
+                Assert.Null(prepared.Failure);
+                route.State.Invalidate();
+                result = await operation.ExecuteAsync(prepared, null, OperationContext.None, CancellationToken.None);
+            }
+            else
+            {
+                route.State.Invalidate();
+                result = await operation.ExecuteAsync(request, OperationContext.None, CancellationToken.None);
+            }
+
+            Assert.Equal(
+                (OperationOutcome.InvalidInput, ReplayOperation.ManagedRouteInvalidCode),
+                (result.Outcome, Assert.Single(result.Diagnostics).Code));
+            Assert.Equal(0, senders);
+            Assert.Empty(route.Opened);
         }
 
         [Fact]
         public async Task ManagedRoute_RefusesAReleasedLeaseBeforeCreatingASender()
         {
-            var state = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:9"));
-            ManagedReplayRouteLease lease = state.Acquire();
+            var route = new ScriptedRoute();
+            ManagedReplayRouteLease lease = route.State.Acquire();
             lease.Dispose();
             int senders = 0;
             var operation = new ReplayOperation
@@ -287,29 +713,29 @@ namespace XMAT.Tests.Replay
 
             OperationResult<ReplayResult> result = await operation.ExecuteAsync(
                 new ReplayRequest(
-                    ReplaySource.FromDraft(new RequestReplayDraft { Url = $"http://{Host}/" }),
-                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8081/" }),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
                 OperationContext.None,
                 CancellationToken.None);
 
             Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
             Assert.Equal(ReplayOperation.ManagedRouteInvalidCode, result.Diagnostics.Single().Code);
             Assert.Equal(0, senders);
+            Assert.Empty(route.Opened);
         }
 
         [Fact]
         public void ManagedRoute_CannotBeBuiltForANonLoopbackProxy()
         {
             Assert.Throws<ArgumentException>(() =>
-                new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://proxy.test:8080")));
+                new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://proxy.test:8080"), new ScriptedRoute().Opener));
         }
 
         [Fact]
         public async Task ManagedRoute_RefusesRequestsForItsOwnListenerBeforeCreatingASender()
         {
-            var state = new ManagedReplayRouteState(
-                Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:8080"), IPAddress.Any);
-            using ManagedReplayRouteLease lease = state.Acquire();
+            var route = new ScriptedRoute(listenAddress: IPAddress.Any);
+            using ManagedReplayRouteLease lease = route.State.Acquire();
             int senders = 0;
             var operation = new ReplayOperation
             {
@@ -323,15 +749,94 @@ namespace XMAT.Tests.Replay
             OperationResult<ReplayResult> result = await operation.ExecuteAsync(
                 new ReplayRequest(
                     ReplaySource.FromDraft(new RequestReplayDraft { Url = "http://127.0.0.1:8080/loop" }),
-                    new ReplayOptions(AllowProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
+                    new ReplayOptions(AllowManagedProxy: true, Transport: new ReplayTransportOptions(ManagedRoute: lease))),
                 OperationContext.None,
                 CancellationToken.None);
 
             Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
             Assert.Equal(ReplayOperation.ManagedRouteLoopCode, result.Diagnostics.Single().Code);
             Assert.Equal(0, senders);
+            Assert.Empty(route.Opened);
         }
 
+        // Never the caller's proxy, a connect-to endpoint, a client certificate, Windows authentication or HTTP/2 only, and
+        // only HTTP origins named by a loopback IP; each is refused before sending, whatever the consents.
+        [Theory]
+        [InlineData("proxy", "http://127.0.0.1:8081/", ReplayOperation.ManagedRouteInvalidCode)]
+        [InlineData("connect-to", "http://127.0.0.1:8081/", ReplayOperation.ManagedRouteUnsupportedCode)]
+        [InlineData("client-cert", "https://127.0.0.1:8081/", ReplayOperation.ManagedRouteUnsupportedCode)]
+        [InlineData("windows-auth", "https://127.0.0.1:8081/", ReplayOperation.ManagedRouteUnsupportedCode)]
+        [InlineData("http2", "http://127.0.0.1:8081/", ReplayOperation.ManagedRouteUnsupportedCode)]
+        [InlineData("none", "https://127.0.0.1:8081/", ReplayOperation.ManagedRouteScopeCode)]
+        [InlineData("none", "http://localhost:8081/", ReplayOperation.ManagedRouteScopeCode)]
+        [InlineData("none", "http://example.test/", ReplayOperation.ManagedRouteScopeCode)]
+        [InlineData("none", "http://10.0.0.1:8081/", ReplayOperation.ManagedRouteScopeCode)]
+        [InlineData("none", "http://[::ffff:127.0.0.1]:8081/", ReplayOperation.ManagedRouteScopeCode)]
+        [InlineData("none", "http://[::1]:8081/", null)]
+        [InlineData("none", "http://127.1.2.3:8081/", null)]
+        public async Task ManagedRoute_CarriesOnlyWhatACaptureReceives_ToLoopbackHttpOrigins(
+            string setting, string url, string code)
+        {
+            var route = new ScriptedRoute(ScriptedConnection.Answering(Ok("managed")));
+            using ManagedReplayRouteLease lease = route.State.Acquire();
+            Assert.True(ReplayClientCertificate.TryParse(new string('A', 40), out ReplayClientCertificate certificate));
+            var managed = new ReplayTransportOptions(ManagedRoute: lease);
+            ReplayTransportOptions transport = setting switch
+            {
+                "proxy" => managed with { Proxy = Proxy("http://127.0.0.1:3128") },
+                "connect-to" => managed with { ConnectTo = Endpoint("127.0.0.1:443") },
+                "client-cert" => managed with { ClientCertificate = certificate },
+                "windows-auth" => managed with { WindowsAuth = true },
+                "http2" => managed with { HttpVersion = ReplayHttpVersion.Http2 },
+                _ => managed,
+            };
+            int senders = 0;
+            var operation = new ReplayOperation
+            {
+                SenderFactory = () =>
+                {
+                    senders++;
+                    return Answering();
+                },
+                OwnSenderFactory = setup =>
+                {
+                    senders++;
+                    return new ReplaySender(setup);
+                },
+            };
+            Uri origin = new Uri(url);
+            var allowed = ReplayCredentialOrigin.TryParse(origin.GetLeftPart(UriPartial.Authority), out ReplayCredentialOrigin parsed)
+                ? parsed
+                : null;
+
+            OperationResult<ReplayResult> result = await operation.ExecuteAsync(
+                new ReplayRequest(
+                    ReplaySource.FromDraft(new RequestReplayDraft { Url = url }),
+                    new ReplayOptions(
+                        AllowConnectTo: true,
+                        AllowProxy: true,
+                        AllowClientCertificate: allowed,
+                        AllowWindowsAuth: allowed,
+                        AllowManagedProxy: true,
+                        Transport: transport)),
+                OperationContext.None,
+                CancellationToken.None);
+
+            if (code != null)
+            {
+                Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
+                Assert.Equal(code, result.Diagnostics.Single().Code);
+                Assert.Equal(0, senders);
+                Assert.Empty(route.Opened);
+            }
+            else
+            {
+                Assert.Equal(ReplayOutcome.Completed, Assert.Single(result.Value.Items).Outcome);
+                Assert.Equal((1, 1), (senders, route.Opened.Count));
+            }
+        }
+
+        // Connections go into the proxy's current run as the capture's own process; a stop invalidates the route first.
         [Fact]
         public async Task CaptureController_ProvidesALoopbackRouteAndInvalidatesItBeforeStop()
         {
@@ -341,14 +846,21 @@ namespace XMAT.Tests.Replay
 
             Assert.NotNull(lease);
             Assert.NotEqual(Guid.Empty, lease.CaptureId);
-            Assert.NotEqual(Guid.Empty, lease.RunId);
+            Assert.Equal(capture.Proxy.RunId, lease.RunId);
             Assert.Equal($"http://127.0.0.1:{capture.Port}", lease.Proxy.ToString());
             Assert.True(lease.IsCurrent);
+            ManagedReplayStream stream = await lease.OpenStreamAsync(
+                new ManagedReplayHop("GET", new Uri("http://127.0.0.1:9/"), Guid.NewGuid(), 0), client: null, CancellationToken.None);
+            Assert.Equal(1, capture.Proxy.ManagedConnections.ActiveCount);
 
             await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
 
             Assert.False(lease.IsCurrent);
             Assert.True(lease.CancellationToken.IsCancellationRequested);
+            Assert.True(stream.IsClosed);
+            Assert.Equal(0, capture.Proxy.ManagedConnections.ActiveCount);
+            await Assert.ThrowsAsync<IOException>(() => stream.ReadAsync(new byte[1]).AsTask());
+            stream.Dispose();
         }
 
         // The run's own sender is disposed when the run ends, whether it completed or was cancelled.
@@ -636,6 +1148,11 @@ namespace XMAT.Tests.Replay
         private static ReplaySender Answering() =>
             new(new HttpMessageInvoker(new TrackingHandler(hang: false)), ownsInvoker: true);
 
+        private static string Ok(string body) =>
+            $"HTTP/1.1 200 OK\r\nContent-Length: {Encoding.ASCII.GetByteCount(body)}\r\n\r\n{body}";
+
+        private static ManagedReplayRouteException Busy() => new(ReplayOperation.ManagedRouteBusyCode);
+
         private static int Occurrences(string text, string value)
         {
             int count = 0;
@@ -689,6 +1206,245 @@ namespace XMAT.Tests.Replay
             protected override void Dispose(bool disposing)
             {
                 Disposed = true;
+                base.Dispose(disposing);
+            }
+        }
+
+        // Answers 200 once the test releases it, whatever the send's cancellation says until then.
+        private sealed class GatedHandler : HttpMessageHandler
+        {
+            private readonly TaskCompletionSource _sending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal Task Sending => _sending.Task;
+
+            internal void Release() => _released.TrySetResult();
+
+            protected override async Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request, CancellationToken cancellationToken)
+            {
+                _sending.TrySetResult();
+                await _released.Task;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent("ok"u8.ToArray()) };
+            }
+        }
+
+        // Each opened connection is the next of CONNECTIONS, recorded with its hop; with none left, opening fails. Its
+        // proxy http://127.0.0.1:8080 listens on LISTENADDRESS (its own address by default).
+        private sealed class ScriptedRoute
+        {
+            private readonly object _gate = new();
+            private readonly Queue<ScriptedConnection> _connections;
+            private readonly List<(ManagedReplayHop Hop, ScriptedConnection Connection)> _opened = new();
+
+            internal ScriptedRoute(params ScriptedConnection[] connections)
+                : this((IPAddress)null, connections)
+            {
+            }
+
+            internal ScriptedRoute(IPAddress listenAddress, params ScriptedConnection[] connections)
+            {
+                _connections = new Queue<ScriptedConnection>(connections);
+                State = new ManagedReplayRouteState(
+                    Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:8080"), Opener, listenAddress);
+            }
+
+            internal ManagedReplayRouteState State { get; }
+
+            internal ManagedReplayOpener Opener => OpenAsync;
+
+            internal List<(ManagedReplayHop Hop, ScriptedConnection Connection)> Opened
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _opened.ToList();
+                    }
+                }
+            }
+
+            private ValueTask<ManagedReplayStream> OpenAsync(
+                ManagedReplayHop hop, ClientProcessInfo client, CancellationToken cancellationToken)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                lock (_gate)
+                {
+                    if (!_connections.TryDequeue(out ScriptedConnection connection))
+                    {
+                        throw new InvalidOperationException("The scripted route has no connection left to open.");
+                    }
+
+                    _opened.Add((hop, connection));
+                    return ValueTask.FromResult<ManagedReplayStream>(connection);
+                }
+            }
+        }
+
+        // ANSWER gets each attempt's hop and prior count and returns a connection or throws; every attempt is recorded.
+        private sealed class CrowdedRoute
+        {
+            private readonly object _gate = new();
+            private readonly List<ManagedReplayHop> _attempts = new();
+            private readonly Func<ManagedReplayHop, int, ValueTask<ManagedReplayStream>> _answer;
+
+            internal CrowdedRoute(Func<ManagedReplayHop, int, ValueTask<ManagedReplayStream>> answer)
+            {
+                _answer = answer;
+                State = new ManagedReplayRouteState(Guid.NewGuid(), Guid.NewGuid(), Proxy("http://127.0.0.1:8080"), OpenAsync);
+            }
+
+            internal ManagedReplayRouteState State { get; }
+
+            internal List<ManagedReplayHop> Attempts
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return _attempts.ToList();
+                    }
+                }
+            }
+
+            private ValueTask<ManagedReplayStream> OpenAsync(
+                ManagedReplayHop hop, ClientProcessInfo client, CancellationToken cancellationToken)
+            {
+                int earlier;
+                lock (_gate)
+                {
+                    earlier = _attempts.Count(attempt => attempt.Hop == hop.Hop);
+                    _attempts.Add(hop);
+                }
+
+                return _answer(hop, earlier);
+            }
+        }
+
+        // Keeps what the replay writes and answers with its response, then the end; a silent one never answers until
+        // aborted. Refusal is the verdict it reports; Abort fails pending and later reads and writes.
+        private sealed class ScriptedConnection : ManagedReplayStream
+        {
+            private readonly object _gate = new();
+            private readonly byte[] _response;
+            private readonly ManagedReplayRefusal? _refusal;
+            private readonly MemoryStream _request = new();
+            private readonly TaskCompletionSource _written = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly TaskCompletionSource _aborted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private int _read;
+            private int _disposed;
+
+            private ScriptedConnection(byte[] response, ManagedReplayRefusal? refusal)
+            {
+                _response = response;
+                _refusal = refusal;
+            }
+
+            internal static ScriptedConnection Answering(string response, ManagedReplayRefusal? refusal = null) =>
+                new(Encoding.ASCII.GetBytes(response), refusal);
+
+            internal static ScriptedConnection Silent() => new(null, null);
+
+            internal string Request
+            {
+                get
+                {
+                    lock (_gate)
+                    {
+                        return Encoding.ASCII.GetString(_request.GetBuffer(), 0, (int)_request.Length);
+                    }
+                }
+            }
+
+            internal Task Written => _written.Task;
+
+            internal bool Aborted => _aborted.Task.IsCompleted;
+
+            internal bool Disposed => Volatile.Read(ref _disposed) != 0;
+
+            internal override ManagedReplayRefusal? Refusal => _refusal;
+
+            internal override bool IsClosed => Aborted || Disposed;
+
+            public override bool CanRead => true;
+
+            public override bool CanSeek => false;
+
+            public override bool CanWrite => true;
+
+            public override long Length => throw new NotSupportedException();
+
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            internal override void Abort() => _aborted.TrySetResult();
+
+            public override void Flush()
+            {
+            }
+
+            public override Task FlushAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override int Read(byte[] buffer, int offset, int count) =>
+                ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+            public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+            public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (_response is not { } response)
+                {
+                    await _aborted.Task.WaitAsync(cancellationToken);
+                    throw new IOException("The scripted connection was aborted.");
+                }
+
+                if (Aborted)
+                {
+                    throw new IOException("The scripted connection was aborted.");
+                }
+
+                lock (_gate)
+                {
+                    int count = Math.Min(buffer.Length, response.Length - _read);
+                    response.AsSpan(_read, count).CopyTo(buffer.Span);
+                    _read += count;
+                    return count;
+                }
+            }
+
+            public override void Write(byte[] buffer, int offset, int count) =>
+                WriteAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
+
+            public override Task WriteAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken) =>
+                WriteAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+
+            public override ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (Aborted)
+                {
+                    throw new IOException("The scripted connection was aborted.");
+                }
+
+                lock (_gate)
+                {
+                    _request.Write(buffer.Span);
+                }
+
+                _written.TrySetResult();
+                return ValueTask.CompletedTask;
+            }
+
+            protected override void Dispose(bool disposing)
+            {
+                Interlocked.Exchange(ref _disposed, 1);
                 base.Dispose(disposing);
             }
         }

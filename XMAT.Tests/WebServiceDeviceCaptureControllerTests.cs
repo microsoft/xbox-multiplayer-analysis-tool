@@ -1840,6 +1840,32 @@ namespace XMAT.Tests
             Assert.True(row.HasRecordedResponseTimestamp);
         }
 
+        // As when the stop budget ran out first; nothing could stop a script's code once it ran, so it never starts.
+        [Fact]
+        public async Task ForwardedResponse_CutShortBeforeItsScriptStarts_IsRecordedOnce_AndItsScriptNeverRuns()
+        {
+            await using var capture = new ProxiedCapture();
+            using var entered = new Replay.ScriptSignal();
+            await capture.EnableScriptAsync($"{entered.Open}.Set();");
+            ClientRequest request = await capture.RequestAsync("/events");
+            ServerResponse response = StreamedResponse(request, "data: first");
+            int updates = capture.Updates.Count;
+            using var stopped = new CancellationTokenSource();
+            await stopped.CancelAsync();
+
+            await capture.Proxy.RaiseReceivedWebResponseAsync(
+                1001, request, response, stopped.Token, responseForwarded: true).WaitAsync(TimeSpan.FromSeconds(30));
+
+            var row = new ProxyConnectionModel(capture.Row);
+            Assert.Equal("data: first"u8.ToArray(), row.ResponseBody);
+            Assert.True(row.HasRecordedResponseTimestamp);
+            Assert.Equal(updates + 1, capture.Updates.Count);
+            // A script that had started would set the event soon after the wait for it was abandoned.
+            await Task.Delay(TimeSpan.FromMilliseconds(500));
+            using var probe = EventWaitHandle.OpenExisting(entered.Name);
+            Assert.False(probe.WaitOne(0), "the WebResponse script ran on a finalization that was already cut short");
+        }
+
         // A proxy completes the capture of the streams it forwarded while it stops, also when its start failed after it
         // admitted one: the cleanup keeps the capture callbacks open until the proxy has stopped, so the stream is recorded.
         [Fact]

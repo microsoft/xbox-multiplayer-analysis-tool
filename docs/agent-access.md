@@ -248,8 +248,17 @@ Raw detail-byte reads are unavailable under redaction; use protected SQL values 
 
 On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `None`,
 `AutoResponder`, `AutoResponderMiss`, `ProxyGenerated`, `BreakpointAborted`, `BreakpointExpired`,
-`BreakpointLimit`, `BreakpointRevoked`, `AutoResponderDrop`, or `AutoResponderReset`. `Unknown` means missing or unrecognized metadata, not an origin response.
+`BreakpointLimit`, `BreakpointRevoked`, `AutoResponderDrop`, `AutoResponderReset`, or `ManagedReplayRefused`. `Unknown` means missing or unrecognized metadata, not an origin response.
 The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
+
+A record of a [managed replay](cli.md#analyze-and-export) hop also reports `managedSendId`, the logical
+send that it belongs to (32 hexadecimal digits), and `managedHop`, 0 for the send's first request and one
+more for each redirect followed; `ManagedReplayRefused` marks a hop that the capture refused with its own
+`403`. Both fields are omitted for other records and for a stored value that is not exactly the form that
+XMAT records. Under redaction, SQL reads the `ManagedReplay` column (`send:ID;hop:N`) as it is when it is
+empty or has that exact form, and as `[REDACTED]` otherwise. Agent Access exposes observation, not
+stream-opening, sending or release authority: no tool lists or acquires a replay route, opens a managed
+connection, or sends or releases a request.
 
 `xmat_get_breakpoints` reads one capture's breakpoints with exact-source SummaryRead: whether it is a
 local test capture that listens on 127.0.0.1 only, whether pausing is `NotConfigured`, `Configured`,
