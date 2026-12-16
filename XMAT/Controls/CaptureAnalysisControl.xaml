@@ -106,13 +106,13 @@
         </DataTemplate>
     </UserControl.Resources>
     <!-- A flat section of the shared content surface, not a separate card. -->
-    <Border Background="Transparent" Padding="{DynamicResource PanelPadding}" BorderThickness="0">
+    <Border Background="Transparent" Padding="{local:Look NewToken='SpaceM,SpaceXS', Original=0}" BorderThickness="0">
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-        <TextBlock x:Name="CaptureAnalysisTitle" Grid.Row="0" Style="{DynamicResource PaneTitleStyle}" FontSize="{DynamicResource AnalysisTitleFontSize}" Margin="{DynamicResource HeadingBottomSpacing}">
+        <TextBlock x:Name="CaptureAnalysisTitle" Grid.Row="0" Style="{DynamicResource PaneTitleStyle}" FontSize="{DynamicResource AnalysisTitleFontSize}">
         </TextBlock>
         <!-- The new look replaces the empty results area with guidance in a well; the original look keeps the empty tabs. -->
         <Border x:Name="AnalysisEmptyState" Grid.Row="1" Padding="{DynamicResource EmptyStatePadding}"

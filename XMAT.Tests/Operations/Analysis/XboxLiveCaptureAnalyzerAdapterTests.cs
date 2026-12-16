@@ -103,6 +103,7 @@ namespace XMAT.Tests.Operations.Analysis
                     "CallReport.json",
                     "PerEndpointReport.json",
                     "StatsReport.json",
+                    "analysis-interpretation.js",
                     "bootstrap.css",
                     "bootstrap.min.js",
                     "calls.js",

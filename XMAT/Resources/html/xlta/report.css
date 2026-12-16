@@ -484,6 +484,55 @@ pre {
     padding: 8px 12px;
 }
 
+/* How the analyzed sessions were answered (report_view.js, showAnalysisInterpretation). */
+.analysis-interpretation {
+    background-color: var(--xmat-well, #3C3C3C);
+    color: var(--xmat-text, #DCDCDC);
+    margin: 10px 0px;
+    padding: 8px 12px;
+}
+
+.analysis-interpretation .graph-header {
+    padding: 0px 0px 8px 0px;
+    text-align: left;
+}
+
+.analysis-interpretation p {
+    margin: 0px 0px 8px 0px;
+}
+
+.analysis-interpretation .note {
+    color: var(--xmat-text-secondary, #B4B4B4);
+    margin: 8px 0px 0px 0px;
+}
+
+.interpretation-table {
+    width: 100%;
+}
+
+.interpretation-table th,
+.interpretation-table td {
+    padding: 3px 5px;
+    text-align: left;
+}
+
+.interpretation-table th[scope="row"] {
+    font-weight: normal;
+}
+
+.interpretation-table .count {
+    text-align: right;
+    width: 150px;
+}
+
+.interpretation-table .header-row {
+    border-bottom: 1px solid var(--xmat-border, #8A8A8A);
+}
+
+.interpretation-table .total-row {
+    border-top: 1px solid var(--xmat-border, #8A8A8A);
+}
+
 /* XMAT's new look: the theme's type sizes, the stats table as a well with a header band and no stripes, like XMAT's
    tables, and XMAT's scroll bars, a 12px track with a rounded thumb at least 24px long and no arrow buttons. */
 html.xmat-theme body {

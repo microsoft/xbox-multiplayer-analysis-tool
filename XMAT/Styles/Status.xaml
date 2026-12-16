@@ -71,18 +71,37 @@
 
     <!-- An HTTP status in a table cell. A problem's or a warning's code takes its color, after its icon, and any other
          code the row's text color (STATUS-2). Every row keeps the icon's space, so the codes line up (STATUS-4). The
-         code is set as a text column sets its text, so it sits in its cell as the row's other values do. -->
+         code is set as a text column sets its text, so it sits in its cell as the row's other values do. A known
+         intervention's label follows 8 after the code and trims first; it is created only while shown. -->
     <Style TargetType="local:StatusText">
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="local:StatusText">
-                    <StackPanel Orientation="Horizontal">
+                    <Grid ToolTip="{TemplateBinding InterventionDescription}">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
                         <Path x:Name="Icon" Width="12" Height="12" Margin="2,0,2,0" VerticalAlignment="Center"
                               Stretch="Uniform" Visibility="Hidden"/>
-                        <TextBlock x:Name="Code" Text="{TemplateBinding Status}"
+                        <TextBlock x:Name="Code" Grid.Column="1" Text="{TemplateBinding Status}"
                                    Style="{x:Static DataGridTextColumn.DefaultElementStyle}"/>
-                    </StackPanel>
+                        <ContentPresenter x:Name="Intervention" Grid.Column="2" Visibility="Collapsed" ClipToBounds="True"
+                                          Content="{TemplateBinding InterventionLabel}"
+                                          TextElement.Foreground="{DynamicResource TextSecondaryBrush}">
+                            <ContentPresenter.ContentTemplate>
+                                <DataTemplate>
+                                    <TextBlock Text="{Binding}" Style="{x:Static DataGridTextColumn.DefaultElementStyle}"
+                                               Margin="6,0,2,0" TextTrimming="CharacterEllipsis"/>
+                                </DataTemplate>
+                            </ContentPresenter.ContentTemplate>
+                        </ContentPresenter>
+                    </Grid>
                     <ControlTemplate.Triggers>
+                        <Trigger Property="HasInterventionLabel" Value="True">
+                            <Setter TargetName="Intervention" Property="Visibility" Value="Visible"/>
+                        </Trigger>
                         <!-- A response still streaming is work under way: the word, in secondary text, instead of the
                              code, which shows when the response ends. -->
                         <Trigger Property="Meaning" Value="Working">
@@ -108,6 +127,7 @@
                             </MultiDataTrigger.Conditions>
                             <Setter TargetName="Icon" Property="Fill" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                             <Setter TargetName="Code" Property="Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
+                            <Setter TargetName="Intervention" Property="TextElement.Foreground" Value="{DynamicResource {x:Static SystemColors.HighlightTextBrushKey}}"/>
                         </MultiDataTrigger>
                     </ControlTemplate.Triggers>
                 </ControlTemplate>

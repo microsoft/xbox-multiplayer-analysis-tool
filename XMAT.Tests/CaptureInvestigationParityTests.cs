@@ -317,6 +317,7 @@ namespace XMAT.Tests
                     Assert.Empty(Complete(model.CaptureInvestigation.GetCompletedReportsAsync()));
                     Assert.Contains(Complete(model.GetInvestigationSourcesAsync()), source => source.Id == descriptor.SourceId);
                     var manifest = Complete(retained.Details.GetReportManifestAsync(4 * 1024 * 1024));
+                    Assert.Single(manifest, artifact => artifact.RelativePath == "analysis-interpretation.js");
                     Assert.Equal(resultModel.ArtifactManifest.Select(artifact => artifact.RelativePath).Order(),
                         manifest.Select(artifact => artifact.RelativePath).Order());
                     var target = Path.Combine(directory.Path, "destination");

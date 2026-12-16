@@ -930,16 +930,6 @@ namespace XMAT.Tests.Proxy
                 RoutedEvent = Keyboard.KeyUpEvent,
             });
 
-        // Makes DEVICE the input device that the user used last, as a key press does for the keyboard; WPF's toolbar asks
-        // which it was when its menu opens. Returns the device used last before.
-        private static InputDevice UseLast(InputDevice device)
-        {
-            InputDevice before = InputManager.Current.MostRecentInputDevice;
-            typeof(InputManager).GetProperty(nameof(InputManager.MostRecentInputDevice))
-                .GetSetMethod(nonPublic: true).Invoke(InputManager.Current, new object[] { device });
-            return before;
-        }
-
         private static DataGridCell Cell(DataGrid grid, object item, int column)
         {
             grid.ScrollIntoView(item);

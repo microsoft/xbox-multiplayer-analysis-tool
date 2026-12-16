@@ -24,8 +24,10 @@ using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 using Ellipse = System.Windows.Shapes.Ellipse;
 using Point = System.Windows.Point;
+using ResponseIntervention = XMAT.DataAbstractionLayer.ResponseIntervention;
 using Visual = System.Windows.Media.Visual;
 using VisualTreeHelper = System.Windows.Media.VisualTreeHelper;
+using WebProxyCaptureSchema = XMAT.DataAbstractionLayer.WebProxyCaptureSchema;
 
 namespace XMAT.Tests
 {
@@ -1393,6 +1395,83 @@ namespace XMAT.Tests
             });
         }
 
+        // status: search and the status filter find the HTTP status; a plain word never finds the label.
+        [Fact]
+        public void StatusLabel_LeavesSearchAndFiltersToTheHttpStatus_AndArrivesWithTheRecord()
+        {
+            _application.Run(window =>
+            {
+                var controller = Controller();
+                var source = Guid.NewGuid();
+                ProxyConnectionModel mock = CaptureTimelineTestData.Create(1, host: "one.example.test", status: "503");
+                mock.SetResponseCaptureDetails(string.Empty, 0, ResponseIntervention.ForAutoResponder(Guid.NewGuid()));
+                ProxyConnectionModel origin = CaptureTimelineTestData.Create(2, host: "two.example.test", status: "200");
+                origin.SetResponseCaptureDetails(string.Empty, 0, ResponseIntervention.None);
+                var pending = new ProxyConnectionModel(3, 3, 1000);
+                pending.UpdateFromDataRecord(new InterventionRecord(3, intervention: null));
+                foreach ((ProxyConnectionModel row, int number) in new[] { (mock, 1), (origin, 2), (pending, 3) })
+                {
+                    row.RowKey = new CaptureRowKey(source, 1, number, number);
+                    controller.ProxyConnections.Add(row);
+                }
+
+                var view = View(controller);
+                ShowAt(window, view, 1600);
+                var grid = (DataGrid)view.FindName("ConnectionList");
+                Assert.Equal("Mock", StatusLabel(grid, mock));
+                Assert.Null(StatusLabel(grid, origin));
+                Assert.Null(StatusLabel(grid, pending));
+                var incompleteRow = Assert.IsType<DataGridRow>(grid.ItemContainerGenerator.ContainerFromItem(pending));
+                var incompleteStatus = Descendants(incompleteRow).OfType<StatusText>().Single();
+                Assert.Equal(
+                    InterventionText.Description(DataAbstractionLayer.ResponseInterventionKind.Unknown),
+                    incompleteStatus.InterventionDescription);
+
+                pending.UpdateFromDataRecord(new InterventionRecord(3, "auto-responder-drop:" + Guid.NewGuid().ToString("D")));
+                WpfTestHost.Pump();
+                Assert.Equal("Dropped", StatusLabel(grid, pending));
+                Assert.Equal(string.Empty, pending.Status);
+
+                var search = (SearchBox)view.FindName("SearchBox");
+                search.Text = "status:5xx";
+                view.ApplySearch();
+                WpfTestHost.Pump();
+                Assert.Equal(new[] { mock }, grid.Items.OfType<ProxyConnectionModel>());
+                search.Text = "Mock";
+                view.ApplySearch();
+                WpfTestHost.Pump();
+                Assert.Empty(grid.Items.OfType<ProxyConnectionModel>());
+                search.Text = string.Empty;
+                view.ApplySearch();
+                WpfTestHost.Pump();
+                Assert.Equal(3, grid.Items.Count);
+
+                var status = (CheckBoxFilters)view.FindName("StatusFilters");
+                var statusList = (ComboBox)status.FindName("FilterList");
+                statusList.IsDropDownOpen = true;
+                WpfTestHost.Pump();
+                string[] offered = statusList.Items.OfType<CheckedListItem>().Select(item => item.Text).ToArray();
+                Assert.Contains("503", offered);
+                Assert.DoesNotContain(offered, text => (text ?? string.Empty).Contains("Mock", StringComparison.Ordinal) ||
+                    (text ?? string.Empty).Contains("Dropped", StringComparison.Ordinal));
+                Toggle(PickBox(status, "503"));
+                Assert.Equal(new[] { mock }, grid.Items.OfType<ProxyConnectionModel>());
+                Assert.Equal("Mock", StatusLabel(grid, mock));
+                view.DataContext = null;
+            });
+        }
+
+        // Null while none is shown.
+        private static string StatusLabel(DataGrid grid, ProxyConnectionModel model)
+        {
+            grid.ScrollIntoView(model);
+            WpfTestHost.Pump();
+            var row = Assert.IsType<DataGridRow>(grid.ItemContainerGenerator.ContainerFromItem(model));
+            StatusText status = Descendants(row).OfType<StatusText>().Single();
+            var presenter = (ContentPresenter)status.Template.FindName("Intervention", status);
+            return presenter.Visibility == Visibility.Visible ? Descendants(presenter).OfType<TextBlock>().Single().Text : null;
+        }
+
         // Request NUMBER, from a connection the capture does not track, whose streamed response has sent only its headers.
         private static ProxyConnectionModel StartStreaming(LiveCaptureTab tab, int number)
         {
@@ -1547,6 +1626,33 @@ namespace XMAT.Tests
             internal TestCaptureDeviceContext(IDeviceCaptureController captureController)
             {
                 CaptureController = captureController;
+            }
+        }
+
+        // Request NUMBER as stored without a response, with its stored intervention, if any.
+        private sealed class InterventionRecord(int number, string intervention) : IDataRecord, IOptionalTypedDataRecord
+        {
+            public int RowId => number;
+
+            public long Int(string fieldName) => fieldName == WebServiceCaptureMethod.FieldKey_RequestNumber ? number : 1000;
+
+            public string Str(string fieldName) =>
+                fieldName == WebServiceCaptureMethod.FieldKey_RequestTimestamp ? CaptureTimelineTestData.Origin.ToString("o")
+                : fieldName == WebServiceCaptureMethod.FieldKey_RequestHost ? "three.example.test"
+                : fieldName == WebServiceCaptureMethod.FieldKey_RequestMethod ? "GET"
+                : fieldName == WebServiceCaptureMethod.FieldKey_RequestPath ? "/pending"
+                : string.Empty;
+
+            public bool TryReadString(string name, out string value)
+            {
+                value = name == WebProxyCaptureSchema.ResponseInterventionField ? intervention : null;
+                return value != null;
+            }
+
+            public bool TryReadInt64(string name, out long value)
+            {
+                value = 0;
+                return false;
             }
         }
     }

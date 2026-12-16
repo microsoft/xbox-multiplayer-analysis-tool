@@ -281,6 +281,7 @@ namespace XMAT.Operations.Analysis
                 BodyIdentityFactory?.Invoke() ??
                 throw new InvalidOperationException(
                     "The request-body identity factory returned no interner.");
+            var interpretation = new CaptureAnalysisInterpretationBuilder();
             var deviceAnalyses = new List<DeviceAnalysis>();
             try
             {
@@ -296,6 +297,7 @@ namespace XMAT.Operations.Analysis
                             context,
                             workBudget,
                             bodyIdentities,
+                            interpretation,
                             selection,
                             cancellationToken));
                     }
@@ -326,6 +328,7 @@ namespace XMAT.Operations.Analysis
             }
 
             FilterCaptureSessionsResult selected = selection.Complete(cancellationToken);
+            CaptureAnalysisInterpretation analysisInterpretation = interpretation.Build();
             var labeler = new CanonicalServiceLabeler(deviceAnalyses);
             var deviceSummaries = new List<DeviceSummary>();
             var totalCalls = 0;
@@ -383,12 +386,16 @@ namespace XMAT.Operations.Analysis
                 deviceSummaries,
                 totalCalls,
                 totalFindings,
-                shaping);
+                shaping,
+                analysisInterpretation);
             var value = new AnalysisResult(summary)
             {
                 Legacy = legacy,
-                Canonical = options.RetainCanonicalResults && deviceAnalyses.Count == 1
-                    ? deviceAnalyses[0].Canonical : null,
+                Canonical = options.RetainCanonicalResults &&
+                    deviceAnalyses.Count == 1 &&
+                    deviceAnalyses[0].Canonical is CanonicalAnalysisResult canonical
+                        ? canonical with { Interpretation = analysisInterpretation }
+                        : null,
                 ProcessScope = selected.Scope,
                 IncludedKeys = selected.IncludedKeys,
             };
@@ -455,6 +462,7 @@ namespace XMAT.Operations.Analysis
             OperationContext context,
             AnalysisWorkBudget workBudget,
             RequestBodyIdentityInterner bodyIdentities,
+            CaptureAnalysisInterpretationBuilder interpretation,
             SessionSelection selection,
             CancellationToken cancellationToken)
         {
@@ -473,10 +481,13 @@ namespace XMAT.Operations.Analysis
                         continue;
                     }
 
+                    CaptureAnalysisInterpretationBuilder.Observation observed = interpretation.Observe(record);
                     ServiceCallItem item =
                         WebServiceCaptureRecordConverter.Convert(
                             record,
-                            bodyIdentities);
+                            bodyIdentities,
+                            observed);
+                    interpretation.RecordConversion(observed, item != null);
                     if (item != null)
                     {
                         serviceCallItems.Add(item);
@@ -1016,7 +1027,9 @@ namespace XMAT.Operations.Analysis
                     [WebServiceCaptureMethod.FieldKey_RequestTimestamp] =
                         ProxyConnectionModel.ToDateTimeString(model.RequestTime),
                     [WebServiceCaptureMethod.FieldKey_ResponseTimestamp] =
-                        ProxyConnectionModel.ToDateTimeString(model.ResponseDoneTime),
+                        model.HasRecordedResponseTimestamp
+                            ? ProxyConnectionModel.ToDateTimeString(model.ResponseDoneTime)
+                            : string.Empty,
                     [WebServiceCaptureMethod.FieldKey_RequestScheme] =
                         model.Scheme ?? string.Empty,
                     [WebServiceCaptureMethod.FieldKey_RequestHost] =

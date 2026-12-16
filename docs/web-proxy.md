@@ -350,8 +350,10 @@ Rules apply per capture, run after request scripts and the block list, and do no
 apply to bypassed TLS connections or WebSocket upgrades. Mock responses are recorded
 in the capture; response scripts do not run on them. Captures distinguish a response
 created by an AutoResponder rule (including its rule ID) from a generic proxy-generated
-response. Drop and Reset are recorded as intervention provenance without fabricating a
-response status, body or response timestamp. Terminal actions are exercised for
+response, and the capture list labels each beside its status (see
+[Inspect requests and responses](#inspect-requests-and-responses)). Drop and Reset are
+recorded as intervention provenance without fabricating a response status, body or
+response timestamp. Terminal actions are exercised for
 intercepted HTTP/1.1 and HTTP/2; no HTTP/3 Drop/Reset behavior is guaranteed.
 Older captures without this metadata remain unknown rather than being
 classified as ordinary origin responses. Rules are not saved with captures
@@ -360,7 +362,9 @@ or active after restarting XMAT: use **Save rules** and **Load rules** to reuse 
 for every save. It saves the rules and the unmatched request policy as they were when you chose it, like a request
 file: privately, only on a local NTFS drive, and never in place of another file, so choose a new filename. Closing
 XMAT while it saves stops the save; a file that was already saved by then stays saved.
-Saved files can contain credentials, cookies and other sensitive headers and bodies; review them before sharing.
+Saved rule files are not sanitized: they can contain credentials, cookies and other sensitive headers and bodies,
+so review them before sharing. XMAT has no sanitized rule-template export, and a sanitized SAZ export doesn't cover
+rule files.
 Bodies are limited to 1 MiB, rule files to 4 MiB, and each set to 128 rules. **Load rules** reads a file from a
 local drive, not a network share or a link, and asks before it replaces the rules and the unmatched request policy.
 It then turns **Enable AutoResponder rules** off, so loaded rules answer nothing until you review them and enable them;
@@ -408,6 +412,16 @@ custom response headers on ordinary rules.
 to keep a request in view. While a capture runs, a red dot and **Capturing** appear beside it, and the same dot
 leads the capture's tab, so the tabs show which captures are running. In a narrow traffic
 pane, both move to a line of their own under the modes. Status codes appear when responses arrive.
+
+When XMAT answered or ended a request in the server's place, the request's status is followed by a label in
+secondary text, in both looks: **Mock** (an AutoResponder rule), **Unmatched** (the local 404 for requests that no
+rule matches), **Proxy** (a response from XMAT's proxy), **Dropped** or **Reset** (an AutoResponder action without a
+response), **Aborted**, **Expired**, **Pause limit** or **Revoked** (how a breakpoint's pause ended), or **Refused** (a
+managed replay that XMAT answered locally). The status keeps its own meaning, so a mock's 503 still shows as a
+problem, and in a narrow column the label shortens before the status does. Hover the status, or use a screen reader,
+for what XMAT did in full. A request without a recorded intervention shows no label; in a capture saved before XMAT
+recorded them, the tooltip and screen readers say that it isn't known. Sorting, the status filters, `status:`
+searches and copying use the HTTP status alone, and the capture file keeps exactly what it recorded.
 
 ### Body previews
 

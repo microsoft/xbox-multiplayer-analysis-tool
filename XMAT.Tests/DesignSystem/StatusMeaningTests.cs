@@ -2,12 +2,14 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Globalization;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Xml.Linq;
+using XMAT.DataAbstractionLayer;
 using XMAT.NetworkTrace;
 using XMAT.SharedInterfaces;
 using XMAT.Tests.HeadlessParity;
@@ -43,6 +45,7 @@ namespace XMAT.Tests.DesignSystem
             Check<ProxyConfigurationState>(state => StatusMeanings.Of(state));
             Check<ProxyState>(state => StatusMeanings.Of(state));
             Check<ResponseProgress>(progress => StatusMeanings.Of(progress));
+            Check<ResponseInterventionKind>(intervention => StatusMeanings.Of(intervention));
             Assert.True(missing.Count == 0, string.Join(Environment.NewLine, missing));
 
             void Check<T>(Func<T, object> meaning) where T : struct, Enum
@@ -349,6 +352,197 @@ namespace XMAT.Tests.DesignSystem
                 UIElementAutomationPeer.CreatePeerForElement(new StatusText { Status = status }).GetName();
         }
 
+        // The code keeps the HTTP status's meaning, copy and sort; the label, tooltip and spoken text name the intervention
+        // apart. None shows nothing; Unknown has no label but says so in its tooltip and help text. Every kind is covered.
+        [Fact]
+        public void StatusCell_LabelsWhatXmatDidInTheServersPlace_InBothLooks()
+        {
+            var rule = Guid.Parse("0c4f6a3e-5d2b-4e1a-9f00-a4a4a4a4a4a4");
+            var requests = new (string Status, ResponseIntervention Intervention, string Spoken)[]
+            {
+                ("200", ResponseIntervention.ForAutoResponder(rule), "200; XMAT intervention: Mock"),
+                ("503", ResponseIntervention.ForAutoResponder(rule), "503, problem; XMAT intervention: Mock"),
+                ("404", ResponseIntervention.AutoResponderMiss, "404, needs attention; XMAT intervention: Unmatched"),
+                ("502", ResponseIntervention.ProxyGenerated, "502, problem; XMAT intervention: Proxy"),
+                (string.Empty, ResponseIntervention.ForAutoResponderDrop(rule), "XMAT intervention: Dropped"),
+                (string.Empty, ResponseIntervention.ForAutoResponderReset(rule), "XMAT intervention: Reset"),
+                ("403", new ResponseIntervention(ResponseInterventionKind.BreakpointAborted),
+                    "403, needs attention; XMAT intervention: Aborted"),
+                ("504", new ResponseIntervention(ResponseInterventionKind.BreakpointExpired), "504, problem; XMAT intervention: Expired"),
+                ("503", new ResponseIntervention(ResponseInterventionKind.BreakpointLimit),
+                    "503, problem; XMAT intervention: Pause limit"),
+                (string.Empty, ResponseIntervention.BreakpointRevoked, "XMAT intervention: Revoked"),
+                ("502", ResponseIntervention.ManagedReplayRefused, "502, problem; XMAT intervention: Refused"),
+                ("200", ResponseIntervention.None, "200"),
+                ("200", ResponseIntervention.Unknown, "200"),
+            };
+            Assert.Equal(
+                Enum.GetValues<ResponseInterventionKind>().Order(),
+                requests.Select(request => request.Intervention.Kind).Distinct().Order());
+
+            _application.Run(window =>
+            {
+                bool wasNewLook = LookState.Current.IsNewLook;
+                try
+                {
+                    foreach (bool newLook in new[] { true, false })
+                    {
+                        string look = newLook ? "new" : "original";
+                        Color Of(string key) => ((SolidColorBrush)window.FindResource(key)).Color;
+                        (DataGrid grid, IReadOnlyList<ProxyConnectionModel> models) = ShowRequests(
+                            window, newLook, requests.Select(request => (request.Status, (ResponseIntervention?)request.Intervention)));
+                        DataGridColumn column = grid.Columns.Single(candidate => Equals(candidate.Header, "STATUS"));
+                        Assert.Equal("Status", column.SortMemberPath);
+                        for (int index = 0; index < requests.Length; index++)
+                        {
+                            (DataGridRow _, StatusText status, TextBlock code) = StatusCell(grid, models[index]);
+                            ResponseInterventionKind kind = requests[index].Intervention.Kind;
+                            string expected = kind is ResponseInterventionKind.None or ResponseInterventionKind.Unknown
+                                ? null
+                                : InterventionText.Name(kind);
+                            string description = kind == ResponseInterventionKind.None ? null : InterventionText.Description(kind);
+                            TextBlock label = InterventionLabel(status);
+                            AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(status);
+
+                            Assert.True(label?.Text == expected,
+                                $"In the {look} look, {kind} shows \"{label?.Text}\" beside its status, not \"{expected}\".");
+                            Assert.Equal(requests[index].Status, code.Text);
+                            Assert.Equal(requests[index].Spoken, peer.GetName());
+                            Assert.Equal(description ?? string.Empty, peer.GetHelpText());
+                            Assert.Equal(description, ((FrameworkElement)VisualTreeHelper.GetChild(status, 0)).ToolTip);
+                            Assert.Equal(requests[index].Status, column.OnCopyingCellClipboardContent(models[index]));
+                            Assert.False(status.Focusable || status.IsTabStop, $"The {look} look's status cell takes focus.");
+                            Assert.DoesNotContain("NO_IMPL_", peer.GetName() + description);
+                            Assert.DoesNotContain(rule.ToString(), peer.GetName() + description);
+                            if (label == null)
+                            {
+                                // A cell without a label holds the code alone.
+                                Assert.Single(DesignSystemWindowTests.Descendants(status).OfType<TextBlock>());
+                            }
+                            else
+                            {
+                                Color expectedColor = newLook ? Of("TextSecondaryBrush") : ((SolidColorBrush)code.Foreground).Color;
+                                Assert.True(((SolidColorBrush)label.Foreground).Color == expectedColor,
+                                    $"In the {look} look, the label of {kind} isn't routine text beside the code.");
+                            }
+
+                            if (newLook)
+                            {
+                                string brush = StatusMeanings.OfHttpStatus(requests[index].Status) switch
+                                {
+                                    StatusMeaning.Problem => "ErrorTextBrush",
+                                    StatusMeaning.Attention => "WarningTextBrush",
+                                    _ => "TextPrimaryBrush",
+                                };
+                                Assert.True(((SolidColorBrush)code.Foreground).Color == Of(brush),
+                                    $"STATUS-2: beside {kind}, a {requests[index].Status} status isn't in {brush}.");
+                            }
+                        }
+
+                        window.Content = null;
+                    }
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = wasNewLook;
+                }
+            });
+        }
+
+        // Tight: text at Windows' largest size (225%), the column as narrow as the new look allows or just wider than the
+        // code in the original look. The label then shortens with an ellipsis, and its tooltip keeps the full text.
+        [Fact]
+        public void StatusCell_KeepsTheCodeWhole_AndShortensTheLabel_WhenTight()
+        {
+            ResponseIntervention?[] interventions = Enum.GetValues<ResponseInterventionKind>()
+                .Where(kind => kind is not (ResponseInterventionKind.None or ResponseInterventionKind.Unknown))
+                .Select(kind => (ResponseIntervention?)new ResponseIntervention(kind))
+                .ToArray();
+            _application.Run(window =>
+            {
+                bool wasNewLook = LookState.Current.IsNewLook;
+                try
+                {
+                    foreach (bool newLook in new[] { true, false })
+                    {
+                        string look = newLook ? "new" : "original";
+                        (DataGrid grid, IReadOnlyList<ProxyConnectionModel> models) = ShowRequests(
+                            window, newLook, interventions.Select(intervention => ("503", intervention)));
+                        foreach (ProxyConnectionModel model in models)
+                        {
+                            (DataGridRow row, StatusText status, TextBlock code) = StatusCell(grid, model);
+                            TextBlock label = InterventionLabel(status);
+                            DataGridCell cell = StatusColumnCell(row);
+                            Assert.True(Whole(code, cell) && Whole(label, cell),
+                                $"In the {look} look, the {cell.ActualWidth:0.#}px status column cuts \"{code.Text} {label.Text}\" " +
+                                $"short: code {code.ActualWidth:0.#} of {TextWidth(code):0.#}px, label {label.ActualWidth:0.#} of " +
+                                $"{TextWidth(label):0.#}px.");
+                        }
+
+                        DataGridColumn column = grid.Columns.Single(candidate => Equals(candidate.Header, "STATUS"));
+                        grid.FontSize *= 2.25;
+                        column.Width = new DataGridLength(newLook ? column.MinWidth : 64);
+                        WpfTestHost.Pump();
+                        foreach (ProxyConnectionModel model in models)
+                        {
+                            (DataGridRow row, StatusText status, TextBlock code) = StatusCell(grid, model);
+                            TextBlock label = InterventionLabel(status);
+                            DataGridCell cell = StatusColumnCell(row);
+                            Assert.True(Whole(code, cell),
+                                $"In the {look} look, a tight {cell.ActualWidth:0.#}px status column cuts the code {code.Text} " +
+                                $"({code.ActualWidth:0.#} of {TextWidth(code):0.#}px) short beside \"{label.Text}\".");
+                            var slot = (ContentPresenter)status.Template.FindName("Intervention", status);
+                            Assert.True(slot.ClipToBounds && Inside(slot, cell) && slot.ActualWidth > 0,
+                                $"In the {look} look, \"{label.Text}\" has no space or spills out of a tight status column.");
+                            Assert.True(label.TextTrimming == TextTrimming.CharacterEllipsis && label.ActualWidth + 0.5 < TextWidth(label),
+                                $"In the {look} look, \"{label.Text}\" ({label.ActualWidth:0.#} of {TextWidth(label):0.#}px) isn't " +
+                                "shortened in a tight status column.");
+                            Assert.Equal(status.InterventionDescription, ((FrameworkElement)VisualTreeHelper.GetChild(status, 0)).ToolTip);
+                        }
+
+                        window.Content = null;
+                    }
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = wasNewLook;
+                }
+            });
+        }
+
+        // STATUS-2 in high contrast: a selected cell is the system highlight, so the icon, code and label take its text
+        // color. The label inherits that color from its presenter.
+        [Fact]
+        public void HighContrastSelection_RecolorsEveryColoredPartOfAStatus()
+        {
+            XDocument document = Load("Styles/Status.xaml");
+            XElement template = document.Descendants(Presentation + "ControlTemplate")
+                .Single(element => (string)element.Attribute("TargetType") == "local:StatusText");
+            XElement trigger = template.Descendants(Presentation + "MultiDataTrigger").Single(candidate =>
+            {
+                string[] bindings = candidate.Descendants(Presentation + "Condition")
+                    .Select(condition => (string)condition.Attribute("Binding")).ToArray();
+                return bindings.Any(binding => binding.Contains("SystemParameters.HighContrast", StringComparison.Ordinal)) &&
+                    bindings.Any(binding => binding.Contains("IsSelected", StringComparison.Ordinal));
+            });
+            string[] parts = template.Element(Presentation + "Grid").Elements()
+                .Select(element => (string)element.Attribute(Xaml + "Name"))
+                .Where(name => name != null)
+                .ToArray();
+            Assert.Equal(new[] { "Icon", "Code", "Intervention" }, parts);
+            foreach (string part in parts)
+            {
+                Assert.True(
+                    trigger.Elements(Presentation + "Setter").Any(setter =>
+                        (string)setter.Attribute("TargetName") == part &&
+                        ((string)setter.Attribute("Value")).Contains("SystemColors.HighlightTextBrushKey", StringComparison.Ordinal)),
+                    $"STATUS-2: in high contrast, a selected row's {part} keeps its own color on the system highlight.");
+            }
+
+            XElement label = template.Descendants(Presentation + "DataTemplate").Single().Element(Presentation + "TextBlock");
+            Assert.Null(label.Attribute("Foreground"));
+        }
+
         private static XDocument Load(string file) => XDocument.Load(System.IO.Path.Combine(RepositoryPaths.Root, "XMAT", file));
 
         // Shows the capture table in a look, in the light theme, with a request for each status, and returns each
@@ -356,15 +550,37 @@ namespace XMAT.Tests.DesignSystem
         private static List<(ProxyConnectionModel Model, DataGridRow Row, StatusText Status, TextBlock Code)> ShowTable(
             Window window, bool newLook, params string[] statuses)
         {
+            (DataGrid grid, IReadOnlyList<ProxyConnectionModel> models) =
+                ShowRequests(window, newLook, statuses.Select(status => (status, (ResponseIntervention?)null)));
+            var shown = new List<(ProxyConnectionModel, DataGridRow, StatusText, TextBlock)>();
+            foreach (ProxyConnectionModel model in models)
+            {
+                (DataGridRow row, StatusText status, TextBlock code) = StatusCell(grid, model);
+                shown.Add((model, row, status, code));
+            }
+
+            return shown;
+        }
+
+        // The capture table in a look and the light theme, with a request for each status and recorded intervention.
+        private static (DataGrid Grid, IReadOnlyList<ProxyConnectionModel> Models) ShowRequests(
+            Window window, bool newLook, IEnumerable<(string Status, ResponseIntervention? Intervention)> requests)
+        {
             LookState.Current.IsNewLook = newLook;
             ResourceDictionary look = ThemeManager.CreateLook(newLook);
             ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
             window.Resources = look;
 
             var controller = new WebServiceDeviceCaptureController("Test device", DeviceType.Unknown, true);
-            for (int index = 0; index < statuses.Length; index++)
+            foreach ((string status, ResponseIntervention? intervention) in requests)
             {
-                controller.ProxyConnections.Add(CaptureTimelineTestData.Create(index + 1, status: statuses[index]));
+                ProxyConnectionModel model = CaptureTimelineTestData.Create(controller.ProxyConnections.Count + 1, status: status);
+                if (intervention is ResponseIntervention recorded)
+                {
+                    model.SetResponseCaptureDetails(string.Empty, 0, recorded);
+                }
+
+                controller.ProxyConnections.Add(model);
             }
 
             var view = new CaptureConnectionView { AutoScroll = false, DataContext = new Context(controller) };
@@ -373,18 +589,40 @@ namespace XMAT.Tests.DesignSystem
             window.Width = 1200;
             window.Height = 720;
             WpfTestHost.Show(window, view);
-
-            var shown = new List<(ProxyConnectionModel, DataGridRow, StatusText, TextBlock)>();
-            foreach (ProxyConnectionModel model in controller.ProxyConnections)
-            {
-                var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(model);
-                Assert.NotNull(row);
-                StatusText status = DesignSystemWindowTests.Descendants(row).OfType<StatusText>().Single();
-                shown.Add((model, row, status, DesignSystemWindowTests.Descendants(status).OfType<TextBlock>().Single()));
-            }
-
-            return shown;
+            return (grid, controller.ProxyConnections.ToList());
         }
+
+        private static (DataGridRow Row, StatusText Status, TextBlock Code) StatusCell(DataGrid grid, ProxyConnectionModel model)
+        {
+            grid.ScrollIntoView(model);
+            WpfTestHost.Pump();
+            var row = (DataGridRow)grid.ItemContainerGenerator.ContainerFromItem(model);
+            Assert.NotNull(row);
+            StatusText status = DesignSystemWindowTests.Descendants(row).OfType<StatusText>().Single();
+            return (row, status, (TextBlock)status.Template.FindName("Code", status));
+        }
+
+        private static DataGridCell StatusColumnCell(DataGridRow row) =>
+            DesignSystemWindowTests.Descendants(row).OfType<DataGridCell>().Single(cell => Equals(cell.Column.Header, "STATUS"));
+
+        // Null while none is shown.
+        private static TextBlock InterventionLabel(StatusText status)
+        {
+            var presenter = (ContentPresenter)status.Template.FindName("Intervention", status);
+            return presenter.Visibility == Visibility.Visible
+                ? DesignSystemWindowTests.Descendants(presenter).OfType<TextBlock>().Single()
+                : null;
+        }
+
+        private static bool Whole(TextBlock text, DataGridCell cell) => text.ActualWidth + 0.5 >= TextWidth(text) && Inside(text, cell);
+
+        private static bool Inside(FrameworkElement element, DataGridCell cell) =>
+            element.TransformToAncestor(cell).TransformBounds(new Rect(element.RenderSize)).Right <= cell.ActualWidth + 0.5;
+
+        private static double TextWidth(TextBlock text) => new FormattedText(
+            text.Text, CultureInfo.CurrentCulture, text.FlowDirection,
+            new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+            text.FontSize, text.Foreground, VisualTreeHelper.GetDpi(text).PixelsPerDip).WidthIncludingTrailingWhitespace;
 
         private static IEnumerable<XElement> Triggers(XDocument document, string binding) =>
             document.Descendants(Presentation + "DataTrigger").Where(trigger => (string)trigger.Attribute("Binding") == binding);

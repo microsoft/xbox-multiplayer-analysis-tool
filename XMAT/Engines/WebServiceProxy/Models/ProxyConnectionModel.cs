@@ -102,6 +102,23 @@ namespace XMAT.WebServiceCapture.Models
         // The response's status and headers were recorded, but it has not ended yet: a streamed response still arriving.
         public bool IsResponseStreaming => !string.IsNullOrEmpty(ResponseLineAndHeaders) && !HasRecordedResponseTimestamp;
 
+        // A missing response time alone cannot distinguish an archived row from a pending request.
+        public string InterventionKind
+        {
+            get
+            {
+                if (IsReplay)
+                {
+                    return null;
+                }
+
+                ResponseInterventionKind kind = Enum.IsDefined(ResponseIntervention.Kind)
+                    ? ResponseIntervention.Kind
+                    : ResponseInterventionKind.Unknown;
+                return kind.ToString();
+            }
+        }
+
         private Dictionary<string, string> _requestHeaders;
         private Dictionary<string, string> _responseHeaders;
 
@@ -477,7 +494,7 @@ namespace XMAT.WebServiceCapture.Models
                         ToDateTimeString(RequestTime),
                     [WebServiceCaptureMethod
                         .FieldKey_ResponseTimestamp] =
-                        ToDateTimeString(ResponseDoneTime),
+                        HasRecordedResponseTimestamp ? ToDateTimeString(ResponseDoneTime) : string.Empty,
                     [WebServiceCaptureMethod
                         .FieldKey_RequestScheme] =
                         Scheme,

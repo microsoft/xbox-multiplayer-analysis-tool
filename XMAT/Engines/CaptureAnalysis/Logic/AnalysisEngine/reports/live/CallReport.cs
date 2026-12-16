@@ -63,6 +63,10 @@ namespace CaptureAnalysisEngine
                 public string EndpointFunctionCall;
                 [JsonPropertyName("Request Body")]
                 public string ReqBody;
+                [JsonPropertyName("Intervention")]
+                public string Intervention;
+                [JsonPropertyName("Captured Elapsed Time (ms)")]
+                public ulong? CapturedElapsedTimeMs;
             }
 
             [JsonPropertyName("Uri")]
@@ -171,6 +175,9 @@ namespace CaptureAnalysisEngine
                     }
 
                     hostCall.ReqBody = call.ReqBody;
+                    hostCall.Intervention = call.EndpointKind == EndpointKind.Captured ? call.Intervention : null;
+                    hostCall.CapturedElapsedTimeMs =
+                        call.EndpointKind == EndpointKind.Captured ? call.CapturedElapsedTimeMs : null;
 
                     host.Calls.Add(hostCall);
                 }

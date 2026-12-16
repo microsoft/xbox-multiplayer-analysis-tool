@@ -329,6 +329,142 @@ if (window.xmatReportTheme) {
 	xmatShowTheme(window.xmatReportTheme);
 }
 
+// How the analyzed sessions were answered, from analysis-interpretation.js. A missing file or count shows as not
+// available, never as zero; an unknown kind name counts as Unknown; values only ever become text. The names match
+// Langs/en-us.json STATUS_INTERVENTION_* in the analysis's order.
+var interventionKinds = [
+	{ kind: "None", name: "No recorded intervention",
+		description: "XMAT recorded no response of its own for these requests. Scripts, delays and pauses can still have changed their times." },
+	{ kind: "AutoResponder", name: "Mock",
+		description: "Mock response: an AutoResponder rule answered the request, and the server wasn't contacted." },
+	{ kind: "ProxyGenerated", name: "Proxy",
+		description: "Proxy response: XMAT's proxy answered the request itself; the response didn't come from the server." },
+	{ kind: "AutoResponderMiss", name: "Unmatched",
+		description: "Unmatched request: no AutoResponder rule matched it, so XMAT answered with a local 404, and the server wasn't contacted." },
+	{ kind: "AutoResponderDrop", name: "Dropped",
+		description: "Dropped: an AutoResponder rule closed the connection without a response." },
+	{ kind: "AutoResponderReset", name: "Reset",
+		description: "Reset: an AutoResponder rule reset the connection or stream without a response." },
+	{ kind: "BreakpointAborted", name: "Aborted",
+		description: "Aborted: the operator aborted the request at a breakpoint." },
+	{ kind: "BreakpointExpired", name: "Expired",
+		description: "Expired: the breakpoint timed out while the request was paused." },
+	{ kind: "BreakpointLimit", name: "Pause limit",
+		description: "Pause limit: XMAT reached the limit for traffic held at breakpoints." },
+	{ kind: "BreakpointRevoked", name: "Revoked",
+		description: "Revoked: XMAT could no longer show the capture's paused requests, so it closed the request without a response." },
+	{ kind: "ManagedReplayRefused", name: "Refused",
+		description: "Refused replay: a replay routed through the capture was changed on the way or left its loopback scope, so XMAT answered it locally instead of sending it." },
+	{ kind: "Unknown", name: "Unknown",
+		description: "Unknown: the capture doesn't record whether XMAT answered or ended the request in the server's place, as in a capture saved before XMAT recorded it." }
+];
+
+// The file is loaded rather than linked so that a report without it, as from before XMAT wrote it, still shows.
+function loadAnalysisInterpretation(element) {
+	var script = document.createElement("script");
+	script.src = "analysis-interpretation.js";
+	script.onload = function () {
+		showAnalysisInterpretation(element, window.analysisInterpretation);
+	};
+	script.onerror = function () {
+		showAnalysisInterpretation(element, null);
+	};
+	document.head.appendChild(script);
+}
+
+function interpretationCount(value) {
+	return typeof value === "number" && isFinite(value) && value >= 0 && Math.floor(value) === value ? value : null;
+}
+
+// Sessions per kind in interventionKinds order, or null when COUNTS or any count in it is invalid.
+function interpretationByKind(counts) {
+	if (!Array.isArray(counts)) {
+		return null;
+	}
+	var byKind = interventionKinds.map(function () { return 0; });
+	for (var i = 0; i < counts.length; i++) {
+		var sessions = counts[i] ? interpretationCount(counts[i].sessions) : null;
+		if (sessions === null) {
+			return null;
+		}
+		var index = interventionKinds.length - 1;
+		for (var k = 0; k < interventionKinds.length; k++) {
+			if (interventionKinds[k].kind === counts[i].kind) {
+				index = k;
+				break;
+			}
+		}
+		byKind[index] += sessions;
+	}
+	return byKind;
+}
+
+function interpretationText(value) {
+	return value === null ? "not available" : String(value);
+}
+
+function showAnalysisInterpretation(element, interpretation) {
+	element.empty();
+	element.append($("<div>").addClass("graph-header").attr({ role: "heading", "aria-level": "2" })
+		.text("How the analyzed sessions were answered"));
+	if (!interpretation || typeof interpretation !== "object") {
+		element.append($("<p>").text(
+			"How these sessions were answered, and which have a captured elapsed time, isn't available for this report."));
+		return;
+	}
+
+	var samples = interpretation.durationSamples && typeof interpretation.durationSamples === "object" ?
+		interpretation.durationSamples : {};
+	element.append($("<p>").text(
+		"Sessions analyzed: " + interpretationText(interpretationCount(interpretation.selectedSessions)) +
+		". Became service calls: " + interpretationText(interpretationCount(interpretation.convertedSessions)) +
+		"; not converted: " + interpretationText(interpretationCount(interpretation.skippedConversionSessions)) + "."));
+	var hops = interpretationCount(interpretation.managedObservationSessions);
+	if (hops === null || hops > 0) {
+		element.append($("<p>").text(
+			"Managed replay hops: " + interpretationText(hops) +
+			" (sends: " + interpretationText(interpretationCount(interpretation.distinctManagedSendIds)) + ")."));
+	}
+	element.append($("<p>").text(interpretation.interventionExclusion === "none" ?
+		"Sessions that XMAT answered or ended are included, as all others are." :
+		"Whether sessions that XMAT answered or ended were left out isn't recorded."));
+
+	var columns = [
+		interpretationByKind(interpretation.byIntervention),
+		interpretationByKind(samples.measuredByIntervention),
+		interpretationByKind(samples.missingOrInvalidByIntervention)
+	];
+	var table = $("<table>").addClass("interpretation-table");
+	table.append($("<tr>").addClass("header-row").append(
+		$("<th>").attr("scope", "col").text("What XMAT did in the server's place"),
+		$("<th>").attr("scope", "col").addClass("count").text("Sessions"),
+		$("<th>").attr("scope", "col").addClass("count").text("With a time"),
+		$("<th>").attr("scope", "col").addClass("count").text("Without a valid time")));
+	$.each(interventionKinds, function (index, intervention) {
+		var shown = intervention.kind === "None" || intervention.kind === "Unknown";
+		$.each(columns, function (column, byKind) {
+			shown = shown || byKind === null || byKind[index] > 0;
+		});
+		if (!shown) {
+			return;
+		}
+		var row = $("<tr>").append($("<th>").attr({ scope: "row", title: intervention.description }).text(intervention.name));
+		$.each(columns, function (column, byKind) {
+			row.append($("<td>").addClass("count").text(interpretationText(byKind === null ? null : byKind[index])));
+		});
+		table.append(row);
+	});
+	table.append($("<tr>").addClass("total-row").append(
+		$("<th>").attr("scope", "row").text("All analyzed sessions"),
+		$("<td>").addClass("count").text(interpretationText(interpretationCount(interpretation.selectedSessions))),
+		$("<td>").addClass("count").text(interpretationText(interpretationCount(samples.measured))),
+		$("<td>").addClass("count").text(interpretationText(interpretationCount(samples.missingOrInvalid)))));
+	element.append(table);
+	element.append($("<p>").addClass("note").text(
+		"Times are captured elapsed time, from each request to its response as XMAT recorded them: they can include " +
+		"local responses, configured delays and pauses, and aren't server latency."));
+}
+
 function StatsPage() {
 	this.timelineGraphData = [];
 	this.timelineGraphOptions = {

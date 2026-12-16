@@ -5,6 +5,7 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -25,6 +26,15 @@ namespace XMAT.Tests
     {
         // Runs the test on the shared application's dispatcher; a caller already on it runs the test in place.
         internal static void Run(Action<Window> test) => CaptureUiApplicationFixture.RunOnApplication(test);
+
+        // Programmatic focus changes don't tell WPF which device initiated them. Restore the previous device in finally.
+        internal static InputDevice UseLast(InputDevice device)
+        {
+            InputDevice before = InputManager.Current.MostRecentInputDevice;
+            typeof(InputManager).GetProperty(nameof(InputManager.MostRecentInputDevice))
+                .GetSetMethod(nonPublic: true).Invoke(InputManager.Current, new object[] { device });
+            return before;
+        }
 
         internal static void RunOnCurrentDispatcher(Action<Window> test)
         {

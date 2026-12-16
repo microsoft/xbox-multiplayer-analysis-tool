@@ -2363,7 +2363,7 @@ namespace XMAT.Tests.Replay
             WpfTestHost.Pump();
             Assert.True(region.VerticalOffset < region.ScrollableHeight);
 
-            InputDevice used = UseLast(Keyboard.PrimaryDevice);
+            InputDevice used = WpfTestHost.UseLast(Keyboard.PrimaryDevice);
             try
             {
                 Assert.True(tabStart.Focus());
@@ -2428,17 +2428,9 @@ namespace XMAT.Tests.Replay
             }
             finally
             {
-                UseLast(used);
+                WpfTestHost.UseLast(used);
                 region.ScrollToTop();
             }
-        }
-
-        private static InputDevice UseLast(InputDevice device)
-        {
-            InputDevice before = InputManager.Current.MostRecentInputDevice;
-            typeof(InputManager).GetProperty(nameof(InputManager.MostRecentInputDevice))
-                .GetSetMethod(nonPublic: true).Invoke(InputManager.Current, new object[] { device });
-            return before;
         }
 
         private static void AssertOptionPair(

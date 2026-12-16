@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace XMAT.XboxLiveCaptureAnalysis
@@ -15,6 +16,9 @@ namespace XMAT.XboxLiveCaptureAnalysis
         {
             InitializeComponent();
             SourceStaleBanner.Text = Localization.GetLocalizedString("ANALYSIS_SOURCE_STALE");
+            AutomationProperties.SetName(NoteScroll, Localization.GetLocalizedString("ANALYSIS_SESSION_NOTE"));
+            SourceStaleBanner.IsVisibleChanged += (_, _) => NoteScroll.ScrollToTop();
+            DataContextChanged += (_, _) => NoteScroll.ScrollToTop();
         }
     }
 }

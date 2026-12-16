@@ -351,7 +351,10 @@ namespace XMAT.ApplicationServices
             var sql = $"SELECT {projection} FROM \"{table}\" ORDER BY \"id\"";
             await using var data = await snapshot.ExecuteAsync(sql, options, cancellationToken);
             var reader = new CaptureSnapshotReader(data);
-            var processOrdinals = data.Columns.Where(column => WebProcessFields.Contains(column.Name, StringComparer.Ordinal))
+            var optionalOrdinals = data.Columns.Where(column =>
+                    WebProcessFields.Contains(column.Name, StringComparer.Ordinal) ||
+                    column.Name == WebProxyCaptureSchema.ResponseInterventionField ||
+                    column.Name == WebProxyCaptureSchema.ManagedReplay)
                 .ToDictionary(column => column.Name, column => column.Ordinal, StringComparer.Ordinal);
             var records = new List<CaptureRecordSummary>();
             var webRecords = new List<IDataRecord>();
@@ -408,7 +411,7 @@ namespace XMAT.ApplicationServices
                         throw new CaptureDataException(CaptureDataError.LimitExceeded);
                     if (kind == CaptureDataKind.WebProxy)
                         webRecords.Add(new SnapshotWebRecord(
-                            await reader.ReadRecordAsync(row, cancellationToken), row, processOrdinals,
+                            await reader.ReadRecordAsync(row, cancellationToken), row, optionalOrdinals,
                             textSource ?? CaptureTextSource.Unknown));
                     else
                         packets.Add(packet);
@@ -443,6 +446,7 @@ namespace XMAT.ApplicationServices
                         malformed = records.Count(record => malformedRecordIds.Contains(record.RecordId));
                     }
                     HttpMetrics(records, metrics);
+                    ProjectInterpretation(canonical.Interpretation, metrics);
                     ProjectRules(canonical, snapshot.SnapshotId, records, metrics, findings, evidence, details, budget, cancellationToken);
                 }
                 else
@@ -468,6 +472,8 @@ namespace XMAT.ApplicationServices
                 budget.Add(metric);
             foreach (var finding in findings)
                 budget.Add(finding);
+            if (canonicalWeb?.Interpretation != null)
+                budget.Add(canonicalWeb.Interpretation);
             cancellationToken.ThrowIfCancellationRequested();
             var times = records.Where(record => record.Timestamp.HasValue).Select(record => record.Timestamp.Value).ToArray();
             var id = Guid.NewGuid();
@@ -476,7 +482,8 @@ namespace XMAT.ApplicationServices
                 selectedRecordIds == null ? CaptureAnalysisScope.ExplicitFilter : CaptureAnalysisScope.DesktopVisibleRecords);
             var recordIds = records.Select(record => record.RecordId).ToArray();
             var report = canonicalWeb != null ? new CaptureAnalysisReport(
-                    descriptor, canonicalWeb.Analysis, _reportWorkspaceRoot, recordIds, preparation?.Shaping) :
+                    descriptor, canonicalWeb.Analysis, _reportWorkspaceRoot, recordIds, preparation?.Shaping,
+                    canonicalWeb.Interpretation) :
                 canonicalNetwork != null ? new CaptureAnalysisReport(descriptor, JsonSerializer.Serialize(new
                 {
                     canonicalNetwork.TotalPackets,
@@ -494,6 +501,7 @@ namespace XMAT.ApplicationServices
             {
                 CaptureId = captureId,
                 CaptureEpoch = captureEpoch,
+                AnalysisInterpretation = canonicalWeb?.Interpretation,
                 CaptureReferences = captureReferences,
                 Details = new CaptureDataDetails(snapshot, table,
                     kind == CaptureDataKind.WebProxy ? WebDetailFields : PacketFields,
@@ -735,6 +743,37 @@ namespace XMAT.ApplicationServices
             metrics.Add(new("http.duration.p95", null, durations.Length, durations[(int)Math.Ceiling(durations.Length * .95) - 1], "milliseconds"));
         }
 
+        private static void ProjectInterpretation(
+            CaptureAnalysisInterpretation interpretation, List<CaptureMetric> metrics)
+        {
+            if (interpretation == null)
+                return;
+            metrics.Add(new("analysis.sessions.selected", null, interpretation.SelectedSessions, null, "sessions"));
+            metrics.Add(new("analysis.sessions.converted", null, interpretation.ConvertedSessions, null, "sessions"));
+            metrics.Add(new(
+                "analysis.sessions.skipped-conversion", null, interpretation.SkippedConversionSessions, null, "sessions"));
+            foreach (CaptureAnalysisInterventionCount count in interpretation.ByIntervention)
+                metrics.Add(new("analysis.sessions.intervention", count.Kind, count.Sessions, null, "sessions"));
+            metrics.Add(new(
+                "analysis.duration.captured-elapsed.samples", null, interpretation.DurationSamples.Measured, null, "samples"));
+            metrics.Add(new(
+                "analysis.duration.missing-or-invalid.samples", null,
+                interpretation.DurationSamples.MissingOrInvalid, null, "samples"));
+            foreach (CaptureAnalysisInterventionCount count in interpretation.DurationSamples.MeasuredByIntervention)
+                metrics.Add(new(
+                    "analysis.duration.captured-elapsed.samples", count.Kind, count.Sessions, null, "samples"));
+            foreach (CaptureAnalysisInterventionCount count in interpretation.DurationSamples.MissingOrInvalidByIntervention)
+                metrics.Add(new(
+                    "analysis.duration.missing-or-invalid.samples", count.Kind, count.Sessions, null, "samples"));
+            metrics.Add(new(
+                "analysis.managed-observation.sessions", null, interpretation.ManagedObservationSessions, null, "sessions"));
+            metrics.Add(new(
+                "analysis.managed-observation.distinct-sends", null,
+                interpretation.DistinctManagedSendIds, null, "sends"));
+            metrics.Add(new(
+                "analysis.intervention-excluded", interpretation.InterventionExclusion, 0, null, "sessions"));
+        }
+
         private static void PacketMetrics(IReadOnlyList<CaptureRecordSummary> records, List<CaptureMetric> metrics)
         {
             metrics.Add(new("packet.count", null, records.Count, null, "packets"));
@@ -839,7 +878,7 @@ namespace XMAT.ApplicationServices
         });
 
         private sealed class SnapshotWebRecord(
-            IDataRecord record, QueryRow row, IReadOnlyDictionary<string, int> processOrdinals,
+            IDataRecord record, QueryRow row, IReadOnlyDictionary<string, int> optionalOrdinals,
             CaptureTextSource textSource) : IDataRecord, IOptionalTypedDataRecord, ICaptureTextSourceProvider
         {
             public int RowId => record.RowId;
@@ -850,7 +889,7 @@ namespace XMAT.ApplicationServices
             public bool TryReadString(string name, out string value)
             {
                 value = null;
-                if (!processOrdinals.TryGetValue(name, out var ordinal) || row.Cells[ordinal].Kind != QueryValueKind.Text)
+                if (!optionalOrdinals.TryGetValue(name, out var ordinal) || row.Cells[ordinal].Kind != QueryValueKind.Text)
                     return false;
                 value = record.Str(name);
                 return value != null;
@@ -859,7 +898,7 @@ namespace XMAT.ApplicationServices
             public bool TryReadInt64(string name, out long value)
             {
                 value = default;
-                if (!processOrdinals.TryGetValue(name, out var ordinal) ||
+                if (!optionalOrdinals.TryGetValue(name, out var ordinal) ||
                     row.Cells[ordinal].Kind != QueryValueKind.Integer || row.Cells[ordinal].Value is not long number)
                     return false;
                 value = number;

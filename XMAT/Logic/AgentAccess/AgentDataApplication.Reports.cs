@@ -125,6 +125,7 @@ namespace XMAT.AgentAccess
                         result.Kind,
                         result.CaptureId,
                         result.CaptureEpoch,
+                        result.AnalysisInterpretation,
                         report.CompletedAt,
                         recordCount = result.Records.Count,
                         findingCount = result.Findings.Count,

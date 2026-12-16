@@ -349,11 +349,19 @@ namespace XMAT.Tests
                 var before = (GridSplitter)view.FindName("TimelineSplitter");
 
                 Assert.Equal(new[] { true, false, false, false, false, false }, Stops());
-                Assert.True(before.Focus());
-                Assert.True(before.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
-                Assert.True(icons[0].IsKeyboardFocused);
-                Assert.Equal(Visibility.Visible, Part(icons[0], "FocusRing").Visibility);
-                Assert.Equal(ColorOf(icons[0], "TextPrimaryBrush"), GlyphColor(icons[0]));
+                InputDevice previous = WpfTestHost.UseLast(Keyboard.PrimaryDevice);
+                try
+                {
+                    Assert.True(before.Focus());
+                    Assert.True(before.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+                    Assert.True(icons[0].IsKeyboardFocused);
+                    Assert.Equal(Visibility.Visible, Part(icons[0], "FocusRing").Visibility);
+                    Assert.Equal(ColorOf(icons[0], "TextPrimaryBrush"), GlyphColor(icons[0]));
+                }
+                finally
+                {
+                    WpfTestHost.UseLast(previous);
+                }
 
                 Press(icons[0], Key.Left);
                 Assert.True(icons[0].IsKeyboardFocused);

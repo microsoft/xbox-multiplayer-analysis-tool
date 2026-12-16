@@ -51,6 +51,9 @@ namespace XMAT.Tests.Proxy
         internal ushort Port { get; }
         internal IReadOnlyCollection<string> Warnings => _warnings;
 
+        // The database that the capture records into; the capture owns it and disposes it.
+        internal IDatabase Database => _database;
+
         internal static async Task<LiveProxyCapture> StartAsync(
             X509Certificate2 certificate,
             Func<HttpMessageHandler> upstream = null)

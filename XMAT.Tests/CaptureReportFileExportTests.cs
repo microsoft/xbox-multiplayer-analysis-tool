@@ -397,6 +397,44 @@ namespace XMAT.Tests
             Assert.True(File.Exists(Path.Combine(output, "report", "record-ids.json")));
         }
 
+        [Fact]
+        public async Task AnalysisInterpretationIsAHashedBudgetedReportArtifact()
+        {
+            using var directory = new InvestigationDirectory();
+            var descriptor = new CaptureCompletedReportDescriptor(
+                Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(),
+                DateTimeOffset.UtcNow, DateTimeOffset.UtcNow, CaptureDataKind.WebProxy, new(), 6, 6,
+                null, null, null, []);
+            var report = new CaptureAnalysisReport(
+                descriptor,
+                new TraceAnalysisResult([]),
+                directory.Path,
+                [1, 2, 3, 4, 5, 6],
+                interpretation: AnalysisInterpretationTestData.ExpectedAll);
+            IReadOnlyList<CaptureReportArtifact> manifest = report.Manifest(1024 * 1024, default);
+            CaptureReportArtifact interpretation = Assert.Single(
+                manifest, artifact => artifact.RelativePath == "analysis-interpretation.js");
+            long total = manifest.Sum(artifact => artifact.Length);
+            Assert.Equal(
+                CaptureDataError.LimitExceeded,
+                (await Assert.ThrowsAsync<CaptureDataException>(() =>
+                    report.CreateFilesAsync(total - 1, default))).Error);
+
+            await using ICaptureReportFiles files = await report.CreateFilesAsync(total, default);
+            string script = File.ReadAllText(Path.Join(files.SourceDirectory, interpretation.RelativePath));
+            Assert.Equal(
+                Encoding.UTF8.GetString(
+                    XMAT.Operations.Analysis.CaptureAnalysisInterpretationBuilder.ReportScript(
+                        AnalysisInterpretationTestData.ExpectedAll)),
+                script);
+            Assert.StartsWith("var analysisInterpretation = ", script, StringComparison.Ordinal);
+            Assert.DoesNotContain(AnalysisInterpretationTestData.Secret, script, StringComparison.Ordinal);
+            Assert.Equal(
+                interpretation.Sha256,
+                Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(
+                    Path.Join(files.SourceDirectory, interpretation.RelativePath)))));
+        }
+
         private static bool IsStaging(string path) => Path.GetFileName(path).StartsWith(AnalysisReportExporter.StagingDirectoryPrefix, StringComparison.Ordinal);
     }
 

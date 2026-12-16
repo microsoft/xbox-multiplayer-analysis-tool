@@ -122,6 +122,7 @@ namespace XMAT.AgentAccess
                             result.CaptureId,
                             result.CaptureEpoch,
                             result.SnapshotKind,
+                            result.AnalysisInterpretation,
                             reportId = result.Report?.Id,
                             reportDocumentCount = result.Report?.Documents.Count ?? 0
                         });

@@ -158,7 +158,7 @@ What a state means to the person looking at it sets how XMAT shows it, the same 
 | Needs attention | Amber, with a warning sign | 4xx, a device whose proxy setting can't be read |
 | Live | The recording dot and Capturing, and the dot in the capture's tab | A running capture or trace |
 | Working | What's happening, in words, without color | A trace connecting, starting, stopping, downloading or disconnecting, a response still streaming |
-| Routine | No color | 2xx, 3xx, a request without a status yet, an idle capture, a proxy set as expected |
+| Routine | No color | 2xx, 3xx, a request without a status yet, an idle capture, a proxy set as expected, what XMAT did in the server's place |
 
 In charts, where color is the data, each status class has a fill of its own: 2xx green, 3xx blue, 4xx amber, 5xx red
 and no status gray. A request without a status is routine until the proxy records the requests that fail; until then
@@ -171,6 +171,14 @@ code and what a problem or a warning means. A problem's or a warning's row also 
 wash, and the icon and words carry the meaning. While a response is still streaming, its status cell says
 **Streaming** in secondary text and shows the code once the response ends. The original look keeps its whole-row
 colors.
+
+What XMAT did in the server's place (`ResponseInterventionKind`), such as an AutoResponder mock or a dropped
+connection, follows the code as a short label in both looks: in secondary text in the new look, and in the row's text
+in the original look. It is routine, so the code keeps its own meaning: a mock's 503 is still a problem. The label
+takes the room the code leaves and shortens first, so the code always shows whole, and the tooltip and screen
+readers' help text say in full what XMAT did. A request without a recorded intervention shows nothing beside its
+code; one whose capture doesn't record it shows no label either, but its tooltip and help text say so. Screen readers
+hear the code first, then the label, named as XMAT's. An analysis report's request rows show the same label.
 
 - **STATUS-1** Every state XMAT shows has one meaning, set in `StatusMeanings`. A state gets its meaning there before
   a view shows it; one without a meaning throws.

@@ -12,10 +12,10 @@
         <DataTemplate x:Key="StateTemplate">
             <Grid Margin="0,0,0,6">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="112"/>
+                    <ColumnDefinition Width="Auto" MinWidth="112" SharedSizeGroup="State"/>
                     <ColumnDefinition Width="Auto"/>
                 </Grid.ColumnDefinitions>
-                <TextBlock Text="{Binding State}"/>
+                <TextBlock Text="{Binding State}" Margin="0,0,8,0"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal">
                     <Path x:Name="Icon" Width="12" Height="12" Margin="0,0,6,0" VerticalAlignment="Center" Stretch="Uniform"
                           Visibility="Collapsed"/>
@@ -66,10 +66,22 @@
             <ds:StoryExample Caption="Routine">
                 <app:StatusText Status="200"/>
             </ds:StoryExample>
+            <ds:StoryExample Caption="What XMAT did in the server's place: a routine label after the code, here a mock">
+                <app:StatusText Status="200" Intervention="AutoResponder"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="A mock's code keeps its own meaning">
+                <app:StatusText Status="503" Intervention="AutoResponder"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="No response at all: the label alone, here a dropped connection">
+                <app:StatusText Intervention="AutoResponderDrop"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="In a tight column the label trims first, never the code">
+                <app:StatusText Status="503" Intervention="BreakpointLimit" Width="64" HorizontalAlignment="Left"/>
+            </ds:StoryExample>
         </ds:StorySection>
 
         <ds:StorySection x:Name="StatesSection" Title="States" StyleName="StatusMeanings.Of"
-                         Description="The meaning of every state XMAT shows, read from StatusMeanings. A state gets its meaning there before any view shows it, or the design system tests fail. Until the proxy records the requests that fail, a request without a status is routine: it can't be told from one still waiting."/>
+                         Description="The meaning of every state XMAT shows, read from StatusMeanings. A state gets its meaning there before any view shows it, or the design system tests fail. Until the proxy records the requests that fail, a request without a status is routine: it can't be told from one still waiting. What XMAT did in the server's place is routine too: its label names it without color, and screen readers hear it after the code."/>
 
         <ds:StorySection x:Name="ChartsSection" Title="In charts" StyleName="StatusMeanings.ChartFill"
                          Description="In the timeline, the traffic overview and the column summaries, color is the data, so every status class has a fill of its own, and the bar or a legend names it."/>

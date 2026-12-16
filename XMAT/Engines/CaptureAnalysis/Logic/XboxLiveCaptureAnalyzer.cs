@@ -108,6 +108,10 @@ namespace XMAT.XboxLiveCaptureAnalysis
                     if (!result.Succeeded || result.Value?.Canonical == null)
                         return ECaptureAnalyzerResult.UnknownError;
                     canonical = Canonical(result.Value);
+                    await using var script = new FileStream(
+                        Path.Join(directory, CaptureAnalysisInterpretationBuilder.ReportScriptName),
+                        FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.Asynchronous);
+                    await script.WriteAsync(CaptureAnalysisInterpretationBuilder.ReportScript(canonical.Interpretation));
                 }
             }
             catch (AnalysisWorkLimitException) { return ECaptureAnalyzerResult.WorkLimit; }
@@ -175,6 +179,7 @@ namespace XMAT.XboxLiveCaptureAnalysis
             {
                 ProcessScope = value.ProcessScope,
                 IncludedKeys = value.IncludedKeys,
+                Interpretation = value.Canonical.Interpretation,
             };
 
         private static void WriteProcessScope(string directory, ProcessFilterSpec filter, ProcessFilterScope scope)

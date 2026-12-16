@@ -16,6 +16,79 @@ namespace XMAT.Tests.Cli
     public class XmatAnalyzeTests
     {
         [Fact]
+        public async Task Analyze_ReportsSelectedSessionCompositionAndCapturedElapsedQualification()
+        {
+            using var directory = new CliTestDirectory();
+            string input = AnalysisInterpretationTestData.WriteXmatcap(
+                directory.Root, "interpretation.xmatcap");
+
+            XmatRun run = await XmatProcess.RunAsync(
+                directory.Root, "analyze", input, "--out", "results");
+
+            CliAssert.ExitCode(0, run);
+            JsonElement stdout = run.Json();
+            JsonElement interpretation = stdout.GetProperty("analysisInterpretation");
+            Assert.Equal(
+                (6L, 5L, 1L, 2L, 1L, "none"),
+                (interpretation.GetProperty("selectedSessions").GetInt64(),
+                    interpretation.GetProperty("convertedSessions").GetInt64(),
+                    interpretation.GetProperty("skippedConversionSessions").GetInt64(),
+                    interpretation.GetProperty("managedObservationSessions").GetInt64(),
+                    interpretation.GetProperty("distinctManagedSendIds").GetInt64(),
+                    interpretation.GetProperty("interventionExclusion").GetString()));
+            JsonElement duration = interpretation.GetProperty("durationSamples");
+            Assert.Equal(
+                ("capturedElapsedTime", 5L, 1L),
+                (duration.GetProperty("meaning").GetString(), duration.GetProperty("measured").GetInt64(),
+                    duration.GetProperty("missingOrInvalid").GetInt64()));
+            Assert.Contains(
+                interpretation.GetProperty("byIntervention").EnumerateArray(),
+                count => count.GetProperty("kind").GetString() == "None" &&
+                    count.GetProperty("sessions").GetInt64() == 3);
+            Assert.Contains("not server latency", run.Stderr, StringComparison.Ordinal);
+            string summary = File.ReadAllText(Path.Join(directory.Root, "results", "summary.json"));
+            using var document = JsonDocument.Parse(summary);
+            Assert.Equal(
+                interpretation.GetRawText(),
+                document.RootElement.GetProperty("analysisInterpretation").GetRawText());
+            Assert.DoesNotContain(
+                AnalysisInterpretationTestData.Secret,
+                run.Stdout + run.Stderr + summary,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                AnalysisInterpretationTestData.RuleId.ToString("D"),
+                run.Stdout + run.Stderr + summary,
+                StringComparison.OrdinalIgnoreCase);
+        }
+
+        [Fact]
+        public async Task Analyze_NoSelectedSessionsReportsMeasuredZerosInsteadOfUnavailableInterpretation()
+        {
+            using var directory = new CliTestDirectory();
+            string input = AnalysisInterpretationTestData.WriteXmatcap(
+                directory.Root, "interpretation.xmatcap");
+
+            XmatRun run = await XmatProcess.RunAsync(
+                directory.Root, "analyze", input, "--out", "results", "--process", "nomatch.exe");
+
+            CliAssert.ExitCode(3, run);
+            JsonElement interpretation = run.Json().GetProperty("analysisInterpretation");
+            Assert.Equal(
+                (0L, 0L, 0L, 0L, 0L),
+                (interpretation.GetProperty("selectedSessions").GetInt64(),
+                    interpretation.GetProperty("convertedSessions").GetInt64(),
+                    interpretation.GetProperty("skippedConversionSessions").GetInt64(),
+                    interpretation.GetProperty("durationSamples").GetProperty("measured").GetInt64(),
+                    interpretation.GetProperty("durationSamples").GetProperty("missingOrInvalid").GetInt64()));
+            Assert.All(
+                interpretation.GetProperty("byIntervention").EnumerateArray(),
+                count => Assert.Equal(0, count.GetProperty("sessions").GetInt64()));
+            Assert.Contains("not server latency", run.Stderr, StringComparison.Ordinal);
+            Assert.Empty(run.Json().GetProperty("artifacts").EnumerateArray());
+            Assert.False(Directory.Exists(Path.Join(directory.Root, "results")));
+        }
+
+        [Fact]
         public async Task Analyze_Saz_PublishesADataFreeSummaryAndLeavesTheGuiAlone()
         {
             using var directory = new CliTestDirectory();

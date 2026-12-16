@@ -406,6 +406,16 @@ Capture failures use stable codes and never echo paths or values:
   service labels, ordinal device and console ids, the SHA-256 of the input and the validated `--process` and
   `--exclude-process` selectors. The input is never modified. An exported `FILE` holds the selected sessions
   themselves, so treat it like the capture it came from.
+- Once session selection completes, JSON output adds `analysisInterpretation` (including measured zero counts when the
+  selection is empty), a data-only composition of the selected stored sessions:
+  fixed intervention-kind counts (including distinct `None` and `Unknown`), actual converted/skipped counts, captured
+  elapsed-time sample counts and their intervention composition, and managed observation/distinct-send counts.
+  `interventionExclusion` is `none`: analysis does not exclude sessions based on intervention kind.
+  A measured zero is a real captured sample; missing or invalid timestamps are counted separately and never made zero.
+  When a selected SAZ session has no recorded response, analysis counts it as selected but skips service-call
+  conversion, just as for a native capture. Earlier versions could use a placeholder time and count an extra call,
+  so totals and findings for those archives can change.
+  Captured elapsed time can include local responses, configured delays and pauses and is **not server latency**.
 - `xmat replay` sends requests from a capture again, like Fiddler's Reissue, and `xmat compose` sends one new request,
   like Fiddler's Composer. Both send from this PC, the way the GUI's request composer does: directly, unless `--proxy`
 names an upstream proxy or `--managed-proxy` selects a running XMAT capture route, and never through the system's or
@@ -1011,11 +1021,16 @@ published. `analyze` publishes only when the run completes successfully: status 
 `--fail-on findings`; otherwise `artifacts` is empty. `replay` and `compose` publish once every request was sent,
 whatever the responses were (status `succeeded`, `mismatchFound` or `requestsFailed`). Once its command line is valid, `analyze` reports the effective input limits in `limits`, even when it fails,
 and its process selection in `processFilter`: `include` and `exclude` hold the validated `--process` and
-`--exclude-process` selectors (empty when none was given). Once xmat has read the sessions, `applied` is `true` and
+`--exclude-process` selectors (empty when none was given). `analysisInterpretation`, when available, has
+`selectedSessions`, `byIntervention`, `convertedSessions`, `skippedConversionSessions`, `durationSamples`
+(`meaning: capturedElapsedTime`, measured and missing/invalid counts with each intervention composition),
+`managedObservationSessions`, `distinctManagedSendIds` and `interventionExclusion: none`. Once xmat has read the
+sessions, `applied` is `true` and
 `counts` holds the sessions read (`total`), analyzed (`included`) and left out (`hidden`), and how many of them had no
 process information (`unknown`), with the same counts for each device in `devices`; before that, `applied` is `false`
 and `counts` is `null`. `summary.json` holds `schema` (`xmat-analysis/1`), `command`, `runId`, `version`, the same
-`input`, `limits`, `processFilter`, `devices` and `totals`, and the run's `warnings`. Instead of the analysis fields,
+`input`, `limits`, `processFilter`, `analysisInterpretation`, `devices` and `totals`, and the run's `warnings`.
+Instead of the analysis fields,
 `doctor` reports `target`, `checks` (each with its `id`, `status` and, when it failed, its `code`), `environment`
 (`framework`, the .NET runtime, and `architecture`, the process architecture such as `x64`) and `capabilities` (each
 with its `id`, `status` (`supported`, `planned`, `guiOnly` or `policyException`) and `slice`); `help` reports

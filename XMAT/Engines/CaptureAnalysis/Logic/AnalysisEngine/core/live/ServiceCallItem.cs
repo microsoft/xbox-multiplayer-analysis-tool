@@ -29,6 +29,10 @@ namespace CaptureAnalysisEngine
         public ulong ElapsedCallTimeMs { get; set; }
         public ulong ReqTimeUTC { get; set; }
         public string Method { get; set; }
+        // Captured calls use a fixed ResponseInterventionKind name, including Unknown. Synthesized telemetry has none.
+        internal string Intervention { get; set; }
+        // The shared interpretation's valid captured measurement. Rule timing keeps using ElapsedCallTimeMs unchanged.
+        internal ulong? CapturedElapsedTimeMs { get; set; }
         public string MultiplayerCorrelationId { get; set; }
         public string PlayerSessionId { get; set; }
         public string EventName { get; set; }
@@ -90,6 +94,7 @@ namespace CaptureAnalysisEngine
             ReqBodyHash = 0;
             BodyIdentity = null;
             ElapsedCallTimeMs = 0;
+            CapturedElapsedTimeMs = null;
             ReqTimeUTC = 0;
 
             IsShoulderTap = false;
@@ -118,6 +123,8 @@ namespace CaptureAnalysisEngine
             copy.ElapsedCallTimeMs = ElapsedCallTimeMs;
             copy.ReqTimeUTC = ReqTimeUTC;
             copy.Method = Method;
+            copy.Intervention = Intervention;
+            copy.CapturedElapsedTimeMs = CapturedElapsedTimeMs;
 
             // note: stuff filled in by ServiceCallData
             copy.m_xsapiMethods = m_xsapiMethods;
