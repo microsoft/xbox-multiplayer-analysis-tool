@@ -19,6 +19,122 @@
         </Setter>
     </Style>
 
+    <Style x:Key="CompactChoiceCardStyle" TargetType="local:ChoiceCard">
+        <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource BorderSubtleBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="8,4"/>
+        <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="local:ChoiceCard">
+                    <Grid>
+                        <Border x:Name="ChoiceRoot" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                SnapsToDevicePixels="True">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                    <Ellipse Stroke="{DynamicResource BorderStrongBrush}" StrokeThickness="1"/>
+                                    <Ellipse x:Name="ChoiceDot" Width="6" Height="6"
+                                             Fill="{DynamicResource AccentFillBrush}" Visibility="Collapsed"/>
+                                </Grid>
+                                <Grid x:Name="CompactBody" Grid.Column="1" Margin="8,0,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock x:Name="TitleText" Text="{TemplateBinding Title}"
+                                               VerticalAlignment="Center" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                    <ContentPresenter x:Name="Extra" Grid.Column="1" Margin="8,0,0,0"
+                                                      VerticalAlignment="Center"
+                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      KeyboardNavigation.TabNavigation="None"/>
+                                    <TextBlock x:Name="NoteText" Grid.Row="1" Grid.ColumnSpan="2"
+                                               Margin="0,4,0,0" Text="{TemplateBinding Note}"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="SelectedEdge" Margin="1" BorderThickness="1"
+                                CornerRadius="3" BorderBrush="{DynamicResource AccentBrush}"
+                                Visibility="Collapsed" IsHitTestVisible="False"
+                                SnapsToDevicePixels="True"/>
+                        <Border x:Name="HoverOutline" BorderThickness="1"
+                                CornerRadius="{DynamicResource ControlCornerRadius}"
+                                BorderBrush="{DynamicResource HoverOutlineBrush}"
+                                Visibility="Collapsed" IsHitTestVisible="False"/>
+                        <Border x:Name="FocusEdge" Margin="2" BorderThickness="2"
+                                CornerRadius="2" BorderBrush="{DynamicResource TextPrimaryBrush}"
+                                Visibility="Collapsed" IsHitTestVisible="False"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="Orientation" Value="Vertical">
+                            <Setter TargetName="TitleText" Property="Grid.ColumnSpan" Value="2"/>
+                            <Setter TargetName="TitleText" Property="TextWrapping" Value="Wrap"/>
+                            <Setter TargetName="Extra" Property="Grid.Row" Value="1"/>
+                            <Setter TargetName="Extra" Property="Grid.Column" Value="0"/>
+                            <Setter TargetName="Extra" Property="Grid.ColumnSpan" Value="2"/>
+                            <Setter TargetName="Extra" Property="Margin" Value="0,4,0,0"/>
+                            <Setter TargetName="NoteText" Property="Grid.Row" Value="2"/>
+                        </Trigger>
+                        <Trigger Property="HasContent" Value="False">
+                            <Setter TargetName="Extra" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="Note" Value="{x:Null}">
+                            <Setter TargetName="NoteText" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="Note" Value="">
+                            <Setter TargetName="NoteText" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="ChoiceRoot" Property="BorderBrush"
+                                    Value="{DynamicResource BorderHoverBrush}"/>
+                            <Setter TargetName="HoverOutline" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="FocusEdge" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="ChoiceRoot" Property="Background"
+                                    Value="{DynamicResource SurfaceSelectedBrush}"/>
+                            <Setter TargetName="ChoiceRoot" Property="BorderBrush"
+                                    Value="{DynamicResource AccentBrush}"/>
+                            <Setter TargetName="ChoiceDot" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="SelectedEdge" Property="Visibility" Value="Visible"/>
+                            <Setter TargetName="Extra" Property="KeyboardNavigation.TabNavigation" Value="Continue"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter TargetName="ChoiceRoot" Property="Background"
+                                    Value="{DynamicResource SurfaceWellBrush}"/>
+                            <Setter TargetName="TitleText" Property="Foreground"
+                                    Value="{DynamicResource TextDisabledBrush}"/>
+                            <Setter TargetName="NoteText" Property="Foreground"
+                                    Value="{DynamicResource TextDisabledBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <!-- The picture is above the text, or beside it with Orientation="Horizontal". A card with a note keeps its
          description in the text color, so the note, in the secondary color, reads as the detail; without one, the
          description is secondary. Content shows 8px under the text from the start; Tab reaches it once the card is

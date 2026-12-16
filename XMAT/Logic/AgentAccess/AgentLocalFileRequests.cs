@@ -30,9 +30,15 @@ namespace XMAT.AgentAccess
             { throw new AgentAccessException(AgentAccessError.QueryTimeout); }
         }
 
+        internal static Task<InputFileDescriptor> InputAsync(
+            AgentRuntime runtime, AgentSession session, ICaptureFileInputs inputs,
+            string path, CaptureInputKind kind, CancellationToken cancellationToken) =>
+            InputAsync(runtime, session, inputs, path, kind, long.MaxValue, cancellationToken);
+
+        // As InputAsync, with the input also limited to maximumBytes, which applies before the input is hashed.
         internal static async Task<InputFileDescriptor> InputAsync(
             AgentRuntime runtime, AgentSession session, ICaptureFileInputs inputs,
-            string path, CaptureInputKind kind, CancellationToken cancellationToken)
+            string path, CaptureInputKind kind, long maximumBytes, CancellationToken cancellationToken)
         {
             runtime.Demand(session, Array.Empty<AgentPermission>());
             if (inputs == null)
@@ -43,13 +49,14 @@ namespace XMAT.AgentAccess
                 CaptureInputKind.CaptureDatabase => ".xmatcap",
                 CaptureInputKind.FiddlerSaz => ".saz",
                 CaptureInputKind.NetworkTraceEtl => ".etl",
+                CaptureInputKind.ReplaySummary => ".json",
                 _ => throw new AgentAccessException(AgentAccessError.InvalidRequest)
             });
             var limits = runtime.GetResponseLimits(session);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(TimeSpan.FromSeconds(limits.QueryTimeoutSeconds));
             try
-            { return await inputs.RegisterAsync(path, limits.MaximumQueryResultBytes, timeout.Token); }
+            { return await inputs.RegisterAsync(path, Math.Min(maximumBytes, limits.MaximumQueryResultBytes), timeout.Token); }
             catch (CaptureFileException exception) { throw AgentFileErrors.Translate(exception); }
             catch (QueryException) { throw new AgentAccessException(AgentAccessError.LimitExceeded); }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)

@@ -36,6 +36,9 @@ namespace XMAT.WebServiceCapture
         // The exact bytes that SetBodyBytes gave, shared rather than copied, so one large body can serve many drafts.
         private byte[] _sharedBody;
 
+        // Whether the body is held as the exact bytes that SetBodyBytes gave, rather than as text or Base64 in BodyText.
+        internal bool HasBodyBytes => _sharedBody != null;
+
         internal string Method { get; set; } = "GET";
         internal string Url { get; set; } = "";
         internal string HeadersText { get; set; } = "";

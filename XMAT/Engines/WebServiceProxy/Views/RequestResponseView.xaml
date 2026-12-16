@@ -11,7 +11,8 @@
     <DockPanel Background="{DynamicResource SurfacePanelBrush}">
         <!-- The title's details sit at its right when they fit, and wrap below it when the pane is narrow. -->
         <app:ReflowPanel DockPanel.Dock="Top" Margin="{DynamicResource HeadingBottomSpacing}"
-                         Spacing="{app:Look New=16, Original=0}" StackedSpacing="2">
+                         Spacing="{app:Look NewToken=SpaceL, Original=0}"
+                         StackedSpacing="{app:Look NewToken=SpaceXS, Original=2}">
             <TextBlock Style="{DynamicResource SectionTitleStyle}" MinHeight="{app:Look New=20, Original=24}"
                        Padding="{app:Look New='0', Original='10,0,0,0'}"
                        VerticalAlignment="Center" Text="{Binding Title, FallbackValue=Request}"/>
@@ -30,12 +31,19 @@
                             <!-- The trailers that followed the body, under the headers; hidden without any
                                  (RequestResponseView.xaml.cs). -->
                             <TextBox x:Name="TrailersText" DockPanel.Dock="Bottom" Style="{DynamicResource InspectorTextBoxStyle}"
-                                     IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" Visibility="Collapsed"
+                                     IsReadOnly="True" TextWrapping="Wrap" FontFamily="{DynamicResource CodeFontFamily}"
+                                     Visibility="Collapsed"
+                                     AutomationProperties.Name="{Binding Text, ElementName=TrailersLabel}"
                                      Text="{Binding Trailers, Mode=OneWay, TargetNullValue=''}"/>
-                            <TextBlock x:Name="TrailersLabel" DockPanel.Dock="Bottom" Margin="0,8,0,2"
+                            <TextBlock x:Name="TrailersLabel" DockPanel.Dock="Bottom"
+                                       Margin="{app:Look NewToken='0,SpaceS,0,SpaceXS', Original='0,8,0,2'}"
                                        FontWeight="{app:Look New=SemiBold, Original=Bold}" Text="Trailers"
                                        Visibility="{Binding Visibility, ElementName=TrailersText}"/>
-                            <TextBox Style="{DynamicResource InspectorTextBoxStyle}" IsReadOnly="True" TextWrapping="Wrap" FontFamily="Consolas" ScrollViewer.CanContentScroll="True" Text="{Binding FirstLineAndHeaders, Mode=OneWay}"/>
+                            <TextBox x:Name="HeadersTextBox" Style="{DynamicResource InspectorTextBoxStyle}"
+                                     IsReadOnly="True" TextWrapping="Wrap" FontFamily="{DynamicResource CodeFontFamily}"
+                                     ScrollViewer.CanContentScroll="True"
+                                     AutomationProperties.Name="{Binding Header, ElementName=HeadersTab}"
+                                     Text="{Binding FirstLineAndHeaders, Mode=OneWay}"/>
                         </DockPanel>
                     </ScrollViewer>
                 </ContentControl>
@@ -45,10 +53,11 @@
             <TabItem x:Name="BodyTab" Header="Body" Style="{DynamicResource FormatTabItemStyle}">
                 <ContentControl Style="{DynamicResource RecessedSurfaceStyle}">
                     <DockPanel>
-                        <TextBlock x:Name="BodyMessage" DockPanel.Dock="Top" Margin="4,2" TextWrapping="Wrap" FontStyle="Italic"
-                                   Visibility="Collapsed"/>
+                        <TextBlock x:Name="BodyMessage" DockPanel.Dock="Top" Margin="{app:Look NewToken=SpaceXS, Original='4,2'}"
+                                   TextWrapping="Wrap" FontStyle="Italic" Visibility="Collapsed"/>
                         <TextBox x:Name="BodyTextBox" Style="{DynamicResource InspectorTextBoxStyle}" IsReadOnly="True"
-                                 TextWrapping="NoWrap" FontFamily="Consolas"
+                                 TextWrapping="NoWrap" FontFamily="{DynamicResource CodeFontFamily}"
+                                 AutomationProperties.Name="{Binding Header, ElementName=BodyTab}"
                                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
                     </DockPanel>
                 </ContentControl>
@@ -56,8 +65,8 @@
             <TabItem x:Name="JsonTab" Header="JSON" Style="{DynamicResource FormatTabItemStyle}">
                 <ContentControl Style="{DynamicResource RecessedSurfaceStyle}">
                     <DockPanel>
-                        <TextBlock x:Name="JsonMessage" DockPanel.Dock="Top" Margin="4,2" TextWrapping="Wrap" FontStyle="Italic"
-                                   Visibility="Collapsed"/>
+                        <TextBlock x:Name="JsonMessage" DockPanel.Dock="Top" Margin="{app:Look NewToken=SpaceXS, Original='4,2'}"
+                                   TextWrapping="Wrap" FontStyle="Italic" Visibility="Collapsed"/>
                         <TreeView x:Name="JsonTree" Style="{DynamicResource InspectorTreeViewStyle}"
                                   VirtualizingPanel.IsVirtualizing="True">
                             <TreeView.ItemTemplate>

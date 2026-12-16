@@ -14,7 +14,8 @@ namespace XMAT.Tests
     {
         private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-        public static TheoryData<string> Texts => new()
+        // UTF-16 code units keep lone surrogates distinct when xUnit serializes the theory data.
+        public static TheoryData<int[]> Texts => new(new[]
         {
             string.Empty,
             "a",
@@ -34,7 +35,7 @@ namespace XMAT.Tests
             "\uD83D\uD83D\uDE00",
             "\uDE00\uD83D",
             "\U0001F600\uDE00",
-        };
+        }.Select(text => text.Select(character => (int)character).ToArray()));
 
         public static TheoryData<string> Base64Texts => new()
         {
@@ -67,8 +68,9 @@ namespace XMAT.Tests
 
         [Theory]
         [MemberData(nameof(Texts))]
-        public void TryCountBody_AgreesWithGetBodyLength_AndTheExactBytes_AtEverySliceBoundary(string text)
+        public void TryCountBody_AgreesWithGetBodyLength_AndTheExactBytes_AtEverySliceBoundary(int[] codeUnits)
         {
+            string text = new(codeUnits.Select(value => (char)value).ToArray());
             var draft = new RequestReplayDraft { BodyText = text, BodyIsBase64 = false };
             long? whole = LengthOrNull(draft);
             byte[] bytes = BytesOrNull(() => StrictUtf8.GetBytes(text));

@@ -658,8 +658,10 @@ stored text an older XMAT may have changed. For its requests, **Edit and resend*
 sent. Create a marked copy with `xmat mark-capture-text`, open that copy, and use its
 requests instead.
 
-Requests are sent directly from this PC, unless you select **Upstream proxy** (see
-below), bypassing system proxies and capture scripts. HTTPS certificates are validated,
+The composer starts with **Direct**, which sends from this PC while bypassing system
+proxies and capture scripts. Its always-visible route row can instead select an
+**Explicit proxy** or a **Running XMAT capture**. HTTPS certificates are validated where
+the selected route supports HTTPS,
 redirects are not followed unless you select **Follow same-origin redirects** (see
 below), and response cookies are not reused. **Captured headers, including credentials,
 are sent to the edited URL.** Host and Content-Length are regenerated, and
@@ -714,8 +716,67 @@ it may already have reached the server, and the status line says so. While a rep
 analysis, or a capture file operation such as an import runs, the composer does not
 send and says so; send again when it has finished.
 
+### Review before send
+
+**Review before send** checks the request as **Send** does, then always asks one
+question about what XMAT would send before it sends anything, even for a GET that
+**Send** would send without asking. Use any of these:
+
+- Click the arrow beside **Send** (**Send options**) and select **Review before send**.
+- Hold **Shift** while activating **Send** (mouse or keyboard).
+- Press **Ctrl+Shift+Enter** anywhere in the composer. While an input method is still
+  composing text in an editor, the editor keeps those keys; press them again once the
+  text is entered.
+
+The question describes the request as XMAT checked it, not the composer's fields as
+they are now: the method and the URL, shortened when long and with any character
+that could hide or reorder text shown as `\uXXXX`, and, for a URL with `#`, its
+numbers and how many requests it sends; that the request may change or delete server
+data, and that it would send its supplied headers and body to a different origin,
+each only when that applies; the route, which is **Direct**, the endpoint of **Connect
+to another endpoint**, the explicit proxy, or the running capture selected when you
+started; the HTTP version and whether redirects are followed; the client certificate
+or Windows authentication and the one origin that may use it; how the body is made (a
+form from **Build form**, bytes held as loaded, decoded Base64, or text) and its exact
+size in bytes, 0 included, or that there is no body; and the timeout and the response
+limit of each request. It never lists the headers or shows the body. In Raw mode it
+is the question that Raw mode always asks, with the timeout and the response limit
+added. A request that needs your permission is still asked only once: this question
+is also its confirmation.
+
+In the New-look dialog, **Send request** (or **Send requests**) sends the checked
+plan; **Cancel** is the default, and **Esc** or closing the question cancels. With
+**New look** off, or when XMAT falls back to a Windows message box, choose **Yes** to
+send or **No** to decline; **No** is the default. That native Yes/No question requires
+an answer rather than offering the New-look dismissal behavior. Declining leaves the
+request in the composer as it was, and changes made in the composer while it checks
+the request or asks change nothing in what is sent. If the selected running capture
+stops or restarts before the request is sent, nothing is sent, and XMAT does not fall
+back to **Direct**. Closing the composer while it checks the request sends nothing and
+asks nothing; a composer that closes keeps nothing of a request that you did not save.
+
+**Send** itself works as before. Plain **Enter** keeps the focused control's normal
+behavior. This adds no unmodified composer-wide Send shortcut.
+
+Review before send is not an in-flight breakpoint. It asks once, before XMAT sends
+anything, and changes nothing once the request is on its way; to pause traffic of a
+running capture, see [Breakpoints](#breakpoints).
+
 ### Composer options
 
+- **Send route** is **Direct** by default. **Explicit proxy** sends through the HTTP
+  proxy entered on its compact row. **Running XMAT capture** selects one exact current capture
+  run and sends through its private in-process route; see
+  [Send through a running capture](#send-through-a-running-capture). Focusing a route's
+  field selects that route. Opening a request, loading History or dropping another
+  request resets the route to Direct; changing only the route still counts as an edit
+  when XMAT asks before replacement. The three route rows stay visible before the
+  advanced transport options. At constrained sizes the request editor scrolls vertically,
+  while the headers and body keep usable editor floors and their own content scrolling.
+  Long capture labels are ellipsized in the closed picker; its tooltip and each popup
+  item's tooltip keep the complete displayed label and availability reason. At large
+  text sizes, notices, warnings and status details keep their full text in bounded,
+  independently scrollable regions, and the footer keeps its send actions right-aligned.
 - **Follow same-origin redirects, at most** *N* is off by default; *N* is 1 to 10, and
   10 at first. XMAT follows a redirect only to the scheme, host, and port that the
   request was sent to, and never from HTTPS to HTTP, so captured headers and the body
@@ -743,9 +804,9 @@ send and says so; send again when it has finished.
   DNS or a proxy, and redirects followed within the URL's origin go to the same
   endpoint. Sending needs your confirmation, which names the URL's origin and the
   endpoint, together with any other confirmation that the send needs.
-- **Upstream proxy** is off by default. It sends every request, and every redirect
+- **Explicit proxy** is off by default. It sends every request, and every redirect
   followed, through an HTTP proxy that you enter, as Fiddler's gateway does; see
-  [Send through an upstream proxy](#send-through-an-upstream-proxy).
+  [Send through an explicit proxy](#send-through-an-explicit-proxy).
 - **Client certificate** is off by default. It offers a certificate from your Personal
   certificate store to a server of the request's origin that asks for one; see
   [Send a client certificate](#send-a-client-certificate).
@@ -756,13 +817,13 @@ send and says so; send again when it has finished.
   request as the exact bytes that you prepare, and **Edit as parsed (normalized)...**
   switches it back; see [Raw mode (prepared bytes)](#raw-mode-prepared-bytes). In Raw
   mode, **HTTP version** shows **HTTP/1.1 only**, and **Follow same-origin redirects**,
-  **Upstream proxy**, **Client certificate**, and **Automatically authenticate with
+  **Explicit proxy**, **Client certificate**, and **Automatically authenticate with
   Windows** stay off and cannot be selected.
 
 The options are fixed when you confirm or start a send: changing them while it runs, or
 while XMAT asks you about it, changes nothing for that send. In the **XMAT Replays**
 tab, a request sent with an HTTP version other than **Automatic**, with **Connect to
-another endpoint**, with **Upstream proxy**, with **Client certificate**, or with
+another endpoint**, with **Explicit proxy**, with **Client certificate**, or with
 **Automatically authenticate with Windows** has a note that says so, without the
 endpoint, the proxy, or the certificate, with the HTTP version requested and the one
 used. The note is kept in memory only.
@@ -770,11 +831,11 @@ used. The note is kept in memory only.
 Fiddler's control headers `Fiddler-Host`, `X-OverrideHost`, `X-IgnoreCertCNMismatch`,
 and `X-OverrideGateway` are not applied, and XMAT does not send a request that has one:
 in the composer, delete it from the headers. Use **Connect to another endpoint** to send
-to another address, and **Upstream proxy** to send through a proxy.
+to another address, and **Explicit proxy** to send through a proxy.
 
-### Send through an upstream proxy
+### Send through an explicit proxy
 
-**Upstream proxy** sends every request of a send, and every redirect followed, through
+**Explicit proxy** sends every request of a send, and every redirect followed, through
 the HTTP proxy that you enter, as Fiddler's gateway does: an `http://` request goes to
 the proxy whole, and an `https://` one through a `CONNECT` tunnel, with TLS to the
 server inside it. XMAT never sends such a request directly instead, never through the
@@ -812,17 +873,38 @@ be used together, since the proxy chooses where it connects.
   line says what failed in its own words, never with the error message of the proxy or
   of Windows, which can name the proxy.
 - **Never kept.** Dragging a request into the composer, **Open request**, and **Load**
-  turn **Upstream proxy** off and clear its proxy, so they ask first when you have
+  turn **Explicit proxy** off and clear its proxy, so they ask first when you have
   changed it. Request files, the history, and the **XMAT Replays** tab never keep the
   proxy. **Copy as cURL** and **Save as cURL script** are not available with it, since
   curl would send the request directly.
 
-### Send through a running capture from the command line
+### Send through a running capture
 
-The composer sends directly, or through the proxy that you enter in **Upstream proxy**. To
-send a request through a capture that XMAT is running, so that the capture's scripts,
-rules, recording, and shaping apply to it, use `xmat replay` or `xmat compose` with
-`--managed-proxy` (see [the command line](cli.md#analyze-and-export)).
+In the composer, select **Running XMAT capture**, then the exact running capture. In a
+connections list, **Replay > Reissue through capture** selects the destination first and
+then offers Reissue, Reissue unconditionally, Reissue and verify, and every
+Reissue several times count. Existing Replay commands remain Direct. The original
+selection is copied before sending, so replaying through the source capture adds new
+sessions without recursively adding them to the batch. Rows of **XMAT Replays** can be
+sources but that tab is never a destination.
+
+The question is separate from generic proxy consent:
+
+> Send through [capture]? Its scripts, rules and capture/export can see your request,
+> including supplied credentials and body.
+
+The selected capture/run is acquired before checking and held through that one question
+and execution. If acquisition or admission finds a stale run, or the route ends while
+the run is prepared or sent, XMAT reports **The selected capture run is no longer
+available. No direct fallback was used.** Cancelling still reports cancellation, and a
+timeout still reports a timeout. It never silently selects a replacement with the same
+name or port. If the selected capture has no free managed replay connection, XMAT asks
+again for about one second; if none becomes free, that request is not sent and there is
+no direct fallback. If that happens on a redirect hop, earlier hops may already have
+reached the server.
+
+The command line selects the same kind of route with `xmat replay` or `xmat compose`
+and `--managed-proxy ID --allow-managed-proxy` (see [the command line](cli.md)).
 
 **Managed replay** (`--managed-proxy ID --allow-managed-proxy`) selects an already-running
 XMAT capture listed by `xmat replay-routes`. It currently supports parsed HTTP/1.1 requests
@@ -852,20 +934,26 @@ you control.
   Detected`. A request that the capture refuses before its scripts run, such as a
   CONNECT or an upgrade, gets no session. Exported archives, sanitized ones included,
   flag each such session `x-xmat-managed-replay`.
-- **Not yet supported:** sending through a running capture from the composer; pausing a
-  composed or reissued request once to edit it before it is sent (Fiddler's
+- **Not yet supported:** pausing a composed or reissued request once to edit it before
+  it is sent (Fiddler's
   Shift+Execute and Reissue and Edit); sending or releasing requests through Agent
   Access; HTTPS; HTTP/2 and HTTP/3; CONNECT and protocol upgrades such as WebSocket; Raw
   mode; **Connect to another endpoint**; client certificates; and Windows
   authentication. Agent Access exposes observation, not stream-opening, sending or
   release authority.
 
+Through a running capture, HTTP/2 only, Raw mode, **Connect to another endpoint**, client
+certificates and Windows authentication are visibly unavailable. The URL is never
+rewritten to make it eligible. cURL export refuses this route rather than translating it
+to `--proxy`. **Cancel request** and **Cancel replay** cancel waiting but cannot undo an
+origin request.
+
 **Generic `--proxy URL --allow-proxy` is different.** It connects to a network proxy over
 TCP and provides no XMAT capture/run binding. Pointing it at XMAT does not turn it into
 managed replay. It still does not fall back to direct on failure. For HTTPS, an
 intercepting proxy controls the subsequent origin connection; XMAT's live proxy currently
 accepts origin certificates without validation. Direct replay's TLS assurances therefore
-do not apply end-to-end through that interception. The composer's **Upstream proxy**
+do not apply end-to-end through that interception. The composer's **Explicit proxy**
 works the same way.
 
 ### Send a client certificate
@@ -899,7 +987,7 @@ accepts for the origin, and identifies the user to that server.
   connection checks the server again. With **Follow same-origin redirects**, redirects
   are followed within that origin only.
 - **What is refused.** Before anything is asked or sent: an `http://` URL, a URL that is
-  not a supported HTTPS origin, and **Upstream proxy**, since a client certificate is
+  not a supported HTTPS origin, and **Explicit proxy**, since a client certificate is
   never sent through a proxy. Then, when you send, before anything is sent: a
   certificate that is no longer in your Personal store or is there more than once, that
   is a certificate authority's, that is not valid for client authentication or digital
@@ -949,7 +1037,7 @@ steer the Kerberos service name through CNAMEs, while HTTPS still proves the hos
   are followed within that origin only. With **Automatic**, the send asks for exactly
   HTTP/1.1, and the **XMAT Replays** tab notes **HTTP/1.1 only** as the version
   requested; the **HTTP version** that you chose stays as it is.
-- **What is refused.** Before anything is asked or sent: **Upstream proxy**, **Connect
+- **What is refused.** Before anything is asked or sent: **Explicit proxy**, **Connect
   to another endpoint**, an `http://` URL, a URL that is not a supported HTTPS origin,
   **HTTP/2 only**, and a request that includes its own `Authorization` header, even an
   empty one. The status line says why; `xmat` gives the same refusals as codes (see
@@ -996,7 +1084,7 @@ sent, sends nothing that breaks one, and adds no field and changes none.
   version** returns to the choice for Parsed mode.
 - **When switching is refused.** A request stays in Parsed mode while a part that a
   request file left out is not supplied, with a numbered URL, and with **HTTP/2 only**,
-  **Follow same-origin redirects**, **Upstream proxy**, **Client certificate**, or
+  **Follow same-origin redirects**, **Explicit proxy**, **Client certificate**, or
   **Automatically authenticate with Windows**. Its URL must be an absolute HTTP or
   HTTPS URL of at most 65,536 characters, without a user name or fragment, whose host
   is a DNS name or a whole IP address and whose port is decimal; its method a single
@@ -1120,7 +1208,7 @@ script can use them.
   exactly; with **Automatic**, curl chooses the version itself.
 - **When they are not available.** In Raw mode, while a part that a request file left
   out is not supplied, for a numbered URL (see below), and with **Follow same-origin
-  redirects**, **HTTP/2 only**, **Connect to another endpoint**, **Upstream proxy**,
+  redirects**, **HTTP/2 only**, **Connect to another endpoint**, **Explicit proxy**,
   **Client certificate**, or **Automatically authenticate with Windows**: each button
   says why. A request with a Fiddler control header, a HEAD request with a body, a URL
   to an IPv6 address with a zone, or a URL and headers too long for one command line
@@ -1243,8 +1331,8 @@ request always counts as edited, and the dropped request loads in Parsed mode. A
 keeps the **HTTP version**, **Connect to another endpoint**, and **Follow same-origin
 redirects** as they are, so changing only those asks nothing here; opening a request
 file or loading a request from history still asks about them, since both reset them. A
-drop turns **Upstream proxy**, **Client certificate**, and **Automatically authenticate
-with Windows** off, clearing the proxy and the certificate chosen, as both of those do,
+drop resets the route to **Direct** and turns **Client certificate** and **Automatically authenticate
+with Windows** off, clearing the proxy, selected capture and certificate, as both of those do,
 so it asks first when you have changed any of these options. Only requests dragged from
 XMAT can be dropped; text, links, and files are refused, and nothing can be dropped
 while the composer sends or reads a file.
@@ -1267,7 +1355,7 @@ that view can differ from the bytes that XMAT prepared.
 - **Load** loads the request in place of the request in the editors, as **Edit and
   resend** would, clears the previous response, and sends nothing. It resets the
   transport options: **HTTP version** to **Automatic**, **Connect to another endpoint**
-  off, without an endpoint, **Upstream proxy** off, without a proxy, **Client
+  off, without an endpoint, the route to **Direct**, without a proxy or capture, **Client
   certificate** off, without a certificate, **Automatically authenticate with Windows**
   off, and **Follow same-origin redirects** off, with *N* back to 10; **Inspect
   session** stays as it is.
@@ -1296,7 +1384,7 @@ no permission: sending the request, and exporting it for curl, ask as they alway
 sending it, and **Open request** opens one in place of the request in the editors. A
 request file is JSON in XMAT's `xmat-request/1` format; XMAT suggests the extension
 `.xmat-request.json`. It holds one request and its **HTTP version**, and never **Connect
-to another endpoint**, **Upstream proxy**, **Client certificate**, **Automatically
+to another endpoint**, **Explicit proxy**, **Client certificate**, **Automatically
 authenticate with Windows**, **Follow same-origin redirects**, a range for a numbered
 URL, or any permission. It never holds raw text either: **Save request as** is not
 available in Raw mode, so edit the request as parsed to save it.
@@ -1334,7 +1422,7 @@ available in Raw mode, so edit the request as parsed to save it.
   changes: a file that cannot be read, is larger than 96 MiB, or is not a valid request
   file leaves the request as it was. So does **Cancel request**, even if the file was
   read by then, and nothing is asked. Opening sets the **HTTP version** from the file,
-  turns off **Connect to another endpoint**, clearing its endpoint, **Upstream proxy**,
+  turns off **Connect to another endpoint**, clearing its endpoint, **Explicit proxy**,
   clearing its proxy, **Client certificate**, clearing the certificate chosen,
   **Automatically authenticate with Windows**, and **Follow same-origin redirects**,
   with *N* back to 10, clears the previous response,
@@ -1385,7 +1473,20 @@ Right-click a request, or one of several selected requests, and open **Replay**:
   body is compared, whatever its headers say.
 - **Reissue several times** sends the selected requests 2 to 100 times, all of them in
   turn before the next round.
+- **Reissue through capture** chooses an eligible running capture first, then exposes
+  the same four variants and repeat counts. One confirmation covers the frozen batch.
 - **Cancel replay** stops a replay that is running.
+
+In the capture list, **R** reissues the selected requests directly, in the list's order,
+as **Reissue** does, and **Shift+R** opens the **Reissue several times** counts for them.
+Opening the counts sends nothing; choosing one sends as that menu item does, and **Esc**
+closes them. Either key asks the menu's question when the menu would ask one. The keys
+work only in the list itself, not in its search box, filters or other controls. Holding
+**R** reissues once. The keys do nothing while a character is still being composed, or
+whenever the menu's items are unavailable, such as while a replay is being prepared or
+runs, or when no selected request can be replayed. The menu shows the keys on **Reissue**
+and **Reissue several times**: beside them, or under them with **New look** on.
+**Reissue through capture** has no keys.
 
 Replays are sent the way the composer sends requests. Methods other than exactly GET,
 HEAD, and OPTIONS, in capitals, need confirmation, which states how many requests the
@@ -1414,7 +1515,13 @@ Each request that was sent appears in the read-only **XMAT Replays** tab, with i
 response, or without one when the request failed or timed out. **Replay of** in the
 request details shows where it comes from: the tab and request number of the captured
 request, or that the request was composed from scratch. This link is kept in memory
-only. You can inspect and analyze replays like captured traffic, and edit and resend
+only. A managed logical row also keeps, in memory, its destination capture/run, send
+correlation and typed refusal, with a configuration note such as **Route: capture
+Local test**. The physical rows in the destination capture persist their managed
+send/hop IDs through native and Fiddler-archive saves; the logical Replays row's
+destination/link does not. Reopening a save therefore does not reconstruct or
+deduplicate logical and physical records, and XMAT never guesses correlation from
+names, URLs or timestamps. You can inspect and analyze replays like captured traffic, and edit and resend
 them. Each row's `Host` header, host, and port are the ones that XMAT sent, in ASCII:
 an international host name in its IDN (punycode) form, such as `xn--bcher-kva.example`,
 an IPv6 address in brackets without its zone, and the port only when it is not the
@@ -1511,6 +1618,9 @@ then clears what it shows and keeps none of the tab's requests or their differen
 it still names the tab and the request, to say why. You can select and
 copy the window's text, as you can a body in the request details: copying puts the
 captured content that you copy on the clipboard, where other applications can read it.
+[Agent Access](agent-access.md#replay-results) sees only a row's verdict, why it was not
+verified, which of the status and body differed and whether the differences were kept, never
+the differences themselves.
 
 ## Streaming and large responses
 
@@ -1691,7 +1801,18 @@ WebSocket messages are **not saved to or loaded from `.XMATCAP` files**.
    canceled and new requests are no longer forwarded; captured data is retained
    when stopping and restarting. A response that is still streaming is recorded with
    the part of it that arrived (see
-   [Streaming and large responses](#streaming-and-large-responses)).
+   [Streaming and large responses](#streaming-and-large-responses)). If a GUI replay
+   is currently sending through this exact capture, Stop cancels and drains that
+   replay first; no separate **Cancel replay** action is required. Export, analysis,
+   direct replay and replay through another capture still keep Stop unavailable.
+   If cancellation and recording drain exceed their bounded budget, Stop reports
+   Busy and a later retry retains the same ownership. Once that replay has drained,
+   normal proxy shutdown remains separately retryable: if required streamed-response
+   finalization outlasts its grace, Stop reports the failure, leaves the capture open
+   and available to Stop again, and a later retry finishes after the work ends. A replay
+   cancelled for the requested Stop or destination change reports its recorded/planned
+   counts, warns that an in-flight request may be unrecorded, and says that no Direct
+   fallback was used; it never claims that the capture already stopped.
 2. To restore normal console routing, use **Disable Xbox Proxy**. This reboots the kit.
 
 If stopping takes more than half a second, a progress dialog shows the shutdown

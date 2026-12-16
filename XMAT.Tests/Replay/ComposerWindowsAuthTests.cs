@@ -84,7 +84,9 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(
                     (false, true, true, "Automatically authenticate with Windows", Words("COMPOSER_WINDOWS_AUTH_HINT")),
                     (box.IsChecked == true, box.Focusable, box.IsTabStop, peer.GetName(), peer.GetHelpText()));
-                Assert.Single(AccessKeys(window), key => key == 'W');
+                Assert.Single(
+                    AccessKeyTestHelper.Keys(window, visibleOnly: false),
+                    key => key == 'W');
             }
             finally
             {
@@ -271,7 +273,7 @@ namespace XMAT.Tests.Replay
                 switch (refusal)
                 {
                     case "proxy":
-                        Find<CheckBox>(window, "ProxyBox").IsChecked = true;
+                        Find<ChoiceCard>(window, "ProxyRouteCard").IsChecked = true;
                         Find<TextBox>(window, "ProxyText").Text = "http://proxy.xmat.test:8080";
                         break;
                     case "connect-to":
@@ -362,7 +364,18 @@ namespace XMAT.Tests.Replay
                 new ReplayTransportOptions(ReplayHttpVersion.Http11, null, null, null, WindowsAuth: true),
                 origin);
             var send = new FrozenSend(
-                plan.Template, false, 0, ReplayHttpVersion.Auto, false, "", false, false, "", false, null, WindowsAuth: true);
+                plan.Template,
+                false,
+                0,
+                ReplayHttpVersion.Auto,
+                false,
+                "",
+                false,
+                RequestComposerWindow.ComposerRouteKind.Direct,
+                "",
+                false,
+                null,
+                WindowsAuth: true);
 
             PlanQuestion made = PlanQuestion.Of(plan, send);
 
@@ -791,27 +804,6 @@ namespace XMAT.Tests.Replay
 
         private static ReplayHttpVersion SelectedVersion(Window window) =>
             (ReplayHttpVersion)Assert.IsType<ComboBoxItem>(Find<ComboBox>(window, "HttpVersionBox").SelectedItem).Tag;
-
-        // The access keys of the window's own controls and menus, each the character after the '_' of its text.
-        private static IEnumerable<char> AccessKeys(DependencyObject node)
-        {
-            foreach (object child in LogicalTreeHelper.GetChildren(node))
-            {
-                if (child is not DependencyObject element)
-                    continue;
-                string text = element switch
-                {
-                    ContentControl { Content: string content } => content,
-                    HeaderedItemsControl { Header: string header } => header,
-                    _ => null,
-                };
-                int marker = text?.IndexOf('_') ?? -1;
-                if (marker >= 0 && marker + 1 < text.Length)
-                    yield return char.ToUpperInvariant(text[marker + 1]);
-                foreach (char key in AccessKeys(element))
-                    yield return key;
-            }
-        }
 
         // An operation whose runs with a sender of their own record what their sender was made for: the certificate, the
         // origin, the endpoint and Windows authentication; and send to the handler, in memory, instead of connecting

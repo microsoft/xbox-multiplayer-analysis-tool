@@ -250,6 +250,11 @@ files of their own as they are worked on.
   People see what an option asks for before they choose it, such as the address in New Capture's Xbox console by
   address. Tab reaches the field once its card is chosen.
 
+Use the keyed `CompactChoiceCardStyle` for an always-visible choice inside a form. It keeps the radio state, a
+body-size title, the dependent field and an optional limitation. `Orientation="Horizontal"` keeps title and field
+inline; `Orientation="Vertical"` stacks the field. Keep the default picture-card style for prominent choices such as
+New Capture.
+
 ### Text boxes and dropdowns
 
 - **INPUT-1** A filter's dropdown is the filter: only the values picked in it show, and with none picked, every row
@@ -334,7 +339,9 @@ Pages are XAML files in [`XMAT.DesignSystem/Stories`](../XMAT.DesignSystem/Stori
   built in code without the app's menu (MENU-1). Its lists of the uses a rule allows only shrink.
 - **Spacing and type come from tokens.** `SpacingAndTypeTests` fails when a view gives the new look a margin or
   padding as a number, when a `NewToken` names a token that doesn't exist, or when a window doesn't take its type size
-  from the type ramp. Its lists of the views and windows not yet on the tokens only shrink.
+  from the type ramp. Its lists of the views and windows not yet on the tokens only shrink. Where a product view
+  specifies a code font, `SpacingAndTypeTests` requires `CodeFontFamily` through `DynamicResource`; the two looks'
+  definitions of it and exact, shrinking counts of the literal code fonts that remain are the only allowances.
 - **Every style is on a page.** `StoryCoverageTests` opens every page, with its menus and dropdowns open, and fails
   when a style of the new look appears on none. Styles that no page shows yet are listed in
   `XMAT.Tests/DesignSystem/UncoveredStyles.txt`; the list only shrinks, because a new style comes with its example.

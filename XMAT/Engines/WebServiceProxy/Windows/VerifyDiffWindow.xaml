@@ -5,49 +5,62 @@
         Title="Verification differences" Width="1000" Height="720" MinWidth="600" MinHeight="400"
         WindowStartupLocation="CenterOwner"
         Background="{DynamicResource SurfacePanelBrush}"
-        Foreground="{DynamicResource TextPrimaryBrush}">
+        Foreground="{DynamicResource TextPrimaryBrush}"
+        FontSize="{DynamicResource BaseFontSize}">
   <!-- One row's recorded verification, prepared in the background and shown while the row is in its tab
        (VerifyDiffWindow.xaml.cs). In the new look its spacing comes from the design tokens, with Close in line with the
-       text's edge. -->
-  <Grid Margin="{app:Look NewToken=DialogInset, Original=12}">
+       text's edge; explanations have bounded scrolling so selected text remains visible. -->
+  <Grid x:Name="LayoutRoot" Margin="{app:Look NewToken=DialogInset, Original=12}">
     <Grid.RowDefinitions>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="*"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
-    <TextBlock x:Name="IdentityText" FontWeight="Bold" TextWrapping="Wrap"/>
-    <TextBlock x:Name="MessageText" Grid.Row="1" Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}"
-               TextWrapping="Wrap" FontStyle="Italic" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
-    <ScrollViewer Grid.Row="2" Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}" MaxHeight="240"
-                  VerticalScrollBarVisibility="Auto">
+    <!-- One named Tab stop scrolls the new-look summary and details together. -->
+    <ScrollViewer x:Name="ExplanationScroll" Background="Transparent" HorizontalScrollBarVisibility="Disabled"
+                  VerticalScrollBarVisibility="{app:Look New=Auto, Original=Disabled}"
+                  Focusable="{app:Look New=True, Original=False}" IsTabStop="{app:Look New=True, Original=False}"
+                  AutomationProperties.LabeledBy="{Binding ElementName=IdentityText}">
       <StackPanel>
-        <TextBlock x:Name="SummaryText" TextWrapping="Wrap"/>
-        <TextBlock x:Name="DetailText" Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}" TextWrapping="Wrap"/>
+        <TextBlock x:Name="IdentityText" FontWeight="Bold" TextWrapping="Wrap"/>
+        <TextBlock x:Name="MessageText" Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}"
+                   TextWrapping="Wrap" FontStyle="Italic" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+        <ScrollViewer Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}"
+                      MaxHeight="{app:Look New=Infinity, Original=240}" Focusable="{app:Look New=False, Original=True}"
+                      VerticalScrollBarVisibility="{app:Look New=Disabled, Original=Auto}">
+          <StackPanel>
+            <TextBlock x:Name="SummaryText" TextWrapping="Wrap"/>
+            <TextBlock x:Name="DetailText" Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}" TextWrapping="Wrap"/>
+          </StackPanel>
+        </ScrollViewer>
       </StackPanel>
     </ScrollViewer>
     <!-- The text can be selected and copied, as a body in the request details can (docs\web-proxy.md); no undo history
          keeps text that the window cleared. The new look's tabs are the inspector's underlined labels. -->
-    <TabControl x:Name="DiffTabs" Grid.Row="3" Margin="{app:Look NewToken='0,SpaceL,0,0', Original='0,10,0,0'}"
+    <TabControl x:Name="DiffTabs" Grid.Row="1" Margin="{app:Look NewToken='0,SpaceL,0,0', Original='0,10,0,0'}"
                 Style="{DynamicResource InspectorTabControlStyle}">
       <TabItem x:Name="BodyTab" Header="Body" Style="{DynamicResource InspectorTabItemStyle}">
-        <!-- In the new look, what the marks of a text body's lines mean is above them, where it wraps; the original look
-             keeps it at the start of the text (VerifyDiffWindow.ShowBody). -->
+        <!-- The new-look legend wraps and scrolls independently above body text. -->
         <DockPanel>
-          <TextBlock x:Name="LegendText" DockPanel.Dock="Top" TextWrapping="Wrap" Visibility="Collapsed"
-                     Foreground="{DynamicResource TextSecondaryBrush}"
-                     Margin="{app:Look NewToken=HeadingContentGap, Original=0}"/>
-          <TextBox x:Name="BodyDiffText" IsReadOnly="True" IsUndoEnabled="False" TextWrapping="NoWrap" FontFamily="Consolas"
+          <ScrollViewer x:Name="LegendScroll" DockPanel.Dock="Top" Background="Transparent" Focusable="False"
+                        HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto"
+                        AutomationProperties.LabeledBy="{Binding ElementName=LegendText}">
+            <TextBlock x:Name="LegendText" TextWrapping="Wrap" Visibility="Collapsed"
+                       Foreground="{DynamicResource TextSecondaryBrush}"
+                       Margin="{app:Look NewToken=HeadingContentGap, Original=0}"/>
+          </ScrollViewer>
+          <TextBox x:Name="BodyDiffText" IsReadOnly="True" IsUndoEnabled="False" TextWrapping="NoWrap"
+                   FontFamily="{DynamicResource CodeFontFamily}"
                    HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
         </DockPanel>
       </TabItem>
       <TabItem x:Name="JsonTab" Header="JSON" Style="{DynamicResource InspectorTabItemStyle}">
-        <TextBox x:Name="JsonDiffText" IsReadOnly="True" IsUndoEnabled="False" TextWrapping="NoWrap" FontFamily="Consolas"
+        <TextBox x:Name="JsonDiffText" IsReadOnly="True" IsUndoEnabled="False" TextWrapping="NoWrap"
+                 FontFamily="{DynamicResource CodeFontFamily}"
                  HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto"/>
       </TabItem>
     </TabControl>
-    <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right"
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right"
                 Margin="{app:Look NewToken='0,SpaceXL,0,0', Original='0,8,0,0'}">
       <Button x:Name="CloseButton" MinWidth="{app:Look New=88, Original=90}" Margin="{app:Look New=0, Original=4}"
               Padding="{app:Look NewToken=ButtonPadding, Original='8,4'}" IsCancel="True" Click="Close_Click"/>

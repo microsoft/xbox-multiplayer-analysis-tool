@@ -19,7 +19,8 @@
                     <Grid Background="{TemplateBinding Background}">
                         <Track x:Name="PART_Track" IsDirectionReversed="True">
                             <Track.DecreaseRepeatButton>
-                                <RepeatButton Command="ScrollBar.PageUpCommand">
+                                <RepeatButton Command="ScrollBar.PageUpCommand"
+                                              Focusable="False" IsTabStop="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
                                             <Border Background="Transparent"/>
@@ -38,7 +39,8 @@
                                 </Thumb>
                             </Track.Thumb>
                             <Track.IncreaseRepeatButton>
-                                <RepeatButton Command="ScrollBar.PageDownCommand">
+                                <RepeatButton Command="ScrollBar.PageDownCommand"
+                                              Focusable="False" IsTabStop="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
                                             <Border Background="Transparent"/>
@@ -63,7 +65,8 @@
                             <Grid Background="{TemplateBinding Background}">
                                 <Track x:Name="PART_Track" IsDirectionReversed="False">
                                     <Track.DecreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageLeftCommand">
+                                        <RepeatButton Command="ScrollBar.PageLeftCommand"
+                                                      Focusable="False" IsTabStop="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
                                                     <Border Background="Transparent"/>
@@ -82,7 +85,8 @@
                                         </Thumb>
                                     </Track.Thumb>
                                     <Track.IncreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageRightCommand">
+                                        <RepeatButton Command="ScrollBar.PageRightCommand"
+                                                      Focusable="False" IsTabStop="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
                                                     <Border Background="Transparent"/>

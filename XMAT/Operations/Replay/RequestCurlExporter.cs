@@ -35,6 +35,7 @@ namespace XMAT.Operations.Replay
         Redirects,
         NumberedUrl,
         Proxy,
+        ManagedRoute,
         ClientCertificate,
         WindowsAuth,
         Raw,
@@ -161,7 +162,7 @@ namespace XMAT.Operations.Replay
 
             if (transport.ManagedRoute != null)
             {
-                throw Unsupported(CurlUnsupported.Proxy, "an active XMAT-managed proxy route");
+                throw Unsupported(CurlUnsupported.ManagedRoute, "an active XMAT-managed proxy route");
             }
 
             if (transport.Proxy != null)

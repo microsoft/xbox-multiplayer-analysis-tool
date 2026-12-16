@@ -7,9 +7,11 @@ using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -32,6 +34,13 @@ namespace XMAT.Models
     internal sealed record CaptureLoadResult(
         CaptureTextSource Source,
         bool AddedOrReplaced);
+
+    internal enum CancellableCaptureDataOperationCancellation
+    {
+        NotOwned,
+        Completed,
+        TimedOut,
+    }
 
     internal partial class CaptureAppModel : ICaptureAppModel, INotifyPropertyChanged
     {
@@ -133,6 +142,7 @@ namespace XMAT.Models
         internal static readonly CaptureAppModel AppModel = new();
 
         internal ApplicationServices.CaptureOperations CaptureOperations { get; }
+        internal IManagedReplayRouteProvider ManagedReplayRoutes { get; }
         internal ICaptureDataOperations CaptureDataOperations { get; }
         internal ICaptureRecoveryOperations CaptureRecoveryOperations { get; }
         internal ApplicationServices.CaptureCatalog CaptureCatalog { get; }
@@ -276,6 +286,34 @@ namespace XMAT.Models
             !IsAnyCaptureRunning;
         // Stop waits for a capture-data operation such as an export, which reads the running capture until it publishes.
         internal bool CanStopCaptures => !IsClosing && !IsAnalysisRunning && !IsCaptureDataOperationRunning;
+        // Only the capture owning the acquired managed route may interrupt its replay.
+        internal bool CanStopCapture(ICaptureDeviceContext target)
+        {
+            lock (_analysisStateLock)
+            {
+                return IsRegisteredWritableTarget(target) &&
+                    !_isClosing &&
+                    !_isShuttingDown &&
+                    !_isAnalysisRunning &&
+                    HostLifecycle?.IsClosing != true &&
+                    (!_isCaptureDataOperationRunning || OwnsCancellableOperation(target));
+            }
+        }
+
+        // Whether TARGET may replace the ordinary capture-data-operation exclusion by cancelling its own managed replay.
+        internal bool CanCancelOwnedManagedReplay(ICaptureDeviceContext target)
+        {
+            lock (_analysisStateLock)
+            {
+                return IsRegisteredWritableTarget(target) &&
+                    !_isClosing &&
+                    !_isShuttingDown &&
+                    !_isAnalysisRunning &&
+                    HostLifecycle?.IsClosing != true &&
+                    _isCaptureDataOperationRunning &&
+                    OwnsCancellableOperation(target);
+            }
+        }
         // File > Export and Export Sanitized: the selected web capture, running or not, when it has sessions.
         internal bool CanExportSelectedCapture =>
             CanModifyCaptureData &&
@@ -318,7 +356,18 @@ namespace XMAT.Models
         private CancellationTokenSource _cancellableOperation;
         private TaskCompletionSource _cancellableOperationEnded;
         private CancellableOperationLease _cancellableOperationLease;
+        private ManagedReplayRouteSelection _cancellableManagedReplayRoute;
+        private CancellationDispatch _cancellableOperationCancellationDispatch;
         private bool _isShuttingDown;
+
+        // One monotonic cancellation/drain budget; timeout preserves ownership for retry.
+        internal TimeSpan CancellableOperationDrainBudget { get; set; } = TimeSpan.FromSeconds(10);
+
+        // Test seam.
+        internal Func<Task> CancellableOperationCancellationDispatched { get; set; }
+
+        // Test seam.
+        internal Action<Exception> CancellableOperationFatalReporter { get; set; }
 
         public CaptureAppModel() :
             this(Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher)
@@ -331,6 +380,7 @@ namespace XMAT.Models
             CaptureCatalog = new ApplicationServices.CaptureCatalog(this, _dispatcher);
             var captureOperations = new ApplicationServices.CaptureOperations(this, _dispatcher);
             CaptureOperations = captureOperations;
+            ManagedReplayRoutes = new ApplicationServices.ManagedReplayRouteProvider(this, _dispatcher);
             CaptureDataOperations = new ApplicationServices.CaptureDataOperations(this);
             CaptureRecoveryOperations = captureOperations;
             var queries = new ApplicationServices.CaptureQueries(this, _dispatcher);
@@ -551,62 +601,66 @@ namespace XMAT.Models
         // begins once XMAT is shutting down (BeginShutdown).
         internal bool TryBeginCancellableCaptureDataOperation(
             CancellationTokenSource cancellation,
+            out IDisposable operationLease) =>
+            TryBeginCancellableCaptureDataOperation(cancellation, managedRoute: null, out operationLease);
+
+        // Immutable route identifiers preserve recording ownership after route invalidation;
+        // acquisition retains the lease.
+        internal bool TryBeginCancellableCaptureDataOperation(
+            CancellationTokenSource cancellation,
+            ManagedReplayRouteSelection managedRoute,
             out IDisposable operationLease)
         {
             ArgumentNullException.ThrowIfNull(cancellation);
-            if (IsShuttingDown || !TryBeginCaptureDataOperation(out IDisposable lease))
+            if (managedRoute is { } route &&
+                (route.CaptureId == Guid.Empty || route.RunId == Guid.Empty))
             {
-                operationLease = null;
-                return false;
+                throw new ArgumentException("Managed replay ownership needs a capture and run identity.", nameof(managedRoute));
             }
 
-            var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var cancellableLease = new CancellableOperationLease(this, lease, ended);
+            TaskCompletionSource ended;
+            CancellableOperationLease cancellableLease;
             lock (_analysisStateLock)
             {
+                if (_isClosing ||
+                    _isShuttingDown ||
+                    _isAnalysisRunning ||
+                    _isCaptureDataOperationRunning)
+                {
+                    operationLease = null;
+                    return false;
+                }
+
+                ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                cancellableLease = new CancellableOperationLease(this, ended);
+                _isCaptureDataOperationRunning = true;
                 _cancellableOperation = cancellation;
                 _cancellableOperationEnded = ended;
                 _cancellableOperationLease = cancellableLease;
+                _cancellableManagedReplayRoute = managedRoute;
+                _cancellableOperationCancellationDispatch = null;
             }
 
             operationLease = cancellableLease;
+            RaisePropertyChange(nameof(IsCaptureDataOperationRunning));
+            InvalidateCommands();
             return true;
         }
 
         // Cancels the running capture-data operation if it may be cancelled (TryBeginCancellableCaptureDataOperation) and
-        // waits until it has ended. False when an operation that cannot be cancelled is still running. The operation is
-        // revoked too (IsCaptureDataOperationRevoked): XMAT takes it back to close, also when its user had cancelled it, so
-        // what it would still do once it ends, such as selecting a row that it recorded, must not change what XMAT shows.
+        // waits within one budget; failure preserves ownership for retry.
         internal async Task<bool> CancelCaptureDataOperationAsync()
         {
-            CancellationTokenSource cancellation;
-            Task ended;
-            lock (_analysisStateLock)
-            {
-                cancellation = _cancellableOperation;
-                ended = _cancellableOperationEnded?.Task;
-                if (_cancellableOperationLease != null)
-                {
-                    _cancellableOperationLease.Revoked = true;
-                }
-            }
-
-            if (cancellation != null)
-            {
-                try
-                {
-                    cancellation.Cancel();
-                }
-                catch (ObjectDisposedException)
-                {
-                    // The operation ended and disposed its cancellation meanwhile; ended is complete.
-                }
-
-                await ended;
-            }
-
-            return !IsCaptureDataOperationRunning;
+            CancellableCaptureDataOperationCancellation result =
+                await CancelCancellableCaptureDataOperationAsync(target: null, requireOwnedManagedReplay: false);
+            return result == CancellableCaptureDataOperationCancellation.Completed &&
+                !IsCaptureDataOperationRunning;
         }
+
+        // Cancel only TARGET's owned recording; missing descriptor or timeout does not alter ownership.
+        internal Task<CancellableCaptureDataOperationCancellation> CancelOwnedManagedReplayAsync(
+            ICaptureDeviceContext target) =>
+            CancelCancellableCaptureDataOperationAsync(target, requireOwnedManagedReplay: true);
 
         // Whether XMAT revoked the cancellable capture-data operation that this lease holds
         // (TryBeginCancellableCaptureDataOperation), as CancelCaptureDataOperationAsync does when XMAT closes. It stays
@@ -619,6 +673,15 @@ namespace XMAT.Models
             }
         }
 
+        // Owner lifecycle cancellation is distinct from close/shutdown revocation.
+        internal bool IsCaptureDataOperationCancelledByOwner(IDisposable operationLease)
+        {
+            lock (_analysisStateLock)
+            {
+                return operationLease is CancellableOperationLease { CancelledByOwner: true };
+            }
+        }
+
         // For XMAT exiting without its main window's Closing, which cancels a GUI replay and waits for it (CanCloseAsync):
         // Windows ending the session, or Application.Shutdown. Cancels a running GUI replay without waiting for it, since
         // the UI thread that calls this is the one that adds the replay's rows, and from now on no replay starts and none
@@ -628,35 +691,288 @@ namespace XMAT.Models
         // pauses replays and can resume them.
         internal void BeginShutdown()
         {
-            CancellationTokenSource cancellation;
+            CancellationDispatch dispatch = null;
+            bool startDispatch = false;
+            bool closingChanged;
+            bool shuttingDownChanged;
             lock (_analysisStateLock)
             {
+                shuttingDownChanged = !_isShuttingDown;
+                closingChanged = !_isClosing;
                 _isShuttingDown = true;
                 _isClosing = true;
-                cancellation = _cancellableOperation;
+                if (_cancellableOperation != null)
+                {
+                    _cancellableOperationLease.Revoked = true;
+                    dispatch = _cancellableOperationCancellationDispatch;
+                    if (dispatch == null)
+                    {
+                        dispatch = new CancellationDispatch(
+                            _cancellableOperation,
+                            _dispatcher,
+                            CancellableOperationFatalReporter);
+                        _cancellableOperationCancellationDispatch = dispatch;
+                        startDispatch = true;
+                    }
+                }
             }
 
             try
             {
-                cancellation?.Cancel();
+                if (shuttingDownChanged)
+                {
+                    RaisePropertyChange(nameof(IsShuttingDown));
+                }
+                if (closingChanged)
+                {
+                    RaisePropertyChange(nameof(IsClosing));
+                }
+                if (shuttingDownChanged || closingChanged)
+                {
+                    InvalidateCommands();
+                }
             }
-            catch (ObjectDisposedException)
+            finally
             {
-                // The operation ended and disposed its cancellation meanwhile.
+                // Start it even if a handler above throws: the dispatch is already stored, and nothing else would start it.
+                if (startDispatch)
+                    dispatch.Start();
             }
         }
 
-        private void EndCancellableOperation(TaskCompletionSource ended)
+        private async Task<CancellableCaptureDataOperationCancellation> CancelCancellableCaptureDataOperationAsync(
+            ICaptureDeviceContext target,
+            bool requireOwnedManagedReplay)
         {
+            ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(CancellableOperationDrainBudget, TimeSpan.Zero);
+            CancellationDispatch dispatch;
+            Task ended;
+            bool startDispatch = false;
             lock (_analysisStateLock)
             {
-                if (ReferenceEquals(_cancellableOperationEnded, ended))
+                if (!_isCaptureDataOperationRunning)
+                {
+                    return CancellableCaptureDataOperationCancellation.Completed;
+                }
+
+                if (_cancellableOperation == null ||
+                    _cancellableOperationEnded == null ||
+                    _cancellableOperationLease == null ||
+                    (requireOwnedManagedReplay && !OwnsCancellableOperation(target)))
+                {
+                    return CancellableCaptureDataOperationCancellation.NotOwned;
+                }
+
+                _cancellableOperationLease.Revoked = true;
+                if (requireOwnedManagedReplay)
+                {
+                    _cancellableOperationLease.CancelledByOwner = true;
+                }
+                ended = _cancellableOperationEnded.Task;
+                dispatch = _cancellableOperationCancellationDispatch;
+                if (dispatch == null)
+                {
+                    dispatch = new CancellationDispatch(
+                        _cancellableOperation,
+                        _dispatcher,
+                        CancellableOperationFatalReporter);
+                    _cancellableOperationCancellationDispatch = dispatch;
+                    startDispatch = true;
+                }
+            }
+
+            var budget = Stopwatch.StartNew();
+            dispatch.ExpectAwaiter();
+            if (startDispatch)
+                dispatch.Start();
+            if (CancellableOperationCancellationDispatched != null)
+            {
+                await CancellableOperationCancellationDispatched();
+            }
+
+            bool cancellationCompleted;
+            try
+            {
+                cancellationCompleted =
+                    await WaitWithinBudgetAsync(dispatch.Completion, budget, CancellableOperationDrainBudget);
+                if (cancellationCompleted)
+                {
+                    dispatch.MarkAwaited();
+                }
+            }
+            catch
+            {
+                dispatch.MarkAwaited();
+                throw;
+            }
+
+            if (!cancellationCompleted ||
+                !await WaitWithinBudgetAsync(ended, budget, CancellableOperationDrainBudget))
+            {
+                if (!cancellationCompleted)
+                {
+                    dispatch.AbandonAwaiter();
+                }
+                return CancellableCaptureDataOperationCancellation.TimedOut;
+            }
+
+            return CancellableCaptureDataOperationCancellation.Completed;
+        }
+
+        private static async Task<bool> WaitWithinBudgetAsync(Task task, Stopwatch elapsed, TimeSpan budget)
+        {
+            TimeSpan remaining = budget - elapsed.Elapsed;
+            if (remaining <= TimeSpan.Zero)
+            {
+                if (!task.IsCompleted)
+                    return false;
+                await task.ConfigureAwait(false);
+                return true;
+            }
+
+            try
+            {
+                await task.WaitAsync(remaining);
+                return true;
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
+
+        private bool OwnsCancellableOperation(ICaptureDeviceContext target) =>
+            _cancellableManagedReplayRoute is { } route &&
+            TargetCaptureId(target) is Guid captureId &&
+            captureId == route.CaptureId;
+
+        private bool IsRegisteredWritableTarget(ICaptureDeviceContext target) =>
+            target != null &&
+            !target.IsReadOnly &&
+            _captureDeviceContexts.Contains(target) &&
+            target.CaptureController != null;
+
+        private static Guid? TargetCaptureId(ICaptureDeviceContext target) =>
+            target?.CaptureController is WebServiceDeviceCaptureController controller
+                ? controller.SourceStamp.SourceId
+                : null;
+
+        private void EndCancellableOperation(
+            CancellableOperationLease lease,
+            TaskCompletionSource ended)
+        {
+            if (!ApplicationDispatch.HasUiAccess(_dispatcher))
+            {
+                _ = ApplicationDispatch.RunOnUiAsync(
+                    _dispatcher,
+                    () =>
+                    {
+                        EndCancellableOperation(lease, ended);
+                        return Task.CompletedTask;
+                    });
+                return;
+            }
+
+            CancellationDispatch dispatch;
+            lock (_analysisStateLock)
+            {
+                if (!ReferenceEquals(_cancellableOperationLease, lease) ||
+                    !ReferenceEquals(_cancellableOperationEnded, ended))
+                {
+                    ended.TrySetResult();
+                    return;
+                }
+
+                dispatch = _cancellableOperationCancellationDispatch;
+            }
+
+            if (dispatch != null && !dispatch.Completion.IsCompleted)
+            {
+                ObserveDetached(
+                    EndCancellableOperationAfterDispatchAsync(lease, ended, dispatch),
+                    dispatch);
+                return;
+            }
+            if (dispatch != null && dispatch.Completion.IsFaulted)
+            {
+                dispatch.ReportFatal(
+                    dispatch.Completion.Exception?.InnerException ??
+                    dispatch.Completion.Exception);
+            }
+
+            CompleteCancellableOperation(lease, ended);
+        }
+
+        private async Task EndCancellableOperationAfterDispatchAsync(
+            CancellableOperationLease lease,
+            TaskCompletionSource ended,
+            CancellationDispatch dispatch)
+        {
+            try
+            {
+                await dispatch.Completion.ConfigureAwait(false);
+            }
+            finally
+            {
+                await ApplicationDispatch.RunOnUiAsync(
+                    _dispatcher,
+                    () =>
+                    {
+                        CompleteCancellableOperation(lease, ended);
+                        return Task.CompletedTask;
+                    }).ConfigureAwait(false);
+            }
+        }
+
+        private static void ObserveDetached(Task task, CancellationDispatch dispatch)
+        {
+            _ = task.ContinueWith(
+                completed =>
+                {
+                    Exception exception = completed.Exception?.InnerException ?? completed.Exception;
+                    if (ExceptionUtilities.IsFatal(exception))
+                    {
+                        dispatch.ReportFatal(exception);
+                    }
+                    else
+                    {
+                        PublicUtilities.AppLog(
+                            LogLevel.ERROR,
+                            $"Cancellable capture operation cleanup failed: {exception?.GetType().FullName}");
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default);
+        }
+
+        private void CompleteCancellableOperation(
+            CancellableOperationLease lease,
+            TaskCompletionSource ended)
+        {
+            bool changed = false;
+            lock (_analysisStateLock)
+            {
+                if (ReferenceEquals(_cancellableOperationLease, lease) &&
+                    ReferenceEquals(_cancellableOperationEnded, ended))
                 {
                     _cancellableOperation = null;
                     _cancellableOperationEnded = null;
                     _cancellableOperationLease = null;
+                    _cancellableManagedReplayRoute = null;
+                    _cancellableOperationCancellationDispatch = null;
+                    _isCaptureDataOperationRunning = false;
+                    changed = true;
                 }
             }
+
+            if (changed)
+            {
+                RaisePropertyChange(nameof(IsCaptureDataOperationRunning));
+                InvalidateCommands();
+            }
+
+            ended.TrySetResult();
         }
 
         private void CaptureDeviceContexts_CollectionChanged(
@@ -1805,19 +2121,20 @@ namespace XMAT.Models
         // Ends a cancellable capture-data operation, then tells CancelCaptureDataOperationAsync that it has ended.
         private sealed class CancellableOperationLease : IDisposable
         {
-            private readonly IDisposable _operationLease;
             private readonly TaskCompletionSource _ended;
             private CaptureAppModel _owner;
 
-            internal CancellableOperationLease(CaptureAppModel owner, IDisposable operationLease, TaskCompletionSource ended)
+            internal CancellableOperationLease(CaptureAppModel owner, TaskCompletionSource ended)
             {
                 _owner = owner;
-                _operationLease = operationLease;
                 _ended = ended;
             }
 
             // XMAT took the operation back (CancelCaptureDataOperationAsync). Guarded by the model's _analysisStateLock.
             internal bool Revoked { get; set; }
+
+            // The destination capture requested the cancellation for one of its own lifecycle actions.
+            internal bool CancelledByOwner { get; set; }
 
             public void Dispose()
             {
@@ -1828,15 +2145,137 @@ namespace XMAT.Models
                     return;
                 }
 
+                owner.EndCancellableOperation(this, _ended);
+            }
+        }
+
+        // Dispatch cancellation outside model locks; callback failure never owns cleanup.
+        private sealed class CancellationDispatch
+        {
+            private readonly CancellationTokenSource _cancellation;
+            private readonly Dispatcher _dispatcher;
+            private readonly Action<Exception> _fatalReporter;
+            private readonly TaskCompletionSource _completion =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private Exception _fatalException;
+            private int _awaiterActive;
+            private int _awaited;
+            private int _reportScheduled;
+            private int _reported;
+            private int _started;
+
+            internal CancellationDispatch(
+                CancellationTokenSource cancellation,
+                Dispatcher dispatcher,
+                Action<Exception> fatalReporter)
+            {
+                _cancellation = cancellation ?? throw new ArgumentNullException(nameof(cancellation));
+                _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+                _fatalReporter = fatalReporter;
+            }
+
+            internal Task Completion => _completion.Task;
+
+            internal void Start()
+            {
+                if (Interlocked.Exchange(ref _started, 1) != 0)
+                    return;
+                _ = RunAsync();
+            }
+
+            internal void MarkAwaited()
+            {
+                Volatile.Write(ref _awaited, 1);
+                Volatile.Write(ref _awaiterActive, 0);
+            }
+
+            internal void ExpectAwaiter() => Volatile.Write(ref _awaiterActive, 1);
+
+            internal void AbandonAwaiter()
+            {
+                Volatile.Write(ref _awaiterActive, 0);
+                ScheduleFatal();
+            }
+
+            internal void ReportFatal(Exception exception)
+            {
+                if (exception == null || !ExceptionUtilities.IsFatal(exception))
+                {
+                    return;
+                }
+                Interlocked.CompareExchange(ref _fatalException, exception, null);
+                ScheduleFatal();
+            }
+
+            private void ScheduleFatal()
+            {
+                Exception exception = Volatile.Read(ref _fatalException);
+                if (exception == null ||
+                    Volatile.Read(ref _awaiterActive) != 0 ||
+                    Interlocked.Exchange(ref _reportScheduled, 1) != 0)
+                {
+                    return;
+                }
+                void ThrowIfUnobserved()
+                {
+                    if (Volatile.Read(ref _awaited) == 0 &&
+                        Interlocked.Exchange(ref _reported, 1) == 0)
+                    {
+                        if (_fatalReporter != null)
+                        {
+                            _fatalReporter(exception);
+                        }
+                        else
+                        {
+                            ExceptionDispatchInfo.Capture(exception).Throw();
+                        }
+                    }
+                }
+
                 try
                 {
-                    owner.EndCancellableOperation(_ended);
-                    _operationLease.Dispose();
+                    if (ApplicationDispatch.IsUiShuttingDown(_dispatcher))
+                    {
+                        ThreadPool.QueueUserWorkItem(_ => ThrowIfUnobserved());
+                    }
+                    else
+                    {
+                        ApplicationDispatch.PostToUi(
+                            _dispatcher,
+                            ThrowIfUnobserved,
+                            DispatcherPriority.ContextIdle);
+                    }
                 }
-                finally
+                catch (InvalidOperationException)
                 {
-                    _ended.TrySetResult();
+                    ThreadPool.QueueUserWorkItem(_ => ThrowIfUnobserved());
                 }
+            }
+
+            private async Task RunAsync()
+            {
+                try
+                {
+                    await _cancellation.CancelAsync().ConfigureAwait(false);
+                }
+                catch (ObjectDisposedException)
+                {
+                    // The operation ended while cancellation was being dispatched.
+                }
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                {
+                    PublicUtilities.AppLog(
+                        LogLevel.ERROR,
+                        $"A cancellable capture operation's cancellation callback failed: {exception.GetType().FullName}");
+                }
+                catch (Exception exception) when (ExceptionUtilities.IsFatal(exception))
+                {
+                    _completion.TrySetException(exception);
+                    ReportFatal(exception);
+                    return;
+                }
+
+                _completion.TrySetResult();
             }
         }
     }

@@ -958,9 +958,9 @@ namespace XMAT.Tests.Replay
             _application.RunAsync(async () =>
         {
             const string Reset =
-                "The transport options were reset: HTTP version Automatic, and Connect to another endpoint, Upstream proxy, " +
-                "Client certificate, Automatically authenticate with Windows and Follow same-origin redirects off. Loading " +
-                "sends nothing.";
+                "The transport options were reset: send route Direct and HTTP version Automatic, with Connect to another " +
+                "endpoint, Client certificate, Automatically authenticate with Windows and Follow same-origin redirects " +
+                "off. Loading sends nothing.";
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             ReplayRecordingTarget target = Recording(model);
             ProxyConnectionModel row = RecordRaw(target, write);

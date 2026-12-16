@@ -206,15 +206,18 @@ namespace XMAT.Tests.Replay
         // Rows of other tabs keep no origin: the run restores none and asks only about the methods that can change server
         // data, as before.
         [Fact]
-        public void RowsOfOtherTabs_RestoreNoOrigin_AndAskOnlyAboutUnsafeMethods() => _application.Run(_ =>
+        public Task RowsOfOtherTabs_RestoreNoOrigin_AndAskOnlyAboutUnsafeMethods() => _application.RunAsync(async () =>
         {
             ProxyConnectionModel[] rows = { Row("http", "127.0.0.1:9", "/read"), Row("http", "127.0.0.1:9", "/write", "POST") };
 
             ReplaySnapshot snapshot = ReplaySnapshot.Of(new ReissueRequest(rows), "Source tab");
+            OperationResult<ReplayMenuPlan> preview =
+                await CaptureConnectionView.PreviewReplayMenuAsync(snapshot, acquisition: null);
 
             Assert.Null(snapshot.CapturedOrigins);
             Assert.Equal(0, snapshot.OriginChangeSends);
-            Assert.Equal(Words("REPLAY_CONFIRM_UNSAFE", 2L, 1L), CaptureConnectionView.ConfirmationMessage(snapshot));
+            Assert.True(preview.Succeeded, preview.Diagnostics.FirstOrDefault()?.Code);
+            Assert.Equal(Words("REPLAY_CONFIRM_UNSAFE", 2L, 1L), CaptureConnectionView.ConfirmationMessage(preview.Value));
         });
 
         // The menu's count of origin changes agrees with the operation's guard, row by row, whatever the URL's form (a path
@@ -256,7 +259,7 @@ namespace XMAT.Tests.Replay
         // A row whose absolute target is an IPv6 address with a zone: the menu counts its origin change from the
         // destination that the operation makes the row's URL from, zone and all (ReplayDestination.ReadCaptureDestination),
         // as the draft's ChangesOrigin does; so a row restored for that same address and zone counts none, and one restored
-        // for another zone counts one. Reissue refuses both before it asks (RefusesCaptureDestinations), so the count is
+        // for another zone counts one. Shared replay admission refuses both before it asks, so the count is
         // never shown for them.
         [Fact]
         public void OriginChangeSends_KeepTheZoneOfAnAbsoluteTarget_AsTheDraftDoes()
@@ -417,6 +420,7 @@ namespace XMAT.Tests.Replay
             view.ReplayTarget = Recording(model);
             view.ConfirmReplay = confirm;
             view.ShowReplayMessage = (_, _) => { };
+            view.IsReplayPreparationCurrent = () => true;
             return view;
         }
 

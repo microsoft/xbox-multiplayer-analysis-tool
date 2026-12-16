@@ -626,6 +626,13 @@ namespace XMAT.Cli
                     writer.WriteEndObject();
                 }
 
+                // Fixed verification state and reason, including why comparison was skipped.
+                ReplayVerificationDisposition disposition = ReplayResultProjection.DispositionOf(item, options.Verify);
+                writer.WriteStartObject("verification");
+                writer.WriteString("state", ReplayResultProjection.StateName(disposition.State));
+                writer.WriteString("reason", ReplayResultProjection.ReasonName(disposition.Reason));
+                writer.WriteEndObject();
+
                 if (includeFiles)
                 {
                     string folder = CliReplayCommand.FolderOf(item.Id);

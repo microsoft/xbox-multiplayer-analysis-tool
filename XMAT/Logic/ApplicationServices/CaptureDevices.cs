@@ -164,15 +164,31 @@ namespace XMAT.ApplicationServices
         {
             DemandRegistered(target);
             cancellationToken.ThrowIfCancellationRequested();
+            bool confirmed = false;
+            long? expectedRevision = null;
+            if (_model.CanCancelOwnedManagedReplay(target))
+            {
+                if (confirmCloseAsync != null && !await confirmCloseAsync())
+                    return Change(target, false, false, failure: CaptureDeviceFailure.Cancelled);
+                confirmed = true;
+                expectedRevision = _model.CaptureCatalog.DescribeTarget(target).Revision;
+                CancellableCaptureDataOperationCancellation cancelled =
+                    await _model.CancelOwnedManagedReplayAsync(target);
+                if (cancelled != CancellableCaptureDataOperationCancellation.Completed)
+                    throw new CaptureDeviceException(CaptureDeviceFailure.CaptureBusy);
+                DemandRegistered(target);
+                DemandRevision(target, expectedRevision.Value);
+            }
+
             if (!_model.TryBeginCaptureDataOperation(out var lease))
                 throw new CaptureDeviceException(CaptureDeviceFailure.CaptureBusy);
             using (lease)
             {
-                if (confirmCloseAsync != null && !await confirmCloseAsync())
+                if (!confirmed && confirmCloseAsync != null && !await confirmCloseAsync())
                     return Change(target, false, false, failure: CaptureDeviceFailure.Cancelled);
                 DemandRegistered(target);
                 cancellationToken.ThrowIfCancellationRequested();
-                var revision = _model.CaptureCatalog.DescribeTarget(target).Revision;
+                var revision = expectedRevision ?? _model.CaptureCatalog.DescribeTarget(target).Revision;
                 await using var backup = target.CaptureController is WebServiceDeviceCaptureController { DeletesStoredRowsOnClose: true }
                     ? await AgentMutationProtection.BeforeCaptureAsync(_model, WebServiceCaptureMethod.TableName,
                         target.DeviceName, "remove-capture", AgentMutationProtection.Revision(revision), cancellationToken)
@@ -209,6 +225,19 @@ namespace XMAT.ApplicationServices
                 var failure = PendingPortAvailability(target);
                 if (failure != CaptureDeviceFailure.None)
                     throw new CaptureDeviceException(failure);
+                if (_model.CanCancelOwnedManagedReplay(target))
+                {
+                    CancellableCaptureDataOperationCancellation cancelled =
+                        await _model.CancelOwnedManagedReplayAsync(target);
+                    if (cancelled != CancellableCaptureDataOperationCancellation.Completed)
+                        throw new CaptureDeviceException(CaptureDeviceFailure.CaptureBusy);
+                    DemandRegistered(target);
+                    DemandRevision(target, expectedRevision);
+                    failure = PendingPortAvailability(target);
+                    if (failure != CaptureDeviceFailure.None)
+                        throw new CaptureDeviceException(failure);
+                }
+
                 var proxy = (WebServiceDeviceCaptureController)target.CaptureController;
                 var desired = port == proxy.Port ? null : port;
                 if ((desired ?? 0) == proxy.PendingPort &&
@@ -282,7 +311,9 @@ namespace XMAT.ApplicationServices
         {
             if (_model.CaptureCatalog.DescribeTarget(target).RecoveryRequired)
                 return CaptureDeviceFailure.RecoveryRequired;
-            if (!_model.CanModifyCaptureData || IsTransitioning(target) || target.CaptureController.IsRunning)
+            if ((!_model.CanModifyCaptureData && !_model.CanCancelOwnedManagedReplay(target)) ||
+                IsTransitioning(target) ||
+                target.CaptureController.IsRunning)
                 return CaptureDeviceFailure.CaptureBusy;
             if (target.IsReadOnly)
                 return CaptureDeviceFailure.None;
@@ -303,7 +334,9 @@ namespace XMAT.ApplicationServices
                 return CaptureDeviceFailure.UnsupportedCapture;
             if (_model.CaptureCatalog.DescribeTarget(target).RecoveryRequired)
                 return CaptureDeviceFailure.RecoveryRequired;
-            return !_model.CanModifyCaptureData || IsTransitioning(target) || target.CaptureController.IsRunning
+            return (!_model.CanModifyCaptureData && !_model.CanCancelOwnedManagedReplay(target)) ||
+                IsTransitioning(target) ||
+                target.CaptureController.IsRunning
                 ? CaptureDeviceFailure.CaptureBusy : CaptureDeviceFailure.None;
         }
 

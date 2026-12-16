@@ -150,6 +150,64 @@ namespace XMAT.Tests.Replay
             }
         });
 
+        // Each row that the active database's table took keeps its send's result, bound to that write (tab, epoch, stamp,
+        // table, row ID) with the run's ordinal and original number; a row in an unread table is bound to nothing.
+        [Fact]
+        public Task Reissue_KeepsEachRowsOwnSendResult_BoundToWhereTheRowWasWritten() => _application.RunAsync(async () =>
+        {
+            await using var server = new LoopbackHttpServer(request => LoopbackResponse.Ok("reply " + request.Target));
+            using SqLtDatabase database = CreateDatabase(out IDataTable table);
+            using SqLtDatabase other = CreateDatabase(out IDataTable otherTable);
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher) { ActiveDatabase = database };
+            var first = Capture(7, server.Port, "/one", responseBody: "reply /one"u8.ToArray());
+            var second = Capture(9, server.Port, "/two", responseBody: "stale"u8.ToArray());
+            first.AddToDataTable(SourceTab, table);
+            second.AddToDataTable(SourceTab, table);
+            ICaptureDeviceContext replays = model.GetOrAddReplayContext();
+            WebServiceDeviceCaptureController controller = UseTable(replays, table);
+            try
+            {
+                ReplayRunResult run = await CaptureConnectionView.ReissueAsync(
+                    ReplaySnapshot.Of(new ReissueRequest(new[] { first, second }, Repeat: 2, Verify: true), SourceTab),
+                    allowUnsafeMethods: false,
+                    Target(model, table));
+
+                Assert.True(run.Result.Succeeded);
+                ProxyConnectionModel[] rows = controller.ProxyConnections.ToArray();
+                ReplayLiveResult[] live = rows.Select(row => row.LiveReplayResult).ToArray();
+                Assert.All(live, result => Assert.NotNull(result));
+                Assert.Equal(new long[] { 1, 2, 3, 4 }, rows.Select(row => row.RequestNumber));
+                Assert.Equal(new[] { 1, 2, 3, 4 }, live.Select(result => result.Row.Ordinal));
+                Assert.Equal(new long?[] { 7, 9, 7, 9 }, live.Select(result => result.Row.RequestNumber));
+                Assert.Equal(
+                    new[] { "match", "mismatch", "match", "mismatch" },
+                    live.Select(result => result.Row.Verification.State));
+                Assert.All(live, result => Assert.Equal(
+                    (ReplayResultProjection.LiveMemoryEvidence, (long?)null), (result.Row.Evidence, result.Row.RecordId)));
+                Assert.Equal(rows.Select(row => row.RecordRowId), live.Select(result => result.Binding.RecordId));
+                long epoch = model.CaptureCatalog.DescribeTarget(replays).CaptureEpoch;
+                Assert.All(live, result =>
+                {
+                    Assert.True(result.Binding.Table.TryGetTarget(out IDataTable bound));
+                    Assert.Same(table, bound);
+                    Assert.Equal((controller.SourceStamp, epoch), (result.Binding.Stamp, result.Binding.CaptureEpoch));
+                });
+
+                ReplayRunResult elsewhere = await CaptureConnectionView.ReissueAsync(
+                    ReplaySnapshot.Of(new ReissueRequest(new[] { first }), SourceTab),
+                    allowUnsafeMethods: false,
+                    Target(model, otherTable));
+
+                Assert.True(elsewhere.Result.Succeeded);
+                Assert.Equal(5, controller.ProxyConnections.Count);
+                Assert.Null(controller.ProxyConnections.Last().LiveReplayResult);
+            }
+            finally
+            {
+                await RemoveAllAsync(model);
+            }
+        });
+
         // The menu's sends traverse ReplayOperation's policy: without permission an unsafe method is refused before
         // anything is sent.
         [Fact]
@@ -186,6 +244,7 @@ namespace XMAT.Tests.Replay
             var post = Capture(1, server.Port, "/create", method: "POST");
             var get = Capture(2, server.Port, "/read");
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), post, get);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null);
             var messages = new List<string>();
             view.ShowReplayMessage = (message, _) => messages.Add(message);
@@ -205,9 +264,13 @@ namespace XMAT.Tests.Replay
                     Assert.Single(confirmations));
                 Assert.Empty(server.Requests);
                 Assert.Empty(model.CaptureDeviceContexts);
+                ReplaySnapshot once = ReplaySnapshot.Of(new ReissueRequest(new[] { post, get }), SourceTab);
+                OperationResult<ReplayMenuPlan> oncePreview =
+                    await CaptureConnectionView.PreviewReplayMenuAsync(once, acquisition: null);
+                Assert.True(oncePreview.Succeeded, oncePreview.Diagnostics.FirstOrDefault()?.Code);
                 Assert.StartsWith(
                     "This replay sends 2 requests, 1 of them with a method that can change or delete server data",
-                    CaptureConnectionView.ConfirmationMessage(ReplaySnapshot.Of(new ReissueRequest(new[] { post, get }), SourceTab)));
+                    CaptureConnectionView.ConfirmationMessage(oncePreview.Value));
 
                 view.ConfirmReplay = message =>
                 {
@@ -247,6 +310,7 @@ namespace XMAT.Tests.Replay
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             var source = Capture(5, server.Port, "/data");
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), source);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null, bodyBudgetBytes: 25);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             view.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -401,6 +465,7 @@ namespace XMAT.Tests.Replay
             });
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy());
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null);
             try
             {
@@ -454,6 +519,7 @@ namespace XMAT.Tests.Replay
                 ? new[] { Capture(1, server.Port, "/done"), Capture(2, server.Port, "/held"), Capture(3, server.Port, "/after") }
                 : new[] { Capture(2, server.Port, "/held") };
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), captures);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             view.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -515,6 +581,7 @@ namespace XMAT.Tests.Replay
                 Assert.Equal(Localization.GetLocalizedString("REPLAY_NOTE_BODIES", 6L, 10L, 0L), second.ReplayNote);
 
                 CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), first, second);
+                view.IsReplayPreparationCurrent = () => true;
                 view.ReplayTarget = Target(model, table: null);
                 Assert.True(WebServiceProxyCommands.EditAndResend.CanExecute(first, view));
                 Assert.False(WebServiceProxyCommands.EditAndResend.CanExecute(second, view));
@@ -717,6 +784,7 @@ namespace XMAT.Tests.Replay
                 Capture(5, server.Port, "/e", method: "OPTIONS"),
             };
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), rows);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null);
             var confirmations = new List<string>();
             view.ConfirmReplay = message =>
@@ -831,7 +899,14 @@ namespace XMAT.Tests.Replay
         [Fact]
         public Task Shutdown_AddsNoRowThatArrivesLate_AndNoSendWaitsForTheUiThread() => _application.RunAsync(async () =>
         {
-            await using var server = new LoopbackHttpServer(_ => LoopbackResponse.Ok("reply"));
+            var requestArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releaseResponse = new TaskCompletionSource<LoopbackResponse>(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            await using var server = new LoopbackHttpServer(async _ =>
+            {
+                requestArrived.TrySetResult();
+                return await releaseResponse.Task;
+            });
             using SqLtDatabase database = CreateDatabase(out IDataTable table);
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             var later = new CaptureAppModel(Dispatcher.CurrentDispatcher);
@@ -855,6 +930,8 @@ namespace XMAT.Tests.Replay
                         SourceTab),
                     allowUnsafeMethods: false,
                     target);
+                await requestArrived.Task.WaitAsync(TimeSpan.FromSeconds(30));
+                releaseResponse.SetResult(LoopbackResponse.Ok("reply"));
                 Assert.True(rowReady.Wait(TimeSpan.FromSeconds(30)));
                 model.BeginShutdown();
                 ReplayRunResult run = await running.WaitAsync(TimeSpan.FromSeconds(30));
@@ -877,6 +954,7 @@ namespace XMAT.Tests.Replay
             }
             finally
             {
+                releaseResponse.TrySetResult(LoopbackResponse.Ok("reply"));
                 await RemoveAllAsync(model);
                 await RemoveAllAsync(later);
             }
@@ -923,6 +1001,7 @@ namespace XMAT.Tests.Replay
             Assert.Equal(("chunked", "chunked"), (source.RequestHeaders["Transfer-Encoding"], source.ResponseHeaders["Transfer-Encoding"]));
             Assert.True(source.HeaderCollectionsMaterialized);
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), source);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null);
             var messages = new List<string>();
             view.ShowReplayMessage = (message, _) => messages.Add(message);
@@ -984,6 +1063,7 @@ namespace XMAT.Tests.Replay
                         [], "127.0.0.1"),
                 };
             CaptureConnectionView view = HostListUiTests.CaptureView(new HostListPolicy(), rows);
+            view.IsReplayPreparationCurrent = () => true;
             view.ReplayTarget = Target(model, table: null);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             view.ShowReplayMessage = (text, image) => messages.Add((text, image));

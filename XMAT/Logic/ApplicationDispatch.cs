@@ -49,7 +49,11 @@ namespace XMAT
         internal static DispatcherOperation QueueOnUi(Dispatcher dispatcher, Action action) =>
             dispatcher.InvokeAsync(action);
 
-        internal static void PostToUi(Dispatcher dispatcher, Action action) => dispatcher.BeginInvoke(action);
+        internal static void PostToUi(
+            Dispatcher dispatcher,
+            Action action,
+            DispatcherPriority priority = DispatcherPriority.Normal) =>
+            dispatcher.BeginInvoke(priority, action);
 
         internal static int RunRuntime(Func<Dispatcher, Task<int>> run)
         {

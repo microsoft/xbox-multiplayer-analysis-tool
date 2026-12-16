@@ -53,6 +53,7 @@ namespace XMAT.WebServiceCapture
             _headersText = headersText;
             _commit = commit;
             InitializeComponent();
+            LayoutUpdated += Window_LayoutUpdated;
             Title = Localization.GetLocalizedString("FORM_TITLE");
             MethodText.Text = Localization.GetLocalizedString("FORM_METHOD", UntrustedText.Show(method ?? "", MaxShownChars));
             // A form never changes the method: a method that usually has no body keeps it, and the window says so.
@@ -289,11 +290,35 @@ namespace XMAT.WebServiceCapture
         protected override void OnClosed(EventArgs e)
         {
             _closed = true;
+            LayoutUpdated -= Window_LayoutUpdated;
             CancelWork();
             _entries.Clear();
             PartsList.Items.Clear();
             base.OnClosed(e);
         }
+
+        // Size the new-look list from the surrounding viewport, not its content,
+        // so it scrolls rather than growing the body.
+        private void FitParts()
+        {
+            if (!IsLoaded)
+                return;
+            if (Body.Template?.FindName("BodyScroll", Body) is not ScrollViewer scroll)
+            {
+                PartsList.ClearValue(HeightProperty);
+                return;
+            }
+
+            double rest = BodyGrid.ActualHeight - BodyGrid.RowDefinitions[1].ActualHeight;
+            double room = scroll.ViewportHeight - rest - PartsGrid.Margin.Top - PartsGrid.Margin.Bottom -
+                PartsGrid.RowDefinitions[0].ActualHeight;
+            double height = Math.Max(Math.Max(PartsList.MinHeight, PartsActions.DesiredSize.Height), Math.Floor(room));
+            double change = Math.Abs(PartsList.Height - height);
+            if (double.IsNaN(change) || change >= 0.5)
+                PartsList.Height = height;
+        }
+
+        private void Window_LayoutUpdated(object sender, EventArgs e) => FitParts();
 
         // What the form takes besides the bytes of the file to add, counted before the file is read: the closing line, the
         // new part's framing, and each listed part's framing and content. A part already made, of the seed or a file, has its

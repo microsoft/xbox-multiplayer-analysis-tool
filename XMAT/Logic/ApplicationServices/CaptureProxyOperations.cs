@@ -69,7 +69,7 @@ namespace XMAT.ApplicationServices
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var proxy = DemandProxy(target);
-                DemandAction(proxy, action);
+                DemandAction(target, proxy, action);
                 if (target.DeviceType == DeviceType.XboxConsole && !_gdkInstalled())
                     throw new CaptureProxyException(CaptureProxyFailure.GdkRequired);
                 if (action == CaptureProxyAction.Disable)
@@ -126,7 +126,18 @@ namespace XMAT.ApplicationServices
             ICaptureDeviceContext target, CaptureProxyPreflight plan, CancellationToken token)
         {
             var proxy = DemandProxy(target);
-            DemandAction(proxy, plan.Action);
+            DemandAction(target, proxy, plan.Action);
+            if ((plan.Action is CaptureProxyAction.Disable or CaptureProxyAction.ApplyPendingPort) &&
+                _model.CanCancelOwnedManagedReplay(target))
+            {
+                CancellableCaptureDataOperationCancellation cancelled =
+                    await _model.CancelOwnedManagedReplayAsync(target);
+                if (cancelled != CancellableCaptureDataOperationCancellation.Completed)
+                    throw new CaptureProxyException(CaptureProxyFailure.CaptureBusy);
+                DemandRevision(target, plan.ExpectedRevision);
+                DemandAction(target, proxy, plan.Action);
+            }
+
             using var transition = proxy.BeginDeviceTransition();
             using var targetLease = ProxyDeviceOperations.AcquireTarget(plan.TargetAddress);
             var progress = new Progress();
@@ -270,11 +281,17 @@ namespace XMAT.ApplicationServices
             return proxy;
         }
 
-        private void DemandAction(WebServiceDeviceCaptureController proxy, CaptureProxyAction action)
+        private void DemandAction(
+            ICaptureDeviceContext target,
+            WebServiceDeviceCaptureController proxy,
+            CaptureProxyAction action)
         {
             if (!Enum.IsDefined(action))
                 throw new CaptureProxyException(CaptureProxyFailure.InvalidRequest);
-            if (proxy.IsTransitioning || !_model.CanModifyCaptureData)
+            bool mayCancelOwnedReplay =
+                (action is CaptureProxyAction.Disable or CaptureProxyAction.ApplyPendingPort) &&
+                _model.CanCancelOwnedManagedReplay(target);
+            if (proxy.IsTransitioning || (!_model.CanModifyCaptureData && !mayCancelOwnedReplay))
                 throw new CaptureProxyException(CaptureProxyFailure.CaptureBusy);
             if (action == CaptureProxyAction.ApplyPendingPort &&
                 (proxy.IsRunning || !proxy.HasPendingPortReservation))

@@ -429,6 +429,14 @@ not apply and the replays are not captured), without
   any request, counting every selected request, including any that a range or `all` would skip; each send can
   follow up to `--follow-redirects` redirects, so with `--follow-redirects 10` a run makes at most 110,000 HTTP
   requests.
+- `replay` and `compose` have no `--preview` or `--dry-run`. The GUI composer's **Review before send** is another way to
+  present the same send, which asks one question about the checked request before anything is sent; the command
+  line's consent flags (`--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`,
+  `--allow-client-cert`, `--allow-windows-auth`, `--allow-managed-proxy` and `--allow-raw`) are unchanged.
+  `xmat save-request` and `xmat curl` send nothing, but neither is a preview of a send: neither takes a send's route,
+  redirect, timeout or response-limit options, and neither shows the plan that a send of the request would check.
+  Agent Access's [`xmat_preview_replay`](agent-access.md#replay-preview) checks a supplied candidate without sending it,
+  as an MCP tool only: it adds no preview or dry-run flag to the command line.
 - `xmat replay-routes [--instance ID]` lists, in `managedReplayRoutes`, the captures of running desktop XMAT instances
   that managed replay can send through, each with its `instanceId`, `captureId`, `runId` and `proxyUrl` (where the
   capture's proxy listens, for reference only: managed replay never connects to it); `--instance` lists only that
@@ -448,8 +456,11 @@ not apply and the replays are not captured), without
   method. Capture scripts remain trusted code, not sandboxed code. Stop, rebind, shutdown or lease loss cancels the
   managed route without direct or legacy-TCP fallback; this cannot undo requests already received by the origin. The
   binding authenticates the XMAT capture, not the HTTP origin: use fixtures you control.
-- Managed replay does not yet cover: sending through a running capture from the GUI; pausing a composed or reissued
-  request once to edit it before it is sent (Fiddler's Shift+Execute and Reissue and Edit); sending or releasing
+- The desktop composer's **Running XMAT capture** picker and the Replay menu's **Reissue through capture** submenu are
+  parameter editors for `request.compose` and `request.replay`; they use the same in-process route and separate consent.
+  `request.managed-replay-routes` remains the standalone `xmat replay-routes` listing capability, not a GUI command.
+- Managed replay does not yet cover: pausing a composed or reissued request once to edit it before it is sent
+  (Fiddler's Shift+Execute and Reissue and Edit); sending or releasing
   requests through Agent Access; HTTPS; HTTP/2 and HTTP/3; CONNECT and protocol upgrades such as WebSocket; Raw mode
   (`--raw`); connect-to endpoints; client certificates; and Windows authentication. Agent Access exposes observation,
   not stream-opening, sending or release authority. `--managed-proxy` with `--proxy`, `--connect-to` or `--raw` is a
@@ -469,6 +480,10 @@ not apply and the replays are not captured), without
   completes the hop's session with XMAT's own `403 Managed Replay Refused`, or `508 Loop Detected` for `loop`. The
   replay learns of a refusal from the capture, never from a status code, so a `403` that the origin or an
   AutoResponder rule sends is reported as a response like any other.
+- A GUI logical row keeps its selected destination/run, `managedSendId` and refusal only for the current application
+  session. Physical capture-hop IDs survive native and SAZ saves, but reopening a saved Replays row does not restore its
+  logical destination/link. XMAT never reconstructs that correlation from names, URLs or timestamps and does not claim
+  deduplicated combined counts after reopening.
 - A managed send fails with `replay.managed-route.closed` once its capture stops, restarts or rebinds its proxy, the
   desktop XMAT exits or the CLI loses its route, and with `replay.managed-route.busy` when the capture, or the desktop
   XMAT for all of its captures, still carries 16 managed connections, counting those of every run, a second after it
@@ -705,7 +720,8 @@ not apply and the replays are not captured), without
   since dates, request ids and cookies differ on every response. A request is not verified when no response was
   captured for it (its captured status is not a number) or when the GUI recorded its captured response without its
   body (`X-XMAT-Response-Body-Not-Kept` on an empty body; the header on a body that was kept changes nothing): its
-  `verify` is null and the run warns `replay.verify.skipped`. The JSON output and `summary.json` hold only request
+  `verify` is null, its `verification` says why (`capturedResponseMissing` or `capturedBodyNotKept`), and the run warns
+  `replay.verify.skipped`. The JSON output and `summary.json` hold only request
   numbers, ordinal device ids, outcomes, status codes, durations, sizes, codes and the options that are numbers or
   switches, never URLs, methods, headers, bodies or the `--body-file` path. Cancelling a run publishes nothing, but
   requests already sent stay sent.
@@ -1047,11 +1063,17 @@ response and for other sends), `managedSendId` and `managedRefusal` (a managed s
 hops record, and why the capture refused its last hop; null for other sends, and `managedRefusal` also for a send that
 was not refused), `code`, `verify` (null without `--verify`, otherwise its `result`, `match` or `mismatch`,
 its `differences`, a list of `status` and `body`, and its `detail`, null without `--verify-diff`, otherwise the `state`
-of its `diff.json` and, once published, its `file`) and, once published, its `files`) and `totals` (`replays`,
+of its `diff.json` and, once published, its `file`), `verification` (what verify made of the send, also when it did
+not compare it, as two fixed words: its `state`, `notRequested` without `--verify`, `match`, `mismatch` or
+`notVerified`, and its `reason`, `none` for the others and, for `notVerified`, `sendIncomplete` when the send got no
+complete response, `noBaseline` without a captured request, `capturedResponseMissing` when no response was captured,
+`capturedBodyNotKept` when the captured response was recorded without its body, or `unknown`; `verify`, the totals and
+the exit codes do not depend on it) and, once published, its `files`) and `totals` (`replays`,
 `completed`, `failed`, `matched` and `mismatched`); `replay` also reports `input` and `limits` like `analyze`.
 `summary.json` of a replay holds `schema` (`xmat-replay/1`), `command`, `runId`, `version`, `status` (as in the JSON
 output: `cancelled` only for a `compose --raw` run published after a cancellation), the same fields, and the run's
-`warnings` and `errors`.
+`warnings` and `errors`. [Agent Access](agent-access.md#replay-results) can read a published `summary.json` with
+`xmat_open_replay_summary`, as descriptive rows only.
 
 For native captures, analyze reports `storedText.semantics` as `literal` or `ambiguousUnmarked`; SAZ input reports
 `notApplicable`. Its policy is `notNeeded`. An unmarked native capture is still analyzed as stored and adds the warning

@@ -680,7 +680,7 @@ namespace XMAT.Tests.Replay
                 GateCapture.Draft("/curl"), new ReplayTransportOptions(ManagedRoute: lease), 0, CancellationToken.None));
 
             Assert.Equal(CurlExportCodes.Unsupported, refused.Code);
-            Assert.Equal(CurlUnsupported.Proxy, refused.Reason);
+            Assert.Equal(CurlUnsupported.ManagedRoute, refused.Reason);
         }
 
         // Sent there over TCP like any proxy client's; the capture records a device's request without provenance, even with

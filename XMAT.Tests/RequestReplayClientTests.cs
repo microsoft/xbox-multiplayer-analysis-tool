@@ -195,6 +195,27 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void ComposerOptions_AllowManagedProxyOnlyForAConfirmedPlanThatUsesIt()
+        {
+            ManagedReplayRouteState state = XMAT.Tests.Replay.GateBroker.Route(
+                (_, _, _) => throw new InvalidOperationException("Options open no connection."));
+            using ManagedReplayRouteLease lease = state.Acquire();
+            var managed = new ReplayPlanPreview(
+                new RequestReplayDraft { Url = "http://127.0.0.1:8081/" },
+                null,
+                1,
+                false,
+                false,
+                new ReplayTransportOptions(ReplayHttpVersion.Http11, ManagedRoute: lease));
+            var direct = managed with { Transport = ReplayTransportOptions.Default };
+
+            Assert.False(RequestReplayClient.ComposerOptions(0, managed.Transport).AllowManagedProxy);
+            Assert.True(RequestReplayClient.ComposerOptions(0, managed.Transport, managed).AllowManagedProxy);
+            Assert.False(RequestReplayClient.ComposerOptions(0, direct.Transport, direct).AllowManagedProxy);
+            state.Invalidate();
+        }
+
         private sealed class StubHandler(
             Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> callback) : HttpMessageHandler
         {

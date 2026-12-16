@@ -14,6 +14,8 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Microsoft.Win32;
 using XMAT.DataAbstractionLayer;
@@ -70,8 +72,14 @@ namespace XMAT.WebServiceCapture
         // is counted off the UI thread, when a send, Fix Content-Length or a conversion checks it.
         private const int MaxCountedBodyChars = 64 * 1024;
 
+        private const double BytesPerMiB = 1024 * 1024;
+
         // The most bytes that a raw request's body can have: an entity of 64 MiB and 1 MiB of chunk framing.
         private const long MaxRawBodyBytes = (long)RawRequest.MaxEntityBytes + RawRequest.MaxChunkFramingBytes;
+
+        private const double HeaderEditorFloor = 48;
+        private const double BodyEditorFloor = 72;
+        private const double CompactRouteStackWidth = 440;
 
         // The command that Copy as cURL renders is UTF-8 text; bytes that are not are never copied.
         private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
@@ -80,6 +88,7 @@ namespace XMAT.WebServiceCapture
         private readonly bool _ownsClient;
         private readonly Func<string, MessageLabels, bool> _confirm;
         private readonly ReplayRecordingTarget _recording;
+        private readonly IManagedReplayRouteProvider _managedReplayRoutes;
         private RequestReplayDraft _draft;
         private ReplayProvenance _provenance;
         private ComposerState _state;
@@ -97,6 +106,9 @@ namespace XMAT.WebServiceCapture
 
         // The reading of the client certificate list while it runs (ListCertificatesAsync), which closing the window stops.
         private CancellationTokenSource _certificateListing;
+
+        // Active IME/dead-key compositions retain Ctrl+Shift+Enter.
+        private readonly HashSet<TextComposition> _compositions = new();
 
         // A body that the editor does not hold, as its exact bytes; where it comes from as the window shows it; and the key
         // of the text that shows it (ShowBody): a file uploaded for the body, by its name, a form that Build form made, by its
@@ -121,7 +133,12 @@ namespace XMAT.WebServiceCapture
         // update, once an edit of the head or the body has queued it (ScheduleCounts).
         private ComposerMode _mode;
         private ReplayHttpVersion _parsedHttpVersion;
+        private ReplayHttpVersion _nonManagedHttpVersion;
         private DispatcherOperation _countsUpdate;
+        private ComposerRouteKind _routeKind;
+        private ManagedReplayRouteSelection _managedRouteSelection;
+        private bool _updatingRoute;
+        private bool _updatingEditorViewport;
 
         // The history view while its menu is open (OpenHistoryView): its one subscription to the history, the rebuild that a
         // change queued, if any, and the number of the opening, which closing advances, so that work queued for an earlier
@@ -158,6 +175,13 @@ namespace XMAT.WebServiceCapture
             Raw,
         }
 
+        internal enum ComposerRouteKind
+        {
+            Direct,
+            ExplicitProxy,
+            ManagedCapture,
+        }
+
         // The draft is built before the base Window constructor registers this window with the application: a capture
         // that cannot be replayed must not leave a hidden window behind that keeps XMAT running after its last close.
         // recording is where sends are recorded, as edited replays of the capture in the tab named sourceName; without it
@@ -169,13 +193,15 @@ namespace XMAT.WebServiceCapture
             RequestReplayClient client = null,
             Func<string, bool> confirm = null,
             ReplayRecordingTarget recording = null,
-            string sourceName = null)
+            string sourceName = null,
+            IManagedReplayRouteProvider managedReplayRoutes = null)
             : this(
                 WithRecordedOrigin(RequestReplayDraft.FromCapture(capture), capture.Replay?.Origin),
                 client,
                 confirm,
                 recording,
-                ReplayProvenance.Of(ReplaySourceKind.Edited, sourceName, capture))
+                ReplayProvenance.Of(ReplaySourceKind.Edited, sourceName, capture),
+                managedReplayRoutes)
         {
         }
 
@@ -183,20 +209,33 @@ namespace XMAT.WebServiceCapture
         internal static RequestComposerWindow ForNewRequest(
             RequestReplayClient client = null,
             Func<string, bool> confirm = null,
-            ReplayRecordingTarget recording = null) =>
-            new(new RequestReplayDraft(), client, confirm, recording, ReplayProvenance.Composed);
+            ReplayRecordingTarget recording = null,
+            IManagedReplayRouteProvider managedReplayRoutes = null) =>
+            new(
+                new RequestReplayDraft(),
+                client,
+                confirm,
+                recording,
+                ReplayProvenance.Composed,
+                managedReplayRoutes);
 
         // The application's composer for a new request: its sends are recorded in the Replays tab of the
         // application's own model (CaptureConnectionView.ApplicationReplayTarget).
-        internal static RequestComposerWindow ForApplication(Dispatcher dispatcher) =>
-            ForNewRequest(recording: CaptureConnectionView.ApplicationReplayTarget(dispatcher));
+        internal static RequestComposerWindow ForApplication(
+            Dispatcher dispatcher,
+            IManagedReplayRouteProvider managedReplayRoutes = null) =>
+            ForNewRequest(
+                recording: CaptureConnectionView.ApplicationReplayTarget(dispatcher),
+                managedReplayRoutes: managedReplayRoutes);
 
         // Compose: the application's composer, owned by owner and shown. MainWindow's Compose command only
         // forwards here; the composer is returned for tests.
-        internal static RequestComposerWindow OpenForApplication(Window owner)
+        internal static RequestComposerWindow OpenForApplication(
+            Window owner,
+            IManagedReplayRouteProvider managedReplayRoutes = null)
         {
             ArgumentNullException.ThrowIfNull(owner);
-            RequestComposerWindow composer = ForApplication(owner.Dispatcher);
+            RequestComposerWindow composer = ForApplication(owner.Dispatcher, managedReplayRoutes);
             composer.Owner = owner;
             composer.Show();
             return composer;
@@ -213,10 +252,55 @@ namespace XMAT.WebServiceCapture
             RequestReplayClient client,
             Func<string, bool> confirm,
             ReplayRecordingTarget recording,
-            ReplayProvenance provenance)
+            ReplayProvenance provenance,
+            IManagedReplayRouteProvider managedReplayRoutes)
         {
             InitializeComponent();
+            RequestEditorScroll.SizeChanged += RequestEditorScroll_SizeChanged;
+            RequestEditorScroll.ScrollChanged += RequestEditorScroll_ScrollChanged;
+            SizeChanged += RequestComposerWindow_SizeChanged;
+            foreach (FrameworkElement part in new FrameworkElement[]
+            {
+                NoticeScroll,
+                PreparationNoticeScroll,
+                ModeButton,
+                MethodUrlPanel,
+                HeadersLabel,
+                RawHeadLabel,
+                RawCountsText,
+                BodyActionsPanel,
+                RedirectOptionsPanel,
+                RoutePanel,
+                AdvancedOptionsPanel,
+                CurlScroll,
+                CurlPanel,
+                StatusScroll,
+                FooterActionsPanel,
+            })
+            {
+                part.SizeChanged += RequestEditorPart_SizeChanged;
+            }
+            foreach (ScrollViewer region in new[]
+            {
+                NoticeScroll,
+                PreparationNoticeScroll,
+                CurlScroll,
+                StatusScroll,
+            })
+            {
+                region.ScrollChanged += BoundedRegion_ScrollChanged;
+            }
+            // Composition state ends on completion or focus loss.
+            AddHandler(
+                TextCompositionManager.PreviewTextInputStartEvent, new TextCompositionEventHandler(Composition_Started), true);
+            AddHandler(
+                TextCompositionManager.PreviewTextInputUpdateEvent, new TextCompositionEventHandler(Composition_Started), true);
+            AddHandler(
+                TextCompositionManager.PreviewTextInputEvent, new TextCompositionEventHandler(Composition_Completed), true);
+            AddHandler(
+                Keyboard.LostKeyboardFocusEvent, new KeyboardFocusChangedEventHandler(Composition_FocusLost), true);
             _recording = recording;
+            _managedReplayRoutes = managedReplayRoutes;
             _ownsClient = client == null;
             _client = client ?? new RequestReplayClient();
             _confirm = confirm != null
@@ -265,35 +349,79 @@ namespace XMAT.WebServiceCapture
             BuildFormButton.Content = Localization.GetLocalizedString("COMPOSER_BUILD_FORM");
             BuildFormButton.ToolTip = Localization.GetLocalizedString("COMPOSER_BUILD_FORM_HINT");
             ClearBodyButton.Content = Localization.GetLocalizedString("COMPOSER_CLEAR_BODY");
-            FollowRedirectsBox.Content = Localization.GetLocalizedString("COMPOSER_FOLLOW_REDIRECTS");
+            SetWrappingOption(
+                FollowRedirectsBox,
+                Localization.GetLocalizedString("COMPOSER_FOLLOW_REDIRECTS"));
             FollowRedirectsBox.ToolTip = Localization.GetLocalizedString("COMPOSER_FOLLOW_REDIRECTS_HINT");
             RedirectLimitBox.ToolTip = Localization.GetLocalizedString("COMPOSER_REDIRECT_LIMIT");
             AutomationProperties.SetName(RedirectLimitBox, Localization.GetLocalizedString("COMPOSER_REDIRECT_LIMIT"));
-            InspectSessionBox.Content = Localization.GetLocalizedString("COMPOSER_INSPECT_SESSION");
+            SetWrappingOption(
+                InspectSessionBox,
+                Localization.GetLocalizedString("COMPOSER_INSPECT_SESSION"));
             InspectSessionBox.ToolTip = Localization.GetLocalizedString("COMPOSER_INSPECT_SESSION_HINT");
+            AutomationProperties.SetName(
+                NoticeScroll,
+                Localization.GetLocalizedString("COMPOSER_NOTICE_REGION"));
+            AutomationProperties.SetName(
+                PreparationNoticeScroll,
+                Localization.GetLocalizedString("COMPOSER_PREPARATION_NOTICE_REGION"));
+            AutomationProperties.SetName(
+                CurlScroll,
+                Localization.GetLocalizedString("COMPOSER_CURL_REGION"));
+            AutomationProperties.SetName(
+                StatusScroll,
+                Localization.GetLocalizedString("COMPOSER_STATUS_REGION"));
+            AutomationProperties.SetName(
+                RequestResponseSplitter,
+                Localization.GetLocalizedString("COMPOSER_SPLITTER_REQUEST_RESPONSE"));
             HttpVersionLabel.Content = Localization.GetLocalizedString("COMPOSER_HTTP_VERSION");
             HttpVersionBox.ToolTip = Localization.GetLocalizedString("COMPOSER_HTTP_VERSION_HINT");
             AutomationProperties.SetName(HttpVersionBox, Localization.GetLocalizedString("COMPOSER_HTTP_VERSION_FIELD"));
-            ConnectToBox.Content = Localization.GetLocalizedString("COMPOSER_CONNECT_TO");
+            SetWrappingOption(ConnectToBox, Localization.GetLocalizedString("COMPOSER_CONNECT_TO"));
             ConnectToBox.ToolTip = Localization.GetLocalizedString("COMPOSER_CONNECT_TO_HINT");
             ConnectToText.ToolTip = Localization.GetLocalizedString("COMPOSER_CONNECT_TO_HINT");
             AutomationProperties.SetName(ConnectToText, Localization.GetLocalizedString("COMPOSER_CONNECT_TO_ENDPOINT"));
-            // Upstream proxy and its text box are read with the hint that says what the proxy receives; the text box has a name
-            // of its own for automation, since the check box beside it labels nothing.
-            ProxyBox.Content = Localization.GetLocalizedString("COMPOSER_PROXY");
-            ProxyBox.ToolTip = Localization.GetLocalizedString("COMPOSER_PROXY_HINT");
+            RouteHeading.Text = Localization.GetLocalizedString("COMPOSER_ROUTE_HEADING");
+            DirectRouteCard.Title = Localization.GetLocalizedString("COMPOSER_ROUTE_DIRECT");
+            DirectRouteCard.Description = Localization.GetLocalizedString("COMPOSER_ROUTE_DIRECT_DESCRIPTION");
+            ProxyRouteCard.Title = Localization.GetLocalizedString("COMPOSER_ROUTE_PROXY");
+            ProxyRouteCard.Description = Localization.GetLocalizedString("COMPOSER_ROUTE_PROXY_DESCRIPTION");
+            ManagedRouteCard.Title = Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED");
+            ManagedRouteCard.Description = Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_DESCRIPTION");
+            ManagedRouteCard.Note = Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_LIMIT");
+            AutomationProperties.SetHelpText(
+                ManagedRouteCard,
+                ManagedRouteCard.Description + " " + ManagedRouteCard.Note);
+            ManagedOptionsText.Text = Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF");
+            AutomationProperties.SetName(
+                DirectRouteCard,
+                Localization.GetLocalizedString("COMPOSER_ROUTE_DIRECT"));
+            AutomationProperties.SetName(
+                ProxyRouteCard,
+                Localization.GetLocalizedString("COMPOSER_ROUTE_PROXY"));
+            AutomationProperties.SetName(
+                ManagedRouteCard,
+                Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED"));
             ProxyText.ToolTip = Localization.GetLocalizedString("COMPOSER_PROXY_HINT");
             AutomationProperties.SetName(ProxyText, Localization.GetLocalizedString("COMPOSER_PROXY_FIELD"));
+            ManagedRouteBox.ToolTip = Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_LIMIT");
+            AutomationProperties.SetName(
+                ManagedRouteBox,
+                Localization.GetLocalizedString("COMPOSER_ROUTE_CAPTURE_FIELD"));
             // Client certificate and its list are read with the hint that says which server it is offered to; the list has a
             // name of its own for automation, for the same reason.
-            ClientCertificateBox.Content = Localization.GetLocalizedString("COMPOSER_CLIENT_CERT");
+            SetWrappingOption(
+                ClientCertificateBox,
+                Localization.GetLocalizedString("COMPOSER_CLIENT_CERT"));
             ClientCertificateBox.ToolTip = Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_HINT");
             ClientCertificateList.ToolTip = Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_HINT");
             AutomationProperties.SetName(
                 ClientCertificateList, Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_FIELD"));
             // Automatically authenticate with Windows is read with the hint that says whose credentials answer which server;
             // its content names it for automation.
-            WindowsAuthBox.Content = Localization.GetLocalizedString("COMPOSER_WINDOWS_AUTH");
+            SetWrappingOption(
+                WindowsAuthBox,
+                Localization.GetLocalizedString("COMPOSER_WINDOWS_AUTH"));
             WindowsAuthBox.ToolTip = Localization.GetLocalizedString("COMPOSER_WINDOWS_AUTH_HINT");
             ResponseView.Title = Localization.GetLocalizedString("COMPOSER_RESPONSE");
             // The response came through the HTTP stack, which already removed its transfer framing: its preview never
@@ -331,6 +459,10 @@ namespace XMAT.WebServiceCapture
             HistoryButton.ContextMenuOpening += (_, _) => GroupedMenu.ApplyLook(HistoryMenu);
             // The history is of what the Replays tab recorded: a window that records nothing, which only tests make, has none.
             HistoryButton.Visibility = _recording == null ? Visibility.Collapsed : Visibility.Visible;
+            // Apply MENU-1 when the context menu opens without the button.
+            AutomationProperties.SetName(SendOptionsMenu, SendOptionsLabel);
+            SendOptionsButton.ContextMenuOpening += (_, _) => PrepareSendOptions();
+            ReviewBeforeSendItem.Header = Localization.GetLocalizedString("COMPOSER_REVIEW_BEFORE_SEND");
             StatusText.Text = Localization.GetLocalizedString("COMPOSER_READY");
 
             // Follow same-origin redirects is off; when selected, it follows at most 10 by default.
@@ -339,16 +471,26 @@ namespace XMAT.WebServiceCapture
             RedirectLimitBox.SelectedItem = ReplayOptions.MaxRedirectLimit;
 
             // The HTTP version is chosen automatically, as before, unless the user asks for exactly one; Connect to another
-            // endpoint, Upstream proxy, Client certificate and Automatically authenticate with Windows are off.
+            // endpoint, proxy, client certificate, and Windows authentication start off.
             HttpVersionBox.Items.Add(VersionItem(ReplayHttpVersion.Auto, "COMPOSER_HTTP_VERSION_AUTO"));
             HttpVersionBox.Items.Add(VersionItem(ReplayHttpVersion.Http11, "COMPOSER_HTTP_VERSION_11"));
             HttpVersionBox.Items.Add(VersionItem(ReplayHttpVersion.Http2, "COMPOSER_HTTP_VERSION_2"));
             HttpVersionBox.SelectedIndex = 0;
+            _nonManagedHttpVersion = ReplayHttpVersion.Auto;
+
+            DirectRouteCard.Checked += Route_Changed;
+            ProxyRouteCard.Checked += Route_Changed;
+            ManagedRouteCard.Checked += Route_Changed;
+            ManagedRouteBox.DropDownOpened += ManagedRouteBox_DropDownOpened;
+            ManagedRouteBox.SelectionChanged += ManagedRouteBox_SelectionChanged;
+            SelectRoute(ComposerRouteKind.Direct, clearManagedSelection: true);
 
             LoadDraft(draft, provenance);
         }
 
         internal RequestReplayResult LastResult { get; private set; }
+
+        public static string SendOptionsLabel => Localization.GetLocalizedString("COMPOSER_SEND_OPTIONS");
 
         // Send. Everything that the run sends is fixed at its entry, on the UI thread and without parsing anything, before
         // the user is asked anything (FrozenSend): the request, as a copy that later edits do not change, whether its body
@@ -360,17 +502,56 @@ namespace XMAT.WebServiceCapture
         // Cancel request or closing the window stops either check (RunSendCheckAsync). The one question for the whole run
         // is worded from what the checks found; then the run is recorded and sent, and why the operation refused it, if it
         // did, is worded off the UI thread too (RunRefusalText). In Raw mode, Send sends the raw request (SendRawAsync).
-        internal async Task SendAsync()
+        internal Task SendAsync() => SendAsync(review: false);
+
+        // Every review entry point asks once about the frozen checked plan, even when it needs no permission.
+        internal Task ReviewBeforeSendAsync() => SendAsync(review: true);
+
+        private async Task SendAsync(bool review)
         {
             if (_state != ComposerState.Idle || _closed)
                 return;
             if (_mode == ComposerMode.Raw)
             {
-                await SendRawAsync();
+                await SendRawAsync(review);
                 return;
             }
 
             UpdateDraft();
+            ComposerRouteKind routeKind = _routeKind;
+            ManagedReplayRouteSelection selectedRoute = _managedRouteSelection;
+            ManagedReplayRouteAcquisition acquisition = null;
+            if (routeKind == ComposerRouteKind.ManagedCapture)
+            {
+                if (selectedRoute == null)
+                {
+                    StatusText.Text = Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_REQUIRED");
+                    return;
+                }
+
+                try
+                {
+                    acquisition = _managedReplayRoutes?.TryAcquire(selectedRoute);
+                }
+                catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+                {
+                    PublicUtilities.AppLog(
+                        LogLevel.ERROR,
+                        $"Managed replay route acquisition failed: {exception.GetType().FullName}");
+                }
+                if (acquisition == null)
+                {
+                    StatusText.Text = Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_UNAVAILABLE");
+                    RefreshManagedRoutes(retainSelection: true);
+                    return;
+                }
+
+                selectedRoute = acquisition.Route;
+                _managedRouteSelection = selectedRoute;
+                RefreshManagedRoutes(retainSelection: true);
+            }
+
+            using ManagedReplayRouteAcquisition heldRoute = acquisition;
             RequestReplayDraft draft = _draft.WithUrl(_draft.Url);
             var send = new FrozenSend(
                 draft,
@@ -380,12 +561,14 @@ namespace XMAT.WebServiceCapture
                 ConnectToBox.IsChecked == true,
                 ConnectToText.Text,
                 draft.Url.Contains(ReplaySequence.Placeholder),
-                ProxyBox.IsChecked == true,
+                routeKind,
                 ProxyText.Text,
                 ClientCertificateBox.IsChecked == true,
                 SelectedCertificate,
                 Now,
-                WindowsAuthBox.IsChecked == true);
+                WindowsAuthBox.IsChecked == true,
+                selectedRoute,
+                heldRoute?.Lease);
             bool inspect = InspectSessionBox.IsChecked == true;
             ReplayProvenance provenance = _provenance;
             string shown = StatusText.Text;
@@ -410,22 +593,25 @@ namespace XMAT.WebServiceCapture
                     return;
             }
 
-            // One question for the whole run, about what was checked: what is typed or chosen afterwards changes nothing in
-            // it. The window parses, escapes and bounds nothing to ask it: every text in it was made by the check, off the UI
-            // thread (PlanQuestion), from the plan that the run sends, its transport included (ReplayPlanPreview.Transport),
-            // the URL's origin, the proxy, and the client certificate as chosen at Send and Windows authentication, with the
-            // one origin that may receive the certificate and whose challenges Windows authentication may answer
-            // (CredentialOrigin), which is the permission that the run is given for each.
+            // One question for the whole run, about what was checked: later control changes do not affect it.
+            // Off-thread checks build display values from the checked plan/transport, then bound and escape them.
+            // It includes the URL origin, proxy, certificate chosen at Send, and exact CredentialOrigin.
+            // Review always asks; confirmation grants only the permissions the checked plan uses.
             ReplayPlanPreview plan = found.Plan;
             int maxRedirects = send.MaxRedirects;
             bool confirmed = false;
-            if (plan.UsesUnsafeMethod || plan.ChangesOrigin || plan.UsesConnectTo || plan.UsesProxy ||
+            if (review ||
+                plan.UsesUnsafeMethod || plan.ChangesOrigin || plan.UsesConnectTo || plan.UsesProxy ||
+                plan.UsesManagedProxy ||
                 plan.UsesClientCertificate || plan.UsesWindowsAuth)
             {
                 _state = ComposerState.Preparing;
                 try
                 {
-                    confirmed = _confirm(ConfirmationMessage(plan, maxRedirects, found.Question), ConfirmationLabels(plan));
+                    string message = review
+                        ? ReviewMessage(plan, maxRedirects, found.Question)
+                        : ConfirmationMessage(plan, maxRedirects, found.Question);
+                    confirmed = _confirm(message, ConfirmationLabels(plan));
                 }
                 catch (Exception exception) when (IsInputError(exception))
                 {
@@ -440,19 +626,27 @@ namespace XMAT.WebServiceCapture
                     return;
             }
 
-            await RunPlanAsync(plan, maxRedirects, confirmed, provenance, inspect);
+            await RunPlanAsync(plan, maxRedirects, confirmed, provenance, inspect, selectedRoute);
         }
 
         // Sends a checked plan, Parsed or raw, and records it: confirmed says that the user accepted what its preview said it
         // needs. Nothing is sent without the recording, when the window has a recording target.
         private async Task RunPlanAsync(
-            ReplayPlanPreview plan, int maxRedirects, bool confirmed, ReplayProvenance provenance, bool inspect)
+            ReplayPlanPreview plan,
+            int maxRedirects,
+            bool confirmed,
+            ReplayProvenance provenance,
+            bool inspect,
+            ManagedReplayRouteSelection managedRoute = null)
         {
             using var cancellation = new CancellationTokenSource();
             // The recording keeps the Replays tab from being closed or replaced until the run ends; closing XMAT cancels
             // the run through cancellation and waits for it. While XMAT is busy or exiting nothing is sent, so nothing goes
             // unrecorded, and the permission that the user gave is not kept for another try.
-            using ReplayRecording recording = _recording?.TryBegin(cancellation, _ => provenance);
+            using ReplayRecording recording = _recording?.TryBegin(
+                cancellation,
+                _ => provenance,
+                managedRoute: managedRoute);
             if (_recording != null && recording == null)
             {
                 StatusText.Text = Localization.GetLocalizedString("COMPOSER_BUSY");
@@ -511,16 +705,22 @@ namespace XMAT.WebServiceCapture
             if (recording != null)
                 RunEnded?.Invoke(recording.Recorder);
 
-            // Closing cancels the run, but it may have ended first: a closed window shows and selects nothing.
+            // A closed composer stays silent; a visible one still reports the frozen outcome during shutdown.
             if (_closed)
                 return;
 
             bool cancelled = sent?.WasCancelled ?? cancellation.IsCancellationRequested;
-            ShowOutcome(plan, sent, refusal, recording, maxRedirects, cancelled);
-            // Inspect session selects the last row that this run recorded, whatever the run's outcome: also when it failed
-            // or the user cancelled it after some of its requests were recorded. A run that XMAT stopped, because it is
-            // closing or exiting, or because the run's tab closed, selects nothing, also when the user had cancelled it
-            // first (TrySelectLastRecorded refuses a revoked run); so does a run that recorded no row.
+            ShowOutcome(
+                plan,
+                sent,
+                refusal,
+                recording,
+                maxRedirects,
+                cancelled,
+                ReferenceEquals(_cancelledByUser, cancellation));
+            // Inspect selects the last recorded row for any outcome, including failure or user cancellation.
+            // A run revoked for close, shutdown, Stop, Disable, Remove, port change, or destination close
+            // selects nothing, even after user cancellation. TrySelectLastRecorded rejects revoked or empty runs.
             if (inspect && recording != null && (!cancelled || ReferenceEquals(_cancelledByUser, cancellation)))
                 _recording.TrySelectLastRecorded(recording);
         }
@@ -612,6 +812,11 @@ namespace XMAT.WebServiceCapture
 
         private DateTimeOffset Now => Clock?.Invoke() ?? DateTimeOffset.Now;
 
+        // Test seam.
+        internal Func<ModifierKeys> ReadModifiers { get; set; }
+
+        private ModifierKeys Modifiers => ReadModifiers?.Invoke() ?? Keyboard.Modifiers;
+
         // Test seams for Raw mode's work off the UI thread: how a draft's body is counted and checked, by default
         // RequestReplayDraft.TryCountBody, which the counts line also calls on the UI thread, for a body in the editor of at
         // most 64 Ki characters only; how a raw request is prepared, by default RawRequest.Prepare itself, so its signature,
@@ -632,14 +837,9 @@ namespace XMAT.WebServiceCapture
         // The client that sends. The window disposes the client that it created once it is closed and no run uses it.
         internal RequestReplayClient Client => _client;
 
-        // What Send froze at its entry, on the UI thread, without parsing anything (SendAsync): the request, as a copy that
-        // later edits do not change, which shares the body's text or bytes, never changed in place; whether its body is a
-        // form that Build form made; the most redirects; the transport as the controls held it: the HTTP version, and
-        // whether Connect to another endpoint is on, with the endpoint as typed; whether the URL has a '#', which numbers
-        // the requests; whether Upstream proxy is on, with the proxy as typed; whether Client certificate is on, with the
-        // certificate chosen in its list, if any; the time of Send, at which the question describes that certificate
-        // (PlanQuestion); and whether Automatically authenticate with Windows is on. Both checks of Send read only this, and
-        // the client (CheckSend, CheckSequence).
+        // What Send freezes on the UI thread: an immutable request/body, form flag, redirects, HTTP version,
+        // connect-to text, numbered-URL flag, selected route/proxy or exact acquired lease, certificate choice,
+        // send time and Windows-auth choice. Both checks read only this snapshot and the client.
         internal sealed record FrozenSend(
             RequestReplayDraft Draft,
             bool Form,
@@ -648,12 +848,14 @@ namespace XMAT.WebServiceCapture
             bool ConnectTo,
             string Endpoint,
             bool Numbered,
-            bool Proxy,
+            ComposerRouteKind Route,
             string ProxyText,
             bool ClientCertificate,
             ReplayCertificateListing Certificate,
             DateTimeOffset Time = default,
-            bool WindowsAuth = false);
+            bool WindowsAuth = false,
+            ManagedReplayRouteSelection ManagedRoute = null,
+            ManagedReplayRouteLease ManagedLease = null);
 
         // What a check of Send found: why nothing is sent, as the status says it (Refusal); otherwise the transport that it
         // parsed and checked, which for a URL with '#' is the one that the check of its numbers takes (CheckSequence), and
@@ -669,15 +871,9 @@ namespace XMAT.WebServiceCapture
             internal static SendCheck Refused(string refusal) => new(refusal, null, null, null);
         }
 
-        // What the one question of a run shows, made by the check that found its plan, off the UI thread (Of), so that the
-        // window only puts it together (ConfirmationMessage): the method and the URL as typed, bounded and escaped, since
-        // nothing bounds a method's length or checks a URL's path or query (MaxShownMethodChars, MaxShownUrlChars); the
-        // first and last numbers of a sequence, as its URLs have them; the endpoint of Connect to another endpoint, as
-        // parsed, and the URL's origin, which may keep Unicode, bounded and escaped (ShownOrigin); the proxy, as parsed, in
-        // its canonical form, ASCII and at most a few hundred characters; the client certificate as chosen at Send,
-        // described at the time of Send (CertificateDetails); and the one origin that may receive it, or whose challenges
-        // Windows authentication may answer, in ASCII, bounded and escaped, since nothing bounds its host. Display only:
-        // the run gets the plan, its transport and its permissions, never these texts.
+        // Display-only text built off-thread from the checked plan: bounded/escaped method, URL, sequence, endpoint,
+        // origin, proxy, certificate and CredentialOrigin. The body is represented only by kind and exact byte length,
+        // never content. The run receives the plan, transport and permissions, never these texts.
         internal sealed record PlanQuestion(
             string Method,
             string Url,
@@ -687,7 +883,9 @@ namespace XMAT.WebServiceCapture
             string ConnectToOrigin,
             string Proxy,
             string Certificate,
-            string CredentialOrigin)
+            string CredentialOrigin,
+            string ManagedRoute,
+            string Body = null)
         {
             internal static PlanQuestion Of(ReplayPlanPreview plan, FrozenSend send)
             {
@@ -705,6 +903,14 @@ namespace XMAT.WebServiceCapture
                 string credentialOrigin = plan.UsesClientCertificate || plan.UsesWindowsAuth
                     ? UntrustedText.Show(plan.CredentialOrigin?.ToString() ?? "", MaxShownOriginChars)
                     : null;
+                RequestReplayDraft template = plan.Template;
+                long bodyLength = template.GetBodyLength();
+                string bodyKey = send?.Form == true ? "COMPOSER_REVIEW_BODY_FORM" :
+                    template.HasBodyBytes ? "COMPOSER_REVIEW_BODY_BYTES" :
+                    template.BodyIsBase64 ? "COMPOSER_REVIEW_BODY_BASE64" :
+                    bodyLength == 0 ? "COMPOSER_REVIEW_BODY_NONE" :
+                    "COMPOSER_REVIEW_BODY_TEXT";
+                string body = Localization.GetLocalizedString(bodyKey, bodyLength);
                 return new PlanQuestion(
                     UntrustedText.Show(plan.Template.Method ?? "", MaxShownMethodChars),
                     UntrustedText.Show(plan.Template.Url ?? "", MaxShownUrlChars),
@@ -714,7 +920,11 @@ namespace XMAT.WebServiceCapture
                     plan.UsesConnectTo ? ShownOrigin(plan.Template.Url) : null,
                     plan.UsesProxy ? transport.Proxy.ToString() : null,
                     certificate,
-                    credentialOrigin);
+                    credentialOrigin,
+                    plan.UsesManagedProxy && send?.ManagedRoute != null
+                        ? ManagedRouteLabel(send.ManagedRoute)
+                        : null,
+                    body);
             }
         }
 
@@ -794,22 +1004,12 @@ namespace XMAT.WebServiceCapture
             return sequence;
         }
 
-        // Send's first check, off the UI thread, over what Send froze, in the order that its refusals keep: a form whose
-        // Content-Type the headers would drop (FormContentTypeDropped); the endpoint of Connect to another endpoint as typed
-        // (TryParseTransport), then the proxy of Upstream proxy as typed (TryParseProxy), each refused in fixed words that
-        // never repeat the text, then Client certificate without a certificate chosen (TryParseClientCertificate), with
-        // Automatically authenticate with Windows as it was; a part that a request file left out, which is never sent as the
-        // placeholder that the editors show for it; then, for a URL with '#', before its numbers are asked for, stored text
-        // from a capture without the text-format marker, that only its path or query has a '#', and a destination that is an
-        // IPv6 address with a zone, which no number changes, the first and last in the operation's order and in the words
-        // that the composer gives its codes (PlanError), with the transport that the check of its numbers takes once the user
-        // chose them (CheckSequence); otherwise that the request can be built, with what is wrong worded as building it says
-        // it, then the plan, as sending checks it, which refuses a proxy together with an endpoint, a client certificate or
-        // Windows authentication, Windows authentication with an endpoint, HTTP/2 only or the request's own Authorization
-        // header, and either credential for anything but one HTTPS origin (Previewed). Pure: it reads only what it is given,
-        // and the client, which makes an operation of its own for each check. The token is checked before each step and
-        // before the result is given, so a stopped check gives none. CreateRequestToSend and Preview take no token: a cancel
-        // that comes while either runs waits for it to return, as long as the request makes it.
+        // Send's pure off-thread first check over FrozenSend, preserving refusal order: form Content-Type, connect-to,
+        // explicit proxy, client certificate, managed-route availability, and omissions; for a '#' URL, stored text,
+        // sequence shape and IPv6 zone (numbers are checked later by CheckSequence);
+        // otherwise request build and shared plan checks. Refusals never echo option text.
+        // The client creates each operation. Cancellation is checked before each step and before returning;
+        // synchronous request construction and preview finish before cancellation is observed.
         internal static SendCheck CheckSend(FrozenSend send, RequestReplayClient client, CancellationToken cancellationToken)
         {
             ArgumentNullException.ThrowIfNull(send);
@@ -817,15 +1017,36 @@ namespace XMAT.WebServiceCapture
             if (FormContentTypeDropped(send.Form, send.Draft, cancellationToken))
                 return SendCheck.Refused(Localization.GetLocalizedString("COMPOSER_FORM_CONTENT_TYPE_DROPPED"));
             cancellationToken.ThrowIfCancellationRequested();
-            if (!TryParseTransport(send.HttpVersion, send.ConnectTo, send.Endpoint, out ReplayTransportOptions transport))
+            bool managed = send.Route == ComposerRouteKind.ManagedCapture;
+            if (!TryParseTransport(
+                managed ? ReplayHttpVersion.Http11 : send.HttpVersion,
+                !managed && send.ConnectTo,
+                send.Endpoint,
+                out ReplayTransportOptions transport))
                 return SendCheck.Refused(ErrorText(Localization.GetLocalizedString("COMPOSER_CONNECT_TO_INVALID")));
-            if (!TryParseProxy(send.Proxy, send.ProxyText, out ReplayProxy proxy))
+            if (!TryParseProxy(
+                send.Route == ComposerRouteKind.ExplicitProxy,
+                send.ProxyText,
+                out ReplayProxy proxy))
                 return SendCheck.Refused(ErrorText(Localization.GetLocalizedString("COMPOSER_PROXY_INVALID")));
             transport = transport with { Proxy = proxy };
-            if (!TryParseClientCertificate(send.ClientCertificate, send.Certificate, out ReplayClientCertificate certificate))
+            if (!TryParseClientCertificate(
+                !managed && send.ClientCertificate,
+                send.Certificate,
+                out ReplayClientCertificate certificate))
                 return SendCheck.Refused(ErrorText(Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_NONE")));
             transport = transport with { ClientCertificate = certificate };
-            transport = transport with { WindowsAuth = send.WindowsAuth };
+            transport = transport with
+            {
+                WindowsAuth = !managed && send.WindowsAuth,
+                ManagedRoute = managed ? send.ManagedLease : null,
+            };
+            if (managed && (send.ManagedRoute == null || send.ManagedLease == null))
+            {
+                return SendCheck.Refused(
+                    Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_UNAVAILABLE"));
+            }
+
             if (send.Draft.Omissions.Any)
                 return SendCheck.Refused(ErrorText(IncompleteText(send.Draft.Omissions)));
             try
@@ -902,9 +1123,12 @@ namespace XMAT.WebServiceCapture
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            OperationDiagnostic diagnostic = FirstDiagnostic(preview.Diagnostics);
             SendCheck found = preview.Succeeded
                 ? new SendCheck(null, preview.Value.Transport, preview.Value, PlanQuestion.Of(preview.Value, send))
-                : SendCheck.Refused(ErrorText(PlanError(FirstDiagnostic(preview.Diagnostics), send.Draft, sequence)));
+                : SendCheck.Refused(IsManagedRouteDiagnostic(diagnostic?.Code)
+                    ? PlanError(diagnostic, send.Draft, sequence)
+                    : ErrorText(PlanError(diagnostic, send.Draft, sequence)));
             cancellationToken.ThrowIfCancellationRequested();
             return found;
         }
@@ -918,10 +1142,23 @@ namespace XMAT.WebServiceCapture
         internal static string RunRefusalText(OperationDiagnostic diagnostic, ReplayPlanPreview plan)
         {
             ArgumentNullException.ThrowIfNull(plan);
-            return plan.UsesRaw
-                ? RawRefusalText(diagnostic)
-                : ErrorText(PlanError(diagnostic, plan.Template, plan.Sequence));
+            if (plan.UsesRaw)
+            {
+                return RawRefusalText(diagnostic);
+            }
+
+            string refusal = PlanError(diagnostic, plan.Template, plan.Sequence);
+            return IsManagedRouteDiagnostic(diagnostic?.Code) ? refusal : ErrorText(refusal);
         }
+
+        private static bool IsManagedRouteDiagnostic(string code) =>
+            code is ReplayOperation.ManagedRouteInvalidCode or
+                ReplayOperation.ManagedRouteClosedCode or
+                ReplayOperation.ManagedRouteBusyCode or
+                ReplayOperation.ManagedRouteScopeCode or
+                ReplayOperation.ManagedRouteUnsupportedCode or
+                ReplayOperation.ManagedRoutePolicyCode or
+                ReplayOperation.ManagedRouteLoopCode;
 
         // Why a raw send was refused, by its check or as it was sent: each Raw mode code in its fixed text (RawSendWording),
         // Connect to another endpoint's codes in Raw mode's words, stored text from a capture without the text-format marker
@@ -936,13 +1173,10 @@ namespace XMAT.WebServiceCapture
             _ => diagnostic?.Message ?? Localization.GetLocalizedString("COMPOSER_FAILED"),
         });
 
-        // Why the operation refused a run: what the composer says itself about Fiddler's control headers, the transport
-        // options, Upstream proxy's included, a client certificate (ClientCertificateRefusalKey), Windows authentication
-        // (WindowsAuthRefusalKey), stored text from a capture without the text-format marker, as Edit and resend refuses
-        // it, a destination with an IPv6 zone, in the words of the shared diagnostic, and a part that a request file left
-        // out; for a sequence whose request cannot be built, what building it with the widest number says, as a single send
-        // says it; otherwise the operation's message, such as a run that is too large. Building the widest request parses
-        // it, so this runs off the UI thread only (Previewed, RunRefusalText).
+        // Why the operation refused a run: fixed composer wording for control headers and transport options, including
+        // ClientCertificateRefusalKey and WindowsAuthRefusalKey; stored-text, IPv6-zone, and omitted-part errors.
+        // Sequence build failures use the exception message; unmapped codes use diagnostic?.Message.
+        // Building the widest request parses it, so this runs off the UI thread only (Previewed, RunRefusalText).
         private static string PlanError(OperationDiagnostic diagnostic, RequestReplayDraft draft, ReplaySequence sequence)
         {
             string explained = diagnostic?.Code switch
@@ -953,6 +1187,13 @@ namespace XMAT.WebServiceCapture
                 ReplayOperation.ConnectToDeniedCode => "COMPOSER_CONNECT_TO_DENIED",
                 ReplayOperation.ProxyConnectToCode => "COMPOSER_PROXY_CONNECT_TO",
                 ReplayOperation.ProxyPolicyCode => "COMPOSER_PROXY_POLICY",
+                ReplayOperation.ManagedRouteInvalidCode => "COMPOSER_MANAGED_ROUTE_UNAVAILABLE",
+                ReplayOperation.ManagedRouteClosedCode => "COMPOSER_MANAGED_ROUTE_UNAVAILABLE",
+                ReplayOperation.ManagedRouteBusyCode => "COMPOSER_MANAGED_ROUTE_BUSY",
+                ReplayOperation.ManagedRouteScopeCode => "COMPOSER_MANAGED_ROUTE_SCOPE",
+                ReplayOperation.ManagedRouteUnsupportedCode => "COMPOSER_MANAGED_ROUTE_UNSUPPORTED",
+                ReplayOperation.ManagedRoutePolicyCode => "COMPOSER_MANAGED_ROUTE_POLICY",
+                ReplayOperation.ManagedRouteLoopCode => "COMPOSER_MANAGED_ROUTE_LOOP",
                 ReplayOperation.StoredTextAmbiguousCode => "REPLAY_CAPTURE_TEXT_AMBIGUOUS",
                 ReplayDestination.ScopedIpv6Code => "REPLAY_DESTINATION_SCOPED_IPV6",
                 _ => ClientCertificateRefusalKey(diagnostic?.Code) ?? WindowsAuthRefusalKey(diagnostic?.Code),
@@ -1048,33 +1289,132 @@ namespace XMAT.WebServiceCapture
                     question.Start,
                     question.End,
                     question.Url);
+            List<string> paragraphs = OptionParagraphs(plan, maxRedirects, question);
+            paragraphs.Insert(0, message);
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Option paragraphs are ordered: connect-to, proxy, managed capture, certificate, Windows auth, then redirects.
+        // Confirmation and Review before send share them.
+        private static List<string> OptionParagraphs(ReplayPlanPreview plan, int maxRedirects, PlanQuestion question)
+        {
+            var paragraphs = new List<string>();
             if (plan.UsesConnectTo)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_CONNECT_TO", question.ConnectTo, question.ConnectToOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_CONNECT_TO", question.ConnectTo, question.ConnectToOrigin));
             }
 
             if (plan.UsesProxy)
             {
-                message += "\n\n" + Localization.GetLocalizedString("COMPOSER_CONFIRM_PROXY", question.Proxy);
+                paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_PROXY", question.Proxy));
+            }
+
+            if (plan.UsesManagedProxy)
+            {
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_MANAGED_ROUTE",
+                    question.ManagedRoute));
             }
 
             if (plan.UsesClientCertificate)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_CLIENT_CERT", question.Certificate, question.CredentialOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_CLIENT_CERT", question.Certificate, question.CredentialOrigin));
             }
 
             if (plan.UsesWindowsAuth)
             {
-                message += "\n\n" + Localization.GetLocalizedString(
-                    "COMPOSER_CONFIRM_WINDOWS_AUTH", question.CredentialOrigin);
+                paragraphs.Add(Localization.GetLocalizedString(
+                    "COMPOSER_CONFIRM_WINDOWS_AUTH", question.CredentialOrigin));
             }
 
-            return maxRedirects == 0
-                ? message
-                : message + "\n\n" + Localization.GetLocalizedString("COMPOSER_CONFIRM_REDIRECTS", maxRedirects);
+            if (maxRedirects != 0)
+            {
+                paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_REDIRECTS", maxRedirects));
+            }
+
+            return paragraphs;
         }
+
+        // Review uses only bounded text and risks from the frozen checked plan,
+        // never current controls or body/header content.
+        internal static string ReviewMessage(ReplayPlanPreview plan, int maxRedirects, PlanQuestion question)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            ArgumentNullException.ThrowIfNull(question);
+            bool sequence = plan.Sequence != null;
+            ReplayOptions options = RequestReplayClient.ComposerOptions(maxRedirects, plan.Transport, plan);
+            var details = new List<string>();
+            if (!plan.UsesConnectTo && !plan.UsesProxy && !plan.UsesManagedProxy)
+            {
+                details.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_DIRECT"));
+            }
+
+            details.Add(Localization.GetLocalizedString(
+                "COMPOSER_REVIEW_HTTP_VERSION",
+                Localization.GetLocalizedString(HttpVersionKey(options.EffectiveTransport.HttpVersion))));
+            if (maxRedirects == 0)
+            {
+                details.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_NO_REDIRECTS"));
+            }
+
+            if (question.Body != null)
+            {
+                details.Add(question.Body);
+            }
+
+            details.Add(LimitsText(options));
+            var paragraphs = new List<string>
+            {
+                sequence
+                    ? Localization.GetLocalizedString(
+                        "COMPOSER_REVIEW_SEQUENCE", plan.Sends, question.Method, question.Start, question.End, question.Url)
+                    : Localization.GetLocalizedString("COMPOSER_REVIEW_SEND", question.Method, question.Url),
+            };
+            string risks = RiskText(plan, sequence);
+            if (risks != null)
+            {
+                paragraphs.Add(risks);
+            }
+
+            paragraphs.Add(string.Join("\n", details));
+            paragraphs.AddRange(OptionParagraphs(plan, maxRedirects, question));
+            paragraphs.Add(Localization.GetLocalizedString(
+                sequence ? "COMPOSER_REVIEW_QUESTION_SEQUENCE" : "COMPOSER_REVIEW_QUESTION"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        private static string HttpVersionKey(ReplayHttpVersion version) => version switch
+        {
+            ReplayHttpVersion.Http11 => "COMPOSER_HTTP_VERSION_11",
+            ReplayHttpVersion.Http2 => "COMPOSER_HTTP_VERSION_2",
+            _ => "COMPOSER_HTTP_VERSION_AUTO",
+        };
+
+        // Review names only unsafe-method and origin-change risks present in the plan.
+        private static string RiskText(ReplayPlanPreview plan, bool sequence)
+        {
+            var risks = new List<string>();
+            if (plan.UsesUnsafeMethod)
+            {
+                risks.Add(Localization.GetLocalizedString(
+                    sequence ? "COMPOSER_REVIEW_UNSAFE_SEQUENCE" : "COMPOSER_REVIEW_UNSAFE"));
+                risks.Add(Localization.GetLocalizedString("COMPOSER_REVIEW_CANNOT_UNDO"));
+            }
+
+            if (plan.ChangesOrigin)
+            {
+                risks.Add(Localization.GetLocalizedString(
+                    sequence ? "COMPOSER_REVIEW_ORIGIN_SEQUENCE" : "COMPOSER_REVIEW_ORIGIN"));
+            }
+
+            return risks.Count == 0 ? null : string.Join(" ", risks);
+        }
+
+        // Review shows timeout and response limit from the options execution will use.
+        private static string LimitsText(ReplayOptions options) => Localization.GetLocalizedString(
+            "COMPOSER_REVIEW_LIMITS", options.EffectiveTimeout.TotalSeconds, options.MaxResponseBytes / BytesPerMiB);
 
         // The send's button: Send request, or Send requests for a sequence. It is red when the requests may change server
         // data or go to another origin, which sending can't undo.
@@ -1101,7 +1441,8 @@ namespace XMAT.WebServiceCapture
             string refusal,
             ReplayRecording recording,
             int maxRedirects,
-            bool cancelled)
+            bool cancelled,
+            bool cancelledByUser = false)
         {
             ReplayRecorder recorder = recording?.Recorder;
             if (sent == null)
@@ -1112,7 +1453,14 @@ namespace XMAT.WebServiceCapture
                 return;
             }
 
-            if (recorder is { NotRecorded: > 0, LastItem: ReplayItemResult notRecorded })
+            string managedRouteCancellation = cancelled
+                ? ManagedRouteCancellationText(plan, sent, cancelledByUser)
+                : null;
+            if (recorder is { NotRecorded: > 0, LastItem: ReplayItemResult notRecorded } &&
+                (!cancelled ||
+                    (!cancelledByUser &&
+                        !recording.CancelledByOwner &&
+                        managedRouteCancellation == null)))
             {
                 StatusText.Text = WithRecording(ItemStatus(notRecorded, plan), recording);
                 return;
@@ -1120,6 +1468,18 @@ namespace XMAT.WebServiceCapture
 
             if (cancelled)
             {
+                if (recording?.CancelledByOwner == true && !cancelledByUser)
+                {
+                    StatusText.Text = OwnerCancellationText(recording, plan.Sends);
+                    return;
+                }
+                if (managedRouteCancellation is string routeEnded)
+                {
+                    StatusText.Text = WithRecording(routeEnded, recording);
+                    RefreshManagedRoutes(retainSelection: true);
+                    return;
+                }
+
                 // A cancelled Parsed send usually has no row in the Replays tab, though it may have reached the server. A raw
                 // send that began has its row, with its write state, and is worded from it; one cancelled before it began
                 // sent nothing and has no row.
@@ -1131,6 +1491,10 @@ namespace XMAT.WebServiceCapture
                         ? CancelledText(recording)
                         : WithRecording(
                             Localization.GetLocalizedString("COMPOSER_SEQUENCE_CANCELLED", sent.Sends, plan.Sends), recording);
+                if (plan.UsesManagedProxy && plan.Transport?.ManagedRoute?.IsCurrent == false)
+                {
+                    RefreshManagedRoutes(retainSelection: true);
+                }
                 return;
             }
 
@@ -1138,6 +1502,10 @@ namespace XMAT.WebServiceCapture
             {
                 StatusText.Text = WithRecording(
                     refusal ?? ErrorText(Localization.GetLocalizedString("COMPOSER_FAILED")), recording);
+                if (plan.UsesManagedProxy && plan.Transport?.ManagedRoute?.IsCurrent == false)
+                {
+                    RefreshManagedRoutes(retainSelection: true);
+                }
                 return;
             }
 
@@ -1148,13 +1516,23 @@ namespace XMAT.WebServiceCapture
             var status = new List<string>();
             if (plan.Sequence == null)
             {
-                status.Add(SendStatus(last, plan.UsesProxy, plan.UsesClientCertificate, plan.UsesWindowsAuth));
+                status.Add(SendStatus(
+                    last,
+                    plan.UsesProxy,
+                    plan.UsesManagedProxy,
+                    plan.UsesClientCertificate,
+                    plan.UsesWindowsAuth));
             }
             else
             {
                 ReplayResult result = sent.Result.Value;
                 status.Add(Localization.GetLocalizedString(
                     "COMPOSER_SEQUENCE_COMPLETED", result.Items.Count, result.Completed, result.Failed));
+                if (plan.UsesManagedProxy &&
+                    result.Items.LastOrDefault(item => item.Outcome != ReplayOutcome.Completed) is ReplayItemResult failed)
+                {
+                    status.Add(ManagedFailureText(failed.Code, failed.ManagedRefusal, failed.Redirects));
+                }
                 int notFollowed = result.Items.Count(item => RedirectStopText(item.Code, maxRedirects) != null);
                 if (notFollowed > 0)
                     status.Add(Localization.GetLocalizedString("COMPOSER_SEQUENCE_REDIRECTS_STOPPED", notFollowed));
@@ -1168,13 +1546,22 @@ namespace XMAT.WebServiceCapture
             if (last?.Outcome == ReplayOutcome.Completed && RedirectStopText(last.Code, maxRedirects) is string stop)
                 status.Add(stop);
             StatusText.Text = WithRecording(string.Join(" ", status), recording);
+            if (plan.UsesManagedProxy && plan.Transport?.ManagedRoute?.IsCurrent == false)
+            {
+                RefreshManagedRoutes(retainSelection: true);
+            }
         }
 
-        // The status of one send: its response, or why it got none. A send through an upstream proxy (proxied) says why in
+        // The status of one send: its response, or why it got none. A send through an explicit proxy (proxied) says why in
         // the words of its code only (ProxyFailureText), never in an exception's message, which can name the proxy, and so
         // does a send that could offer a client certificate (certified), answer challenges with Windows authentication
         // (windowsAuth) or both, in words that say where they go; any other send says it as it always did.
-        private static string SendStatus(ReplayExchange exchange, bool proxied, bool certified, bool windowsAuth) =>
+        private static string SendStatus(
+            ReplayExchange exchange,
+            bool proxied,
+            bool managed,
+            bool certified,
+            bool windowsAuth) =>
             StatusOf(
                 new SendFacts(
                     exchange?.Outcome,
@@ -1186,8 +1573,11 @@ namespace XMAT.WebServiceCapture
                     exchange?.Raw == true,
                     exchange?.RequestWrite,
                     exchange?.RequestBytesWritten,
-                    exchange?.ResponseFraming),
+                    exchange?.ResponseFraming,
+                    exchange?.ManagedRefusal,
+                    exchange?.Redirects ?? 0),
                 proxied,
+                managed,
                 certified,
                 windowsAuth);
 
@@ -1206,17 +1596,26 @@ namespace XMAT.WebServiceCapture
                     item.Raw,
                     item.RequestWrite,
                     item.RequestBytesWritten,
-                    item.ResponseFraming),
+                    item.ResponseFraming,
+                    item.ManagedRefusal,
+                    item.Redirects),
                 plan.UsesProxy,
+                plan.UsesManagedProxy,
                 plan.UsesClientCertificate,
                 plan.UsesWindowsAuth);
 
-        private static string StatusOf(SendFacts sent, bool proxied, bool certified, bool windowsAuth) =>
+        private static string StatusOf(
+            SendFacts sent,
+            bool proxied,
+            bool managed,
+            bool certified,
+            bool windowsAuth) =>
             sent.Raw ? RawStatusOf(sent) : sent.Outcome switch
             {
                 ReplayOutcome.Completed => CompletedText(sent),
                 ReplayOutcome.TimedOut => Localization.GetLocalizedString("COMPOSER_TIMEOUT"),
                 ReplayOutcome.TooLarge => ErrorText(Localization.GetLocalizedString("COMPOSER_TOO_LARGE")),
+                _ when managed => ManagedFailureText(sent.Code, sent.ManagedRefusal, sent.Redirects),
                 _ when proxied => ErrorText(ProxyFailureText(sent.Code)),
                 _ when certified && windowsAuth =>
                     ErrorText(Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_WINDOWS_AUTH_FAILED")),
@@ -1224,6 +1623,64 @@ namespace XMAT.WebServiceCapture
                 _ when windowsAuth => ErrorText(Localization.GetLocalizedString("COMPOSER_WINDOWS_AUTH_FAILED")),
                 _ => ErrorText(sent.Error ?? Localization.GetLocalizedString("COMPOSER_FAILED")),
             };
+
+        internal static string ManagedFailureText(string code, string refusal, int redirects = 0) =>
+            code == ReplayOperation.ManagedRouteBusyCode && redirects > 0
+                ? Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_BUSY_REDIRECT", redirects)
+                : Localization.GetLocalizedString(code switch
+                {
+                    ReplayOperation.ManagedRouteInvalidCode => "COMPOSER_MANAGED_ROUTE_UNAVAILABLE",
+                    ReplayOperation.ManagedRouteClosedCode => "COMPOSER_MANAGED_ROUTE_UNAVAILABLE",
+                    ReplayOperation.ManagedRouteBusyCode => "COMPOSER_MANAGED_ROUTE_BUSY",
+                    ReplayOperation.ManagedRouteScopeCode => "COMPOSER_MANAGED_ROUTE_SCOPE",
+                    ReplayOperation.ManagedRouteUnsupportedCode => "COMPOSER_MANAGED_ROUTE_UNSUPPORTED",
+                    ReplayOperation.ManagedRoutePolicyCode => "COMPOSER_MANAGED_ROUTE_POLICY",
+                    ReplayOperation.ManagedRouteLoopCode => "COMPOSER_MANAGED_ROUTE_LOOP",
+                    ReplayOperation.ManagedRouteRefusedCode => ManagedReplayUi.RefusalKey(
+                        refusal,
+                        "COMPOSER_MANAGED_REFUSED_",
+                        "COMPOSER_MANAGED_REFUSED_UNKNOWN"),
+                    _ => "COMPOSER_MANAGED_ROUTE_FAILED",
+                });
+
+        // Only a typed route-closed diagnostic identifies route loss; caller cancellation remains distinct.
+        internal static string ManagedRouteCancellationText(
+            ReplayPlanPreview plan,
+            RequestReplayBatchResult sent,
+            bool cancelledByUser)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            return plan.UsesManagedProxy && !cancelledByUser &&
+                sent != null &&
+                sent.Result.Outcome == OperationOutcome.Cancelled &&
+                sent.Result.Diagnostics.Any(
+                    diagnostic => diagnostic.Code == ReplayOperation.ManagedRouteClosedCode)
+                    ? Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_UNAVAILABLE")
+                    : null;
+        }
+
+        private static string OwnerCancellationText(ReplayRecording recording, long planned)
+        {
+            ReplayRecorder recorder = recording.Recorder;
+            string status = ManagedReplayUi.OwnerCancellationText(
+                recorder.Recorded,
+                planned,
+                recorder.Destination);
+            if (recorder.OmittedBodies > 0)
+            {
+                status += " " + Localization.GetLocalizedString(
+                    "COMPOSER_RECORDED_WITHOUT_BODIES",
+                    recorder.Destination,
+                    recorder.BodyBudgetBytes / (1024 * 1024));
+            }
+            if (recorder.NotRecorded > 0)
+            {
+                status += " " + Localization.GetLocalizedString(
+                    "COMPOSER_NOT_RECORDED",
+                    recorder.Destination);
+            }
+            return status;
+        }
 
         // A raw send's status: its outcome in the words of its code, never an exception's message, then what XMAT
         // knows of the request's write (RawSendWording.WriteSentence), which a completed send, and a response too large to
@@ -1271,9 +1728,11 @@ namespace XMAT.WebServiceCapture
             bool Raw = false,
             string RequestWrite = null,
             long? BytesWritten = null,
-            string ResponseFraming = null);
+            string ResponseFraming = null,
+            string ManagedRefusal = null,
+            int Redirects = 0);
 
-        // Why a send through an upstream proxy got no response, by its code: an HTTP 407 was received
+        // Why a send through an explicit proxy got no response, by its code: an HTTP 407 was received
         // (Proxy Authentication Required), from the proxy or from inside its tunnel, which XMAT never answers or retries; the
         // proxy opened no tunnel to an HTTPS server; it could not be reached; or anything else, such as a server certificate
         // that this PC does not trust. XMAT never sent such a request directly instead.
@@ -1385,6 +1844,8 @@ namespace XMAT.WebServiceCapture
             // The history view ends with the window: its subscription, its queued rebuild and its items do not outlive it.
             HistoryMenu.IsOpen = false;
             CloseHistoryView();
+            SendOptionsMenu.IsOpen = false;
+            _compositions.Clear();
             // The response's preview stops now, not when the view is unloaded later: a closed window shows nothing.
             ResponseView.StopPreview();
             // And so does the counts line's update.
@@ -1509,6 +1970,7 @@ namespace XMAT.WebServiceCapture
             RequestEditor.IsEnabled = !busy;
             OmissionsPanel.IsEnabled = !busy;
             SendButton.IsEnabled = !busy;
+            SendOptionsButton.IsEnabled = !busy;
             OpenRequestButton.IsEnabled = !busy;
             SaveRequestButton.IsEnabled = !busy && _mode == ComposerMode.Parsed;
             CancelSendButton.IsEnabled = busy;
@@ -1545,17 +2007,16 @@ namespace XMAT.WebServiceCapture
                             ? Localization.GetLocalizedString("COMPOSER_COPY_CURL_LARGE_BODY")
                             : null;
 
-        // The option that makes a cURL export unsupported now, as RequestCurlExporter.Prepare names it: a URL with '#', which
-        // sends one request per number; redirects followed, which curl would follow its own way; HTTP/2 only, which the
-        // inbox curl.exe does not send; Connect to another endpoint; Client certificate, which XMAT never exports;
-        // Automatically authenticate with Windows, which XMAT never hands to curl; or Upstream proxy, through which curl
-        // would not send. Null when there is none: Automatic and HTTP/1.1 only are exported.
+        // cURL export refuses numbered URLs, redirects, HTTP/2-only, connect-to, managed routes, certificates,
+        // Windows authentication, and explicit proxies. Automatic and HTTP/1.1-only are supported.
         private CurlUnsupported? UnsupportedCurlOption()
         {
             if (UrlBox.Text.Contains(ReplaySequence.Placeholder))
                 return CurlUnsupported.NumberedUrl;
             if (FollowRedirectsBox.IsChecked == true)
                 return CurlUnsupported.Redirects;
+            if (_routeKind == ComposerRouteKind.ManagedCapture)
+                return CurlUnsupported.ManagedRoute;
             if (SelectedHttpVersion == ReplayHttpVersion.Http2)
                 return CurlUnsupported.Http2Exact;
             if (ConnectToBox.IsChecked == true)
@@ -1564,7 +2025,11 @@ namespace XMAT.WebServiceCapture
                 return CurlUnsupported.ClientCertificate;
             if (WindowsAuthBox.IsChecked == true)
                 return CurlUnsupported.WindowsAuth;
-            return ProxyBox.IsChecked == true ? CurlUnsupported.Proxy : null;
+            return _routeKind switch
+            {
+                ComposerRouteKind.ExplicitProxy => CurlUnsupported.Proxy,
+                _ => null,
+            };
         }
 
         // Why an option makes the cURL exports unavailable: the same words before and after Prepare.
@@ -1576,6 +2041,7 @@ namespace XMAT.WebServiceCapture
                 CurlUnsupported.Http2Exact => "COMPOSER_CURL_HTTP2",
                 CurlUnsupported.ConnectTo => "COMPOSER_CURL_CONNECT_TO",
                 CurlUnsupported.Proxy => "COMPOSER_CURL_PROXY",
+                CurlUnsupported.ManagedRoute => "COMPOSER_CURL_MANAGED_ROUTE",
                 CurlUnsupported.ClientCertificate => "COMPOSER_CURL_CLIENT_CERT",
                 CurlUnsupported.WindowsAuth => "COMPOSER_CURL_WINDOWS_AUTH",
                 CurlUnsupported.Raw => "COMPOSER_CURL_RAW",
@@ -1593,7 +2059,7 @@ namespace XMAT.WebServiceCapture
                 HttpVersionBox.Items[0];
 
         // The transport that the controls choose now, or false when Connect to another endpoint is on with text that is not
-        // an IP address and port (TryParseTransport), Upstream proxy with text that is not a proxy (TryParseProxy), or Client
+        // an IP address and port (TryParseTransport), Explicit proxy with text that is not a proxy (TryParseProxy), or Client
         // certificate without a certificate chosen (TryParseClientCertificate), with Automatically authenticate with Windows
         // as it is. The cURL exports read it so, after their availability, which already refuses these options, and pass it
         // to RequestCurlExporter.Prepare, which refuses them again; Send freezes the controls as they are and parses them off
@@ -1601,9 +2067,17 @@ namespace XMAT.WebServiceCapture
         private bool TryReadTransport(out ReplayTransportOptions transport)
         {
             transport = null;
+            if (_routeKind == ComposerRouteKind.ManagedCapture)
+            {
+                return false;
+            }
+
             bool connectTo = ConnectToBox.IsChecked == true;
             if (!TryParseTransport(SelectedHttpVersion, connectTo, ConnectToText.Text, out ReplayTransportOptions read) ||
-                !TryParseProxy(ProxyBox.IsChecked == true, ProxyText.Text, out ReplayProxy proxy) ||
+                !TryParseProxy(
+                    _routeKind == ComposerRouteKind.ExplicitProxy,
+                    ProxyText.Text,
+                    out ReplayProxy proxy) ||
                 !TryParseClientCertificate(
                     ClientCertificateBox.IsChecked == true, SelectedCertificate, out ReplayClientCertificate certificate))
             {
@@ -1635,9 +2109,8 @@ namespace XMAT.WebServiceCapture
             return true;
         }
 
-        // The upstream proxy from what the controls held: none while Upstream proxy is off, whatever its text; with it on,
-        // the proxy as typed, trimmed and parsed (ReplayProxy.TryParse), in its canonical form; false when that text is not
-        // a proxy that XMAT sends through. Pure.
+        // The explicit proxy from the controls: none while its route is off, whatever its text; when on, the trimmed,
+        // canonical parsed proxy. False only when selected text is not a proxy that XMAT sends through. Pure.
         private static bool TryParseProxy(bool on, string text, out ReplayProxy proxy)
         {
             proxy = null;
@@ -1659,27 +2132,828 @@ namespace XMAT.WebServiceCapture
         private void UrlBox_TextChanged(object sender, TextChangedEventArgs e) =>
             UpdateCurlAvailability();
 
-        private void HttpVersion_Changed(object sender, SelectionChangedEventArgs e) => UpdateCurlAvailability();
-
-        private void ConnectTo_Changed(object sender, RoutedEventArgs e)
+        private void HttpVersion_Changed(object sender, SelectionChangedEventArgs e)
         {
-            ConnectToText.IsEnabled = ConnectToBox.IsChecked == true;
+            if (!_updatingRoute &&
+                _routeKind != ComposerRouteKind.ManagedCapture &&
+                _mode == ComposerMode.Parsed)
+            {
+                _nonManagedHttpVersion = SelectedHttpVersion;
+            }
+
             UpdateCurlAvailability();
         }
 
-        private void Proxy_Changed(object sender, RoutedEventArgs e)
+        private void ConnectTo_Changed(object sender, RoutedEventArgs e)
         {
-            ProxyText.IsEnabled = ProxyBox.IsChecked == true;
+            ConnectToText.IsEnabled =
+                _routeKind != ComposerRouteKind.ManagedCapture &&
+                ConnectToBox.IsChecked == true;
             UpdateCurlAvailability();
         }
 
         private void ClientCertificate_Changed(object sender, RoutedEventArgs e)
         {
-            ClientCertificateList.IsEnabled = ClientCertificateBox.IsChecked == true;
+            ClientCertificateList.IsEnabled =
+                _mode != ComposerMode.Raw &&
+                _routeKind != ComposerRouteKind.ManagedCapture &&
+                ClientCertificateBox.IsChecked == true;
             UpdateCurlAvailability();
         }
 
         private void WindowsAuth_Changed(object sender, RoutedEventArgs e) => UpdateCurlAvailability();
+
+        internal ComposerRouteKind SelectedRoute => _routeKind;
+
+        internal ManagedReplayRouteSelection SelectedManagedRoute => _managedRouteSelection;
+
+        private void RequestEditorScroll_SizeChanged(object sender, SizeChangedEventArgs e) =>
+            UpdateRequestEditorViewport();
+
+        private void RequestEditorScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (ReferenceEquals(e.OriginalSource, RequestEditorScroll) &&
+                (Math.Abs(e.ViewportWidthChange) > 0.01 || Math.Abs(e.ViewportHeightChange) > 0.01))
+            {
+                UpdateRequestEditorViewport();
+            }
+        }
+
+        private static void BoundedRegion_ScrollChanged(object sender, ScrollChangedEventArgs e)
+        {
+            if (sender is ScrollViewer region && ReferenceEquals(e.OriginalSource, region))
+            {
+                UpdateBoundedRegionTabStop(region);
+            }
+        }
+
+        private void RequestComposerWindow_SizeChanged(object sender, SizeChangedEventArgs e) =>
+            UpdateRequestEditorViewport();
+
+        private void RequestEditorPart_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            if (sender is ScrollViewer region && !ReferenceEquals(region, RequestEditorScroll))
+            {
+                UpdateBoundedRegionTabStop(region);
+            }
+            UpdateRequestEditorViewport();
+        }
+
+        private static void UpdateBoundedRegionTabStop(ScrollViewer region)
+        {
+            bool scrollable =
+                region.Visibility == Visibility.Visible &&
+                region.IsEnabled &&
+                region.ActualWidth > 0 &&
+                region.ActualHeight > 0 &&
+                region.ScrollableHeight > 0.5;
+            if (scrollable)
+            {
+                region.Focusable = true;
+            }
+            region.IsTabStop = scrollable;
+        }
+
+        private void UpdateRequestEditorViewport()
+        {
+            if (_updatingEditorViewport)
+            {
+                return;
+            }
+
+            _updatingEditorViewport = true;
+            try
+            {
+                bool largeText = HeadersBox.FontSize > 20;
+                double lineHeight = Math.Max(HeadersBox.FontSize * 1.35, HeadersBox.FontSize + 4);
+
+                double horizontalScrollbar = SystemParameters.HorizontalScrollBarHeight;
+                double headerFloor = Math.Max(
+                    HeaderEditorFloor,
+                    Math.Ceiling(lineHeight * 2 + 12 + horizontalScrollbar));
+                double bodyFloor = Math.Max(
+                    BodyEditorFloor,
+                    Math.Ceiling(lineHeight * 3 + 12 + horizontalScrollbar));
+                HeaderEditorRow.MinHeight = headerFloor;
+                BodyEditorRow.MinHeight = bodyFloor;
+                UpdateBoundedChrome(largeText, headerFloor, bodyFloor);
+
+                double viewportWidth = RequestEditorScroll.ViewportWidth;
+                double viewportHeight = RequestEditorScroll.ViewportHeight;
+                double layoutWidth =
+                    RequestEditorScroll.ActualWidth - SystemParameters.VerticalScrollBarWidth;
+                if (!double.IsFinite(layoutWidth) || layoutWidth <= 0)
+                {
+                    return;
+                }
+
+                UpdateCurlAndFooterLayout(largeText);
+
+                Orientation routeOrientation =
+                    layoutWidth < CompactRouteStackWidth || largeText
+                        ? Orientation.Vertical
+                        : Orientation.Horizontal;
+                DirectRouteCard.Orientation = routeOrientation;
+                ProxyRouteCard.Orientation = routeOrientation;
+                ManagedRouteCard.Orientation = routeOrientation;
+                double stackedRouteWidth = Math.Max(
+                    160,
+                    (double.IsFinite(viewportWidth) && viewportWidth > 0
+                        ? viewportWidth
+                        : layoutWidth) - 44);
+                ProxyText.Width = routeOrientation == Orientation.Vertical
+                    ? stackedRouteWidth
+                    : double.NaN;
+                ManagedRouteBox.Width = routeOrientation == Orientation.Vertical
+                    ? stackedRouteWidth
+                    : double.NaN;
+                ProxyText.HorizontalAlignment = routeOrientation == Orientation.Vertical
+                    ? HorizontalAlignment.Left
+                    : HorizontalAlignment.Stretch;
+                ManagedRouteBox.HorizontalAlignment = routeOrientation == Orientation.Vertical
+                    ? HorizontalAlignment.Left
+                    : HorizontalAlignment.Stretch;
+                FollowRedirectsBox.MaxWidth = layoutWidth;
+                InspectSessionBox.MaxWidth = layoutWidth;
+
+                bool pairAdvancedFields =
+                    LookState.Current.IsNewLook &&
+                    CanPairAdvancedFields(layoutWidth);
+                FormWrapPanel.SetIsField(HttpVersionBox, pairAdvancedFields);
+                FormWrapPanel.SetIsField(ConnectToText, pairAdvancedFields);
+                FormWrapPanel.SetIsField(ClientCertificateList, pairAdvancedFields);
+                UpdateOriginalOptionPairing(layoutWidth);
+
+                if (!double.IsFinite(viewportHeight) || viewportHeight <= 0)
+                {
+                    return;
+                }
+
+                double autoHeight =
+                    DesiredHeight(ModeButton) +
+                    DesiredHeight(MethodUrlPanel) +
+                    DesiredHeight(HeadersLabel) +
+                    DesiredHeight(RawHeadLabel) +
+                    DesiredHeight(RawCountsText) +
+                    DesiredHeight(BodyActionsPanel) +
+                    DesiredHeight(RedirectOptionsPanel) +
+                    DesiredHeight(RoutePanel) +
+                    DesiredHeight(AdvancedOptionsPanel);
+                double minimumHeight = Math.Ceiling(autoHeight + headerFloor + bodyFloor);
+                double editorHeight = Math.Max(viewportHeight, minimumHeight);
+                if (Math.Abs(RequestEditor.MinHeight - minimumHeight) > 0.5)
+                {
+                    RequestEditor.MinHeight = minimumHeight;
+                }
+                if (double.IsNaN(RequestEditor.Height) ||
+                    Math.Abs(RequestEditor.Height - editorHeight) > 0.5)
+                {
+                    RequestEditor.Height = editorHeight;
+                }
+            }
+            finally
+            {
+                _updatingEditorViewport = false;
+            }
+        }
+
+        private void UpdateBoundedChrome(
+            bool largeText,
+            double headerFloor,
+            double bodyFloor)
+        {
+            double height = Math.Max(ActualHeight, MinHeight);
+            if (!largeText)
+            {
+                RequestEditorScroll.MinHeight = 0;
+                NoticeScroll.MaxHeight = Math.Max(120, height * 0.25);
+                PreparationNoticeScroll.MaxHeight = NoticeScroll.MaxHeight;
+                CurlScroll.MaxHeight = Math.Max(100, height * 0.25);
+                StatusScroll.MaxHeight = Math.Max(48, height * 0.12);
+                return;
+            }
+
+            double gap = TryFindResource("SpaceS") is double spacing ? spacing : 8;
+            double noticeHard =
+                (LookState.Current.IsNewLook ? NoticeDetails.Margin.Top : ReplayNotice.Margin.Top) +
+                EffectiveLineHeight(
+                    LookState.Current.IsNewLook
+                        ? NoticeDetails.FontFamily
+                        : ReplayNotice.FontFamily,
+                    LookState.Current.IsNewLook
+                        ? NoticeDetails.FontSize
+                        : ReplayNotice.FontSize);
+            double preparationHard = 0;
+            if (RawWarningPanel.Visibility == Visibility.Visible)
+            {
+                preparationHard =
+                    PanelTopInset(RawWarningPanel, RawWarningText) +
+                    EffectiveLineHeight(RawWarningText.FontFamily, RawWarningText.FontSize);
+            }
+            else if (OmissionsPanel.Visibility == Visibility.Visible)
+            {
+                preparationHard =
+                    PanelTopInset(OmissionsPanel, OmissionsText) +
+                    EffectiveLineHeight(OmissionsText.FontFamily, OmissionsText.FontSize);
+            }
+
+            double buttonRow = Math.Max(
+                CopyCurlButton.DesiredSize.Height,
+                SaveCurlButton.DesiredSize.Height);
+            double curlHard =
+                buttonRow + gap +
+                EffectiveLineHeight(CurlWarningText.FontFamily, CurlWarningText.FontSize);
+            double statusHard =
+                EffectiveLineHeight(StatusText.FontFamily, StatusText.FontSize) * 2 + 8;
+            double lineReserve =
+                EffectiveLineHeight(HeadersBox.FontFamily, HeadersBox.FontSize) +
+                SystemParameters.HorizontalScrollBarHeight + 12;
+            double fallbackReserve = Math.Max(
+                lineReserve,
+                SingleLineEditorReserve());
+            double preferredReserve = Math.Max(
+                fallbackReserve,
+                Math.Max(headerFloor, bodyFloor));
+            double available =
+                ComposerRoot.ActualHeight - FooterBorder.DesiredSize.Height -
+                    CurlScroll.Margin.Top - CurlScroll.Margin.Bottom -
+                    StatusScroll.Margin.Top - StatusScroll.Margin.Bottom;
+            double hardTotal =
+                noticeHard + preparationHard + curlHard + statusHard;
+            double requestedReservation =
+                available >= hardTotal + preferredReserve
+                    ? preferredReserve
+                    : fallbackReserve;
+            double editorCapacity = Math.Max(0, available - hardTotal);
+            double reservation = Math.Min(requestedReservation, editorCapacity);
+            RequestEditorScroll.MinHeight = reservation;
+            double slack = editorCapacity - reservation;
+            int optionalRegions = preparationHard > 0 ? 3 : 2;
+            double optionalEach = Math.Min(8, slack / optionalRegions);
+            slack -= optionalEach * optionalRegions;
+            if (preparationHard > 0)
+            {
+                NoticeScroll.MaxHeight = noticeHard + optionalEach + slack * 0.20;
+                PreparationNoticeScroll.MaxHeight =
+                    preparationHard + optionalEach + slack * 0.20;
+                CurlScroll.MaxHeight = curlHard + optionalEach + slack * 0.35;
+                StatusScroll.MaxHeight = statusHard + slack * 0.25;
+            }
+            else
+            {
+                NoticeScroll.MaxHeight = noticeHard + optionalEach + slack * 0.25;
+                PreparationNoticeScroll.MaxHeight = 0;
+                CurlScroll.MaxHeight = curlHard + optionalEach + slack * 0.45;
+                StatusScroll.MaxHeight = statusHard + slack * 0.30;
+            }
+        }
+
+        private double SingleLineEditorReserve()
+        {
+            return new FrameworkElement[]
+            {
+                ModeButton,
+                MethodBox,
+                UrlBox,
+                RawTargetBox,
+                UploadFileButton,
+                BuildFormButton,
+                FixContentLengthButton,
+                ClearBodyButton,
+                RedirectLimitBox,
+                ProxyText,
+                ManagedRouteBox,
+                HttpVersionBox,
+                ConnectToText,
+                ClientCertificateList,
+            }
+                .Where(element => element.Visibility == Visibility.Visible)
+                .Select(element => element.DesiredSize.Height)
+                .DefaultIfEmpty(0)
+                .Max();
+        }
+
+        private static double EffectiveLineHeight(FontFamily fontFamily, double fontSize) =>
+            Math.Max(fontFamily.LineSpacing * fontSize, fontSize);
+
+        private static double PanelTopInset(Border panel, FrameworkElement content) =>
+            panel.Margin.Top +
+            panel.BorderThickness.Top +
+            panel.Padding.Top +
+            content.Margin.Top;
+
+        private void UpdateCurlAndFooterLayout(bool largeText)
+        {
+            double gap = TryFindResource("SpaceS") is double spacing ? spacing : 8;
+            double curlWidth =
+                CurlScroll.ActualWidth - SystemParameters.VerticalScrollBarWidth;
+            if (!double.IsFinite(curlWidth) || curlWidth <= 0)
+            {
+                return;
+            }
+            double curlButtonsWidth =
+                CopyCurlButton.DesiredSize.Width + SaveCurlButton.DesiredSize.Width;
+            double warningNaturalWidth = NaturalTextWidth(CurlWarningText);
+            bool stackCurl = largeText ||
+                curlButtonsWidth + Math.Min(warningNaturalWidth, 240) + gap > curlWidth;
+            CurlWarningText.Width = Math.Max(
+                0,
+                stackCurl ? curlWidth : curlWidth - curlButtonsWidth - gap);
+            CurlWarningText.Margin = stackCurl
+                ? new Thickness(0, gap, 0, 0)
+                : new Thickness(gap, 0, 0, 0);
+            CurlWarningText.VerticalAlignment = stackCurl
+                ? VerticalAlignment.Top
+                : VerticalAlignment.Center;
+
+            double fileWidth = NaturalChildrenWidth(FooterFileActions);
+            double commitWidth = NaturalChildrenWidth(FooterCommitActions);
+            bool stackFooter =
+                fileWidth + commitWidth > FooterActionsPanel.ActualWidth;
+            Grid.SetRow(FooterCommitActions, stackFooter ? 1 : 0);
+            Grid.SetColumn(FooterCommitActions, stackFooter ? 0 : 1);
+            Grid.SetColumnSpan(FooterCommitActions, stackFooter ? 2 : 1);
+            FooterCommitActions.Margin = stackFooter
+                ? new Thickness(0, gap, 0, 0)
+                : new Thickness();
+        }
+
+        private static double NaturalChildrenWidth(Panel panel) =>
+            panel.Children
+                .OfType<FrameworkElement>()
+                .Where(child => child.Visibility == Visibility.Visible)
+                .Sum(child => child.DesiredSize.Width);
+
+        private static double NaturalTextWidth(TextBlock text)
+        {
+            var formatted = new FormattedText(
+                text.Text ?? string.Empty,
+                CultureInfo.CurrentUICulture,
+                text.FlowDirection,
+                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+                text.FontSize,
+                text.Foreground,
+                VisualTreeHelper.GetDpi(text).PixelsPerDip);
+            return formatted.WidthIncludingTrailingWhitespace;
+        }
+
+        private bool CanPairAdvancedFields(double viewportWidth)
+        {
+            double widestLabel = Math.Max(
+                NaturalLabelWidth(HttpVersionLabel),
+                Math.Max(
+                    NaturalLabelWidth(ConnectToBox),
+                    NaturalLabelWidth(ClientCertificateBox)));
+            double widestField = Math.Max(
+                NaturalFieldWidth(HttpVersionBox),
+                Math.Max(NaturalFieldWidth(ConnectToText), NaturalFieldWidth(ClientCertificateList)));
+            return viewportWidth >= widestLabel + AdvancedOptionsPanel.ColumnGap + widestField + 1;
+        }
+
+        private static double NaturalFieldWidth(FrameworkElement field)
+        {
+            double width = field.MinWidth;
+            string text = field switch
+            {
+                ComboBox { SelectedItem: ComboBoxItem { Content: string content } } => content,
+                TextBox textBox => textBox.Text,
+                _ => null,
+            };
+            if (!string.IsNullOrEmpty(text) && field is Control control)
+            {
+                var formatted = new FormattedText(
+                    text,
+                    CultureInfo.CurrentUICulture,
+                    control.FlowDirection,
+                    new Typeface(control.FontFamily, control.FontStyle, control.FontWeight, control.FontStretch),
+                    control.FontSize,
+                    control.Foreground,
+                    VisualTreeHelper.GetDpi(control).PixelsPerDip);
+                double chrome = control is ComboBox
+                    ? (LookState.Current.IsNewLook ? 54 : 40)
+                    : 20;
+                width = Math.Max(width, formatted.WidthIncludingTrailingWhitespace + chrome);
+            }
+            return Math.Min(width, field.MaxWidth);
+        }
+
+        private static double NaturalLabelWidth(Control label)
+        {
+            string text = label switch
+            {
+                Label { Content: string value } => value,
+                CheckBox { Content: string value } => value,
+                CheckBox { Content: AccessText access } => access.Text,
+                _ => label.ToString(),
+            };
+            text = text?.Replace("_", string.Empty, StringComparison.Ordinal) ?? string.Empty;
+            var formatted = new FormattedText(
+                text,
+                CultureInfo.CurrentUICulture,
+                label.FlowDirection,
+                new Typeface(label.FontFamily, label.FontStyle, label.FontWeight, label.FontStretch),
+                label.FontSize,
+                label.Foreground,
+                VisualTreeHelper.GetDpi(label).PixelsPerDip);
+            double bullet = label is CheckBox ? 22 : 0;
+            return formatted.WidthIncludingTrailingWhitespace +
+                label.Padding.Left + label.Padding.Right +
+                label.Margin.Left + label.Margin.Right +
+                bullet;
+        }
+
+        private void UpdateOriginalOptionPairing(double layoutWidth)
+        {
+            if (LookState.Current.IsNewLook)
+            {
+                ConnectPairBreak.Visibility = Visibility.Collapsed;
+                SetHorizontalMargin(ConnectToText, 0);
+                SetHorizontalMargin(ClientCertificateList, 0);
+                ConnectToText.Width = double.NaN;
+                ClientCertificateList.Width = double.NaN;
+                return;
+            }
+
+            double connectFieldWidth = NaturalFieldWidth(ConnectToText);
+            double connectLabelWidth = NaturalLabelWidth(ConnectToBox) -
+                ConnectToBox.Margin.Left - ConnectToBox.Margin.Right;
+            double prospectiveX =
+                ReadOnlyNaturalWidth(HttpVersionLabel, NaturalLabelWidth(HttpVersionLabel)) +
+                ReadOnlyNaturalWidth(HttpVersionBox, NaturalFieldWidth(HttpVersionBox)) +
+                ConnectToBox.Margin.Left;
+            bool inlineAtProspective =
+                prospectiveX + connectLabelWidth + 6 + connectFieldWidth <= layoutWidth;
+            bool stackedAtProspective =
+                prospectiveX + Math.Max(connectLabelWidth, connectFieldWidth) <= layoutWidth;
+            bool breakFirstPair = !inlineAtProspective && !stackedAtProspective;
+            ConnectPairBreak.Visibility = breakFirstPair
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+            double connectX = breakFirstPair
+                ? ConnectToBox.Margin.Left
+                : prospectiveX;
+            bool connectInline =
+                connectX + connectLabelWidth + 6 + connectFieldWidth <= layoutWidth;
+            SetOriginalFieldLayout(
+                ConnectToText,
+                connectInline,
+                connectX,
+                layoutWidth);
+
+            double certificateX = ClientCertificateBox.Margin.Left;
+            double certificateLabelWidth = NaturalLabelWidth(ClientCertificateBox) -
+                ClientCertificateBox.Margin.Left - ClientCertificateBox.Margin.Right;
+            double certificateFieldWidth = NaturalFieldWidth(ClientCertificateList);
+            bool certificateInline =
+                certificateX + certificateLabelWidth + 6 + certificateFieldWidth <= layoutWidth;
+            SetOriginalFieldLayout(
+                ClientCertificateList,
+                certificateInline,
+                certificateX,
+                layoutWidth);
+        }
+
+        private static double ReadOnlyNaturalWidth(
+            FrameworkElement element,
+            double fallback)
+        {
+            double measured = element.DesiredSize.Width;
+            return element.IsMeasureValid && double.IsFinite(measured) && measured > 0
+                ? measured
+                : fallback;
+        }
+
+        private static void SetOriginalFieldLayout(
+            FrameworkElement field,
+            bool inline,
+            double stackedX,
+            double layoutWidth)
+        {
+            SetHorizontalMargin(field, inline ? 6 : stackedX);
+            field.Width = inline
+                ? double.NaN
+                : Math.Max(field.MinWidth, layoutWidth - stackedX);
+        }
+
+        private static void SetHorizontalMargin(FrameworkElement element, double left)
+        {
+            Thickness margin = element.Margin;
+            if (Math.Abs(margin.Left - left) > 0.5)
+            {
+                element.Margin = new Thickness(left, margin.Top, margin.Right, margin.Bottom);
+            }
+        }
+
+        private static double DesiredHeight(FrameworkElement element) =>
+            element.Visibility == Visibility.Visible ? element.DesiredSize.Height : 0;
+
+        private void Route_Changed(object sender, RoutedEventArgs e)
+        {
+            if (_updatingRoute)
+                return;
+            ComposerRouteKind route = ReferenceEquals(sender, ProxyRouteCard)
+                ? ComposerRouteKind.ExplicitProxy
+                : ReferenceEquals(sender, ManagedRouteCard)
+                    ? ComposerRouteKind.ManagedCapture
+                    : ComposerRouteKind.Direct;
+            SelectRoute(route, clearManagedSelection: route != ComposerRouteKind.ManagedCapture);
+        }
+
+        private void SelectRoute(ComposerRouteKind route, bool clearManagedSelection)
+        {
+            if (_mode == ComposerMode.Raw && route != ComposerRouteKind.Direct)
+            {
+                return;
+            }
+
+            ComposerRouteKind previous = _routeKind;
+            if (route == ComposerRouteKind.ManagedCapture && previous != ComposerRouteKind.ManagedCapture)
+            {
+                _nonManagedHttpVersion = SelectedHttpVersion;
+                _updatingRoute = true;
+                try
+                {
+                    SelectVersion(ReplayHttpVersion.Http11);
+                }
+                finally
+                {
+                    _updatingRoute = false;
+                }
+            }
+            else if (previous == ComposerRouteKind.ManagedCapture &&
+                route != ComposerRouteKind.ManagedCapture &&
+                _mode == ComposerMode.Parsed)
+            {
+                _updatingRoute = true;
+                try
+                {
+                    SelectVersion(_nonManagedHttpVersion);
+                }
+                finally
+                {
+                    _updatingRoute = false;
+                }
+            }
+
+            _routeKind = route;
+            if (clearManagedSelection)
+            {
+                _managedRouteSelection = null;
+            }
+
+            _updatingRoute = true;
+            try
+            {
+                DirectRouteCard.IsChecked = route == ComposerRouteKind.Direct;
+                ProxyRouteCard.IsChecked = route == ComposerRouteKind.ExplicitProxy;
+                ManagedRouteCard.IsChecked = route == ComposerRouteKind.ManagedCapture;
+                if (clearManagedSelection)
+                {
+                    ManagedRouteBox.SelectedItem = null;
+                }
+            }
+            finally
+            {
+                _updatingRoute = false;
+            }
+
+            if (route == ComposerRouteKind.ManagedCapture)
+            {
+                RefreshManagedRoutes(retainSelection: true);
+            }
+            else if (clearManagedSelection)
+            {
+                RefreshManagedRoutes(retainSelection: false);
+            }
+
+            UpdateRouteAvailability();
+            UpdateCurlAvailability();
+        }
+
+        private void UpdateRouteAvailability()
+        {
+            bool raw = _mode == ComposerMode.Raw;
+            bool managed = _routeKind == ComposerRouteKind.ManagedCapture;
+            DirectRouteCard.IsEnabled = !raw;
+            ProxyRouteCard.IsEnabled = !raw;
+            ManagedRouteCard.IsEnabled = !raw;
+            string routeUnavailable = raw
+                ? Localization.GetLocalizedString("COMPOSER_ROUTE_RAW_OFF")
+                : null;
+            DirectRouteCard.ToolTip = routeUnavailable ?? DirectRouteCard.Description;
+            ProxyRouteCard.ToolTip = routeUnavailable ?? ProxyRouteCard.Description;
+            ManagedRouteCard.ToolTip = routeUnavailable ?? ManagedRouteCard.Description;
+            AutomationProperties.SetHelpText(
+                ManagedRouteCard,
+                raw
+                    ? routeUnavailable
+                    : ManagedRouteCard.Description + " " + ManagedRouteCard.Note);
+            ProxyText.IsEnabled = !raw;
+            ProxyText.ToolTip = raw
+                ? routeUnavailable
+                : Localization.GetLocalizedString("COMPOSER_PROXY_HINT");
+            ProxyText.IsTabStop = !raw && _routeKind == ComposerRouteKind.ExplicitProxy;
+            ManagedRouteBox.IsEnabled = !raw;
+            UpdateManagedRouteBoxToolTip();
+            ManagedRouteBox.IsTabStop = !raw && managed;
+            ManagedOptionsText.Text = raw
+                ? routeUnavailable
+                : Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF");
+            ManagedOptionsText.Visibility = raw ? Visibility.Visible : Visibility.Collapsed;
+
+            HttpVersionBox.IsEnabled = !raw && !managed;
+            HttpVersionBox.ToolTip = raw
+                ? Localization.GetLocalizedString("COMPOSER_RAW_OFF_HTTP_VERSION")
+                : managed
+                    ? Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF")
+                    : Localization.GetLocalizedString("COMPOSER_HTTP_VERSION_HINT");
+            ConnectToBox.IsEnabled = !managed;
+            ConnectToBox.ToolTip = managed
+                    ? Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF")
+                    : Localization.GetLocalizedString("COMPOSER_CONNECT_TO_HINT");
+            ConnectToText.IsEnabled = !managed && ConnectToBox.IsChecked == true;
+            ConnectToText.ToolTip = ConnectToBox.ToolTip;
+            ClientCertificateBox.IsEnabled = !raw && !managed;
+            ClientCertificateBox.ToolTip = raw
+                ? Localization.GetLocalizedString("COMPOSER_RAW_OFF_CLIENT_CERT")
+                : managed
+                    ? Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF")
+                    : Localization.GetLocalizedString("COMPOSER_CLIENT_CERT_HINT");
+            ClientCertificateList.IsEnabled =
+                !raw && !managed && ClientCertificateBox.IsChecked == true;
+            ClientCertificateList.ToolTip = ClientCertificateBox.ToolTip;
+            WindowsAuthBox.IsEnabled = !raw && !managed;
+            WindowsAuthBox.ToolTip = raw
+                ? Localization.GetLocalizedString("COMPOSER_RAW_OFF_WINDOWS_AUTH")
+                : managed
+                    ? Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_OPTIONS_OFF")
+                    : Localization.GetLocalizedString("COMPOSER_WINDOWS_AUTH_HINT");
+        }
+
+        private void UpdateManagedRouteBoxToolTip()
+        {
+            if (_mode == ComposerMode.Raw)
+            {
+                ManagedRouteBox.ToolTip = Localization.GetLocalizedString("COMPOSER_ROUTE_RAW_OFF");
+                return;
+            }
+
+            if (ManagedRouteBox.SelectedItem is ComboBoxItem
+                {
+                    Tag: ManagedReplayRouteChoice,
+                    Content: string selected,
+                })
+            {
+                ManagedRouteBox.ToolTip = selected;
+                return;
+            }
+
+            bool hasEligible = ManagedRouteBox.Items.OfType<ComboBoxItem>().Any(item =>
+                item.Tag is ManagedReplayRouteChoice { IsEligible: true });
+            string prompt = (ManagedRouteBox.SelectedItem as ComboBoxItem)?.Content as string ??
+                Localization.GetLocalizedString(
+                    hasEligible ? "COMPOSER_ROUTE_CHOOSE_CAPTURE" : "COMPOSER_ROUTE_NO_ELIGIBLE");
+            ManagedRouteBox.ToolTip = Localization.GetLocalizedString(
+                "COMPOSER_ROUTE_PROMPT_LIMIT",
+                prompt,
+                Localization.GetLocalizedString("COMPOSER_ROUTE_MANAGED_LIMIT"));
+        }
+
+        private void ManagedRouteBox_DropDownOpened(object sender, EventArgs e) =>
+            RefreshManagedRoutes(retainSelection: true);
+
+        private void ManagedRouteBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_updatingRoute)
+            {
+                return;
+            }
+
+            UpdateManagedRouteBoxToolTip();
+            if (ManagedRouteBox.SelectedItem is not ComboBoxItem
+                {
+                    Tag: ManagedReplayRouteChoice { IsEligible: true } choice,
+                })
+            {
+                return;
+            }
+
+            _managedRouteSelection = choice.ToSelection();
+            SelectRoute(ComposerRouteKind.ManagedCapture, clearManagedSelection: false);
+        }
+
+        private void RefreshManagedRoutes(bool retainSelection)
+        {
+            ManagedReplayRouteSelection selected = retainSelection ? _managedRouteSelection : null;
+            IReadOnlyList<ManagedReplayRouteChoice> routes;
+            try
+            {
+                routes = _managedReplayRoutes?.GetRoutes() ?? Array.Empty<ManagedReplayRouteChoice>();
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                PublicUtilities.AppLog(
+                    LogLevel.ERROR,
+                    $"Managed replay route discovery failed: {exception.GetType().FullName}");
+                routes = Array.Empty<ManagedReplayRouteChoice>();
+            }
+
+            ManagedReplayRouteChoice current = selected == null
+                ? null
+                : routes.FirstOrDefault(choice =>
+                    choice.IsEligible &&
+                    choice.CaptureId == selected.CaptureId &&
+                    choice.RunId == selected.RunId);
+            if (current != null)
+            {
+                selected = current.ToSelection();
+                _managedRouteSelection = selected;
+            }
+
+            var shown = new List<ManagedReplayRouteChoice>(routes);
+            if (selected != null && current == null)
+            {
+                shown.Insert(0, ManagedReplayRouteChoice.Stale(selected));
+            }
+
+            bool hasEligible = shown.Any(choice => choice.IsEligible);
+            _updatingRoute = true;
+            try
+            {
+                ManagedRouteBox.Items.Clear();
+                DataTemplate itemTemplate =
+                    (DataTemplate)FindResource("ManagedRouteItemTemplate");
+                ComboBoxItem prompt = null;
+                if (selected == null || !hasEligible)
+                {
+                    string promptText = Localization.GetLocalizedString(
+                        hasEligible ? "COMPOSER_ROUTE_CHOOSE_CAPTURE" : "COMPOSER_ROUTE_NO_ELIGIBLE");
+                    prompt = new ComboBoxItem
+                    {
+                        Content = promptText,
+                        ContentTemplate = itemTemplate,
+                        IsEnabled = false,
+                        ToolTip = promptText,
+                    };
+                    ToolTipService.SetShowOnDisabled(prompt, true);
+                    AutomationProperties.SetName(prompt, promptText);
+                    ManagedRouteBox.Items.Add(prompt);
+                }
+
+                ComboBoxItem selectedItem = null;
+                foreach (ManagedReplayRouteChoice choice in shown)
+                {
+                    string reason = RouteUnavailableText(choice.Availability);
+                    string label = choice.IsEligible
+                        ? ManagedRouteLabel(choice.ToSelection())
+                        : Localization.GetLocalizedString(
+                            "COMPOSER_ROUTE_ITEM_UNAVAILABLE",
+                            choice.DisplayName,
+                            reason);
+                    var item = new ComboBoxItem
+                    {
+                        Content = label,
+                        ContentTemplate = itemTemplate,
+                        IsEnabled = choice.IsEligible,
+                        Tag = choice,
+                        ToolTip = label,
+                    };
+                    ToolTipService.SetShowOnDisabled(item, !choice.IsEligible);
+                    AutomationProperties.SetName(item, label);
+                    ManagedRouteBox.Items.Add(item);
+                    if (selected != null &&
+                        choice.CaptureId == selected.CaptureId &&
+                        choice.RunId == selected.RunId)
+                    {
+                        selectedItem = item;
+                    }
+                }
+
+                ManagedRouteBox.SelectedItem = selectedItem ?? prompt;
+            }
+            finally
+            {
+                _updatingRoute = false;
+            }
+            UpdateManagedRouteBoxToolTip();
+        }
+
+        private static string RouteUnavailableText(ManagedReplayRouteAvailability availability) =>
+            Localization.GetLocalizedString(availability switch
+            {
+                ManagedReplayRouteAvailability.IneligibleListener => "COMPOSER_ROUTE_INELIGIBLE",
+                ManagedReplayRouteAvailability.StaleRun => "COMPOSER_ROUTE_STALE",
+                _ => "COMPOSER_ROUTE_UNAVAILABLE",
+            });
+
+        internal static string ManagedRouteLabel(ManagedReplayRouteSelection route)
+        {
+            ArgumentNullException.ThrowIfNull(route);
+            return Localization.GetLocalizedString(
+                "COMPOSER_ROUTE_ITEM",
+                route.DisplayName,
+                route.Endpoint);
+        }
 
         private async void ClientCertificateList_DropDownOpened(object sender, EventArgs e) => await ListCertificatesAsync();
 
@@ -2046,7 +3320,7 @@ namespace XMAT.WebServiceCapture
         // window closes or the user cancels it; a file that cannot be read changes nothing, nor does a file read by the time
         // of the cancel. What the file left out stays to be supplied (ShowOmissions). A body larger than the editor shows is
         // kept as its exact bytes and shown by its size (HeldBody). A file carries no transport but its HTTP version and
-        // grants no permission: Connect to another endpoint, Upstream proxy, Client certificate, Automatically authenticate
+        // grants no permission: Connect to another endpoint, Explicit proxy, Client certificate, Automatically authenticate
         // with Windows and Follow same-origin redirects go back to off, and a send asks for every permission that it needs,
         // as always. Only the file's name is shown or kept, never its path. Nothing is sent, and the previous response is
         // cleared, so it cannot pass for the new request's.
@@ -2150,37 +3424,34 @@ namespace XMAT.WebServiceCapture
                 : Localization.GetLocalizedString("COMPOSER_OPENED", name);
         }
 
-        // A request file carries the HTTP version and no other transport, and Load from the history none at all, which is
-        // Automatic: Connect to another endpoint goes back to off, without an endpoint, Upstream proxy, Client certificate
-        // and Automatically authenticate with Windows too (ResetProxy, ResetClientCertificate, ResetWindowsAuth), and Follow
-        // same-origin redirects to off, with at most 10 when it is selected again. Inspect session stays as it is. In Raw
-        // mode, which shows HTTP/1.1 only, the version is kept for Parsed mode, which the load then enters (LoadDraft).
+        // A request file carries the HTTP version and no other transport, and Load from history carries none: endpoint,
+        // route, credentials, and redirects reset to defaults. Inspect session is unchanged.
+        // Raw mode shows HTTP/1.1 only, so it keeps the loaded version for Parsed mode, entered by LoadDraft.
         private void ResetTransport(ReplayHttpVersion httpVersion)
         {
             if (_mode == ComposerMode.Raw)
                 _parsedHttpVersion = httpVersion;
             else
                 SelectVersion(httpVersion);
+            _nonManagedHttpVersion = httpVersion;
             ConnectToBox.IsChecked = false;
             ConnectToText.Text = "";
             FollowRedirectsBox.IsChecked = false;
             RedirectLimitBox.SelectedItem = ReplayOptions.MaxRedirectLimit;
-            ResetProxy();
+            ResetRoute();
             ResetClientCertificate();
             ResetWindowsAuth();
         }
 
-        // Upstream proxy goes back to off, without a proxy, whenever another request replaces the one in the editors: Open
-        // request, Load and a drop alike, since neither a request file nor the history keeps a proxy, and a proxy is chosen
-        // for the request that it is chosen with, never carried over to another one unasked.
-        private void ResetProxy()
+        // Request sources never carry a route or permission.
+        private void ResetRoute()
         {
-            ProxyBox.IsChecked = false;
             ProxyText.Text = "";
+            SelectRoute(ComposerRouteKind.Direct, clearManagedSelection: true);
         }
 
         // Client certificate goes back to off, without a certificate chosen, whenever another request replaces the one in
-        // the editors, as Upstream proxy does and for the same reasons. The list keeps the certificates that it shows.
+        // the editors, as Explicit proxy does and for the same reasons. The list keeps the certificates that it shows.
         private void ResetClientCertificate()
         {
             ClientCertificateBox.IsChecked = false;
@@ -2188,7 +3459,7 @@ namespace XMAT.WebServiceCapture
         }
 
         // Automatically authenticate with Windows goes back to off whenever another request replaces the one in the editors,
-        // as Upstream proxy and Client certificate do and for the same reasons: neither a request file nor the history keeps
+        // as Explicit proxy and Client certificate do and for the same reasons: neither a request file nor the history keeps
         // it, and the permission that it needs is asked for the request that it is chosen with.
         private void ResetWindowsAuth() => WindowsAuthBox.IsChecked = false;
 
@@ -2662,7 +3933,7 @@ namespace XMAT.WebServiceCapture
             !_closed && _state == ComposerState.Idle && ComposerSessionDrag.IsLending(data);
 
         // Drag a session: loads a request dragged from a connections list, in place of the request in the editors, after
-        // asking when the user has edited that one, Upstream proxy, Client certificate or Automatically authenticate with
+        // asking when the user has edited that one, Explicit proxy, Client certificate or Automatically authenticate with
         // Windows, which a drop turns off. What is loaded is the copy made when the drag began, built as Edit and resend
         // builds it; nothing else that is dropped is used. Nothing is sent or read, and the previous response is cleared, so
         // it cannot pass for the new request's. Refused while the window sends, reads a file or asks something.
@@ -2704,10 +3975,10 @@ namespace XMAT.WebServiceCapture
                 return false;
             }
 
-            // A drop keeps the transport options as they are, but for Upstream proxy, Client certificate and Automatically
+            // A drop keeps the transport options as they are, but resets the route, Client certificate and Automatically
             // authenticate with Windows, so changing them is not an edit that it loses. Nor does it set them: they stay
             // compared with those that the window, the last request file or the last Load set, which Open request and Load
-            // reset. Upstream proxy, Client certificate and Automatically authenticate with Windows are reset (ResetProxy,
+            // reset. The route, Client certificate and Automatically authenticate with Windows are reset (ResetRoute,
             // ResetClientCertificate, ResetWindowsAuth), as Open request and Load reset them, so changing any of them is an
             // edit that a drop loses, and asks about first, as about the request: each is compared as it is now with the
             // baseline, which holds it as every load leaves it, off and without a proxy or a certificate.
@@ -2715,8 +3986,10 @@ namespace XMAT.WebServiceCapture
             EditorState current = CurrentEditors();
             TransportState compared = loadedTransport with
             {
-                Proxy = current.Transport.Proxy,
+                Route = current.Transport.Route,
                 ProxyText = current.Transport.ProxyText,
+                ManagedCaptureId = current.Transport.ManagedCaptureId,
+                ManagedRunId = current.Transport.ManagedRunId,
                 ClientCertificate = current.Transport.ClientCertificate,
                 Certificate = current.Transport.Certificate,
                 WindowsAuth = current.Transport.WindowsAuth,
@@ -2741,7 +4014,7 @@ namespace XMAT.WebServiceCapture
 
             ResetWindowsAuth();
             ResetClientCertificate();
-            ResetProxy();
+            ResetRoute();
             LoadDraft(draft, provenance);
             _loaded = _loaded with { Transport = loadedTransport };
             ClearResponse();
@@ -2877,16 +4150,16 @@ namespace XMAT.WebServiceCapture
 
         // Why Raw mode cannot take the request as the window holds it, known without parsing anything, in this order:
         // a part that a request file left out, whose placeholder is not data; a URL with '#', which sends one request
-        // per number; HTTP/2 only; Follow same-origin redirects; Upstream proxy, Client certificate and Automatically
-        // authenticate with Windows, in that order, so that no option is dropped unasked. Null when none of them is so.
+        // per number, managed route, HTTP/2-only, redirects, proxy, certificate, or Windows authentication.
         private string RawConversionRefusal()
         {
             if (_draft.Omissions.Any)
                 return Localization.GetLocalizedString("COMPOSER_RAW_CONVERT_OMITTED", PendingParts(_draft.Omissions));
             string key = _draft.Url.Contains(ReplaySequence.Placeholder) ? "COMPOSER_RAW_CONVERT_NUMBERED"
+                : _routeKind == ComposerRouteKind.ManagedCapture ? "COMPOSER_RAW_CONVERT_MANAGED_ROUTE"
                 : SelectedHttpVersion == ReplayHttpVersion.Http2 ? "COMPOSER_RAW_CONVERT_HTTP2"
                 : FollowRedirectsBox.IsChecked == true ? "COMPOSER_RAW_CONVERT_REDIRECTS"
-                : ProxyBox.IsChecked == true ? "COMPOSER_RAW_CONVERT_PROXY"
+                : _routeKind == ComposerRouteKind.ExplicitProxy ? "COMPOSER_RAW_CONVERT_PROXY"
                 : ClientCertificateBox.IsChecked == true ? "COMPOSER_RAW_CONVERT_CLIENT_CERT"
                 : WindowsAuthBox.IsChecked == true ? "COMPOSER_RAW_CONVERT_WINDOWS_AUTH"
                 : null;
@@ -3207,8 +4480,8 @@ namespace XMAT.WebServiceCapture
         // sent; the operation refuses it too (ReplaySource.RawTextSource). Then the copy is checked off the UI thread, up to
         // the first refusal (CheckRawSend), and the one question, always asked, is put together from the texts that the check
         // made (RawConfirmationMessage). Yes sends the image that the check prepared, with exactly the permissions that its
-        // plan uses (ComposerOptions), and records it whatever its outcome (RunPlanAsync).
-        private async Task SendRawAsync()
+        // plan uses and records every outcome. Review adds limits to that same question.
+        private async Task SendRawAsync(bool review)
         {
             if (_recording == null)
             {
@@ -3243,7 +4516,10 @@ namespace XMAT.WebServiceCapture
             _state = ComposerState.Preparing;
             try
             {
-                confirmed = _confirm(RawConfirmationMessage(found.Plan, found.RawQuestion), RawConfirmationLabels(found.Plan));
+                string message = review
+                    ? RawReviewMessage(found.Plan, found.RawQuestion)
+                    : RawConfirmationMessage(found.Plan, found.RawQuestion);
+                confirmed = _confirm(message, RawConfirmationLabels(found.Plan));
             }
             catch (Exception exception) when (IsInputError(exception))
             {
@@ -3388,6 +4664,23 @@ namespace XMAT.WebServiceCapture
         // it. Yes or No, with No by default.
         internal static string RawConfirmationMessage(ReplayPlanPreview plan, RawQuestion question)
         {
+            List<string> paragraphs = RawParagraphs(plan, question, review: false);
+            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Raw review adds plan risks and execution limits to raw mode's single mandatory question.
+        internal static string RawReviewMessage(ReplayPlanPreview plan, RawQuestion question)
+        {
+            List<string> paragraphs = RawParagraphs(plan, question, review: true);
+            paragraphs.Add(LimitsText(RequestReplayClient.ComposerOptions(0, plan.Transport, plan)));
+            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
+            return string.Join("\n\n", paragraphs);
+        }
+
+        // Shared raw confirmation paragraphs, optionally with review risks.
+        private static List<string> RawParagraphs(ReplayPlanPreview plan, RawQuestion question, bool review)
+        {
             ArgumentNullException.ThrowIfNull(plan);
             ArgumentNullException.ThrowIfNull(question);
             var paragraphs = new List<string>
@@ -3395,8 +4688,17 @@ namespace XMAT.WebServiceCapture
                 Localization.GetLocalizedString(
                     "COMPOSER_CONFIRM_RAW", plan.Raw.Length, question.Origin, question.RequestLine, question.Head, question.Body),
             };
-            if (plan.UsesUnsafeMethod || plan.ChangesOrigin)
+            if (review)
+            {
+                string risks = RiskText(plan, sequence: false);
+                if (risks != null)
+                    paragraphs.Add(risks);
+            }
+            else if (plan.UsesUnsafeMethod || plan.ChangesOrigin)
+            {
                 paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_RISK"));
+            }
+
             if (plan.UsesUnsafeMethod && !RequestReplayDraft.IsUnsafeMethod(plan.Raw.Method))
                 paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_BODY", question.Method));
             if (plan.UsesConnectTo)
@@ -3405,8 +4707,7 @@ namespace XMAT.WebServiceCapture
                     Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_CONNECT_TO", question.ConnectTo, question.Origin));
             }
 
-            paragraphs.Add(Localization.GetLocalizedString("COMPOSER_CONFIRM_RAW_SEND"));
-            return string.Join("\n\n", paragraphs);
+            return paragraphs;
         }
 
         // A raw send's button, red when the request may change server data or go to another origin.
@@ -3417,7 +4718,7 @@ namespace XMAT.WebServiceCapture
         // origin, the head, its counts line and Fix Content-Length in place of the method, the URL and the headers, which keep
         // their text for Parsed mode, and its own notice in place of Parsed mode's. The options that Raw mode never uses are
         // disabled there, each with the reason in its tooltip, which shows while it is disabled, and keep their values for
-        // Parsed mode: the HTTP version, which shows HTTP/1.1 only, Follow same-origin redirects, Upstream proxy, Client
+        // Parsed mode: the HTTP version, which shows HTTP/1.1 only, Follow same-origin redirects, Explicit proxy, Client
         // certificate, Automatically authenticate with Windows, Build form and Save request as. Both cURL exports are
         // unavailable in Raw mode (CurlUnavailableText).
         private void ShowMode()
@@ -3444,32 +4745,32 @@ namespace XMAT.WebServiceCapture
             RawHeadBox.Visibility = rawOnly;
             RawCountsText.Visibility = rawOnly;
             FixContentLengthButton.Visibility = rawOnly;
-            HttpVersionBox.IsEnabled = !raw;
-            HttpVersionBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_HTTP_VERSION", "COMPOSER_HTTP_VERSION_HINT");
             FollowRedirectsBox.IsEnabled = !raw;
             FollowRedirectsBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_REDIRECTS", "COMPOSER_FOLLOW_REDIRECTS_HINT");
             RedirectLimitBox.IsEnabled = !raw && FollowRedirectsBox.IsChecked == true;
             RedirectLimitBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_REDIRECTS", "COMPOSER_REDIRECT_LIMIT");
-            ProxyBox.IsEnabled = !raw;
-            ProxyBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_PROXY", "COMPOSER_PROXY_HINT");
-            ProxyText.IsEnabled = !raw && ProxyBox.IsChecked == true;
-            ProxyText.ToolTip = ProxyBox.ToolTip;
-            ClientCertificateBox.IsEnabled = !raw;
-            ClientCertificateBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_CLIENT_CERT", "COMPOSER_CLIENT_CERT_HINT");
-            ClientCertificateList.IsEnabled = !raw && ClientCertificateBox.IsChecked == true;
-            ClientCertificateList.ToolTip = ClientCertificateBox.ToolTip;
-            WindowsAuthBox.IsEnabled = !raw;
-            WindowsAuthBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_WINDOWS_AUTH", "COMPOSER_WINDOWS_AUTH_HINT");
             BuildFormButton.IsEnabled = !raw;
             BuildFormButton.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_BUILD_FORM", "COMPOSER_BUILD_FORM_HINT");
             SaveRequestButton.IsEnabled = !raw && _state == ComposerState.Idle;
             SaveRequestButton.ToolTip = Hint(raw, "COMPOSER_SAVE_RAW", "COMPOSER_SAVE_REQUEST_HINT");
+            UpdateRouteAvailability();
             ShowOmissions();
+            UpdateRequestEditorViewport();
         }
 
         // The text of the mode's key: rawKey's in Raw mode, parsedKey's in Parsed mode.
         private static string Hint(bool raw, string rawKey, string parsedKey) =>
             Localization.GetLocalizedString(raw ? rawKey : parsedKey);
+
+        private static void SetWrappingOption(CheckBox option, string text)
+        {
+            option.Content = text;
+            option.ContentTemplate =
+                (DataTemplate)option.FindResource("WrappingAccessTextTemplate");
+            AutomationProperties.SetName(
+                option,
+                text.Replace("_", string.Empty, StringComparison.Ordinal));
+        }
 
         // The counts line under the head, worked out again after an edit of the head or the body, at Background
         // priority, so that typing never waits for it, and only once for edits made meanwhile.
@@ -3935,13 +5236,19 @@ namespace XMAT.WebServiceCapture
             new(MethodBox.Text, UrlBox.Text, HeadersBox.Text, BodyBox.Text, Base64Box.IsChecked == true, _fileBody,
                 _draft.Omissions,
                 new TransportState(
-                    HttpVersion: _mode == ComposerMode.Raw ? _parsedHttpVersion : SelectedHttpVersion,
+                    HttpVersion: _mode == ComposerMode.Raw
+                        ? _parsedHttpVersion
+                        : _routeKind == ComposerRouteKind.ManagedCapture
+                            ? _nonManagedHttpVersion
+                            : SelectedHttpVersion,
                     ConnectTo: ConnectToBox.IsChecked == true,
                     Endpoint: ConnectToText.Text,
                     FollowRedirects: FollowRedirectsBox.IsChecked == true,
                     RedirectLimit: RedirectLimitBox.SelectedItem as int?,
-                    Proxy: ProxyBox.IsChecked == true,
+                    Route: _routeKind,
                     ProxyText: ProxyText.Text,
+                    ManagedCaptureId: _managedRouteSelection?.CaptureId,
+                    ManagedRunId: _managedRouteSelection?.RunId,
                     ClientCertificate: ClientCertificateBox.IsChecked == true,
                     Certificate: SelectedCertificate?.Thumbprint,
                     WindowsAuth: WindowsAuthBox.IsChecked == true),
@@ -4301,7 +5608,10 @@ namespace XMAT.WebServiceCapture
         private async void CopyCurl_Click(object sender, RoutedEventArgs e) => await CopyAsCurlAsync();
         private async void SaveCurl_Click(object sender, RoutedEventArgs e) => await SaveCurlScriptAsync();
 
-        private async void Send_Click(object sender, RoutedEventArgs e) => await SendAsync();
+        // Shift selects Review before send and is sampled once when Send is activated.
+        private async void Send_Click(object sender, RoutedEventArgs e) =>
+            await ((Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift ? ReviewBeforeSendAsync() : SendAsync());
+
         private async void UploadFile_Click(object sender, RoutedEventArgs e) => await UploadBodyAsync();
         private void BuildForm_Click(object sender, RoutedEventArgs e) => BuildForm();
         private async void OpenRequest_Click(object sender, RoutedEventArgs e) => await OpenRequestAsync();
@@ -4309,6 +5619,62 @@ namespace XMAT.WebServiceCapture
         private void ClearBody_Click(object sender, RoutedEventArgs e) => ClearBody();
         private void CancelSend_Click(object sender, RoutedEventArgs e) => CancelSend();
         private void Close_Click(object sender, RoutedEventArgs e) => Close();
+
+        private void SendOptions_Click(object sender, RoutedEventArgs e)
+        {
+            PrepareSendOptions();
+            SendOptionsMenu.PlacementTarget = SendOptionsButton;
+            SendOptionsMenu.IsOpen = true;
+        }
+
+        // The new look puts the shortcut under the label so large text does not truncate the label.
+        // MenuRow.Description replaces help text, so restore help and set the accelerator explicitly.
+        private void PrepareSendOptions()
+        {
+            GroupedMenu.ApplyLook(SendOptionsMenu);
+            bool newLook = LookState.Current.IsNewLook;
+            string shortcut = new KeyGesture(Key.Enter, ModifierKeys.Control | ModifierKeys.Shift)
+                .GetDisplayStringForCulture(CultureInfo.CurrentUICulture);
+            ReviewBeforeSendItem.InputGestureText = newLook ? string.Empty : shortcut;
+            MenuRow.SetDescription(ReviewBeforeSendItem, newLook ? shortcut : null);
+            AutomationProperties.SetHelpText(
+                ReviewBeforeSendItem,
+                Localization.GetLocalizedString("COMPOSER_REVIEW_BEFORE_SEND_HINT"));
+            AutomationProperties.SetAcceleratorKey(ReviewBeforeSendItem, shortcut);
+        }
+
+        private async void ReviewBeforeSend_Click(object sender, RoutedEventArgs e) => await ReviewBeforeSendAsync();
+
+        // Ctrl+Shift+Enter reviews only on a fresh non-IME press;
+        // plain Enter and active compositions remain editor-owned.
+        protected override void OnPreviewKeyDown(KeyEventArgs e)
+        {
+            base.OnPreviewKeyDown(e);
+            if (e.Handled || e.Key != Key.Enter || Modifiers != (ModifierKeys.Control | ModifierKeys.Shift) ||
+                _compositions.Count > 0)
+                return;
+            e.Handled = true;
+            if (!e.IsRepeat)
+                ReviewFromShortcut();
+        }
+
+        private async void ReviewFromShortcut() => await ReviewBeforeSendAsync();
+
+        // Track only compositions that outlive their start/update.
+        private void Composition_Started(object sender, TextCompositionEventArgs e)
+        {
+            if (e.TextComposition is { AutoComplete: TextCompositionAutoComplete.Off } composition)
+                _compositions.Add(composition);
+        }
+
+        private void Composition_Completed(object sender, TextCompositionEventArgs e)
+        {
+            if (e.TextComposition != null)
+                _compositions.Remove(e.TextComposition);
+        }
+
+        // Focus loss clears unfinished IME/dead-key composition state from the old editor.
+        private void Composition_FocusLost(object sender, KeyboardFocusChangedEventArgs e) => _compositions.Clear();
 
         // History opens its menu above the button, listed first so that it opens at its size; a right-click on the button
         // opens it too, and lists it as it opens (HistoryMenu_Opened).
@@ -4371,7 +5737,7 @@ namespace XMAT.WebServiceCapture
         // What Open request, Load and a drop would discard, to tell whether the user has edited it: what the editors hold and
         // the parts that a request file left out and that are not supplied yet, edited since the request was loaded; and the
         // transport options, changed from those that the window, the last request file or the last Load set, also before a
-        // drop, which keeps them but for Upstream proxy, Client certificate and Automatically authenticate with Windows.
+        // drop, which keeps them but for the route, Client certificate and Automatically authenticate with Windows.
         // Supplying a part is an edit, even as the empty part that the editor already showed. A body that the window holds as
         // bytes, an uploaded file's, a form's, or a large one from a request file or the Replays tab, is compared by
         // reference: it is the same bytes until another upload, form or Clear body. The mode, and Raw mode's target and head,
@@ -4385,9 +5751,9 @@ namespace XMAT.WebServiceCapture
         // The transport options as the user left them, which Open request and Load reset (ResetTransport) and a drop keeps:
         // the HTTP version, which a request file keeps too, as chosen for Parsed mode, also while Raw mode shows HTTP/1.1
         // only, and Connect to another endpoint and Follow same-origin redirects, each with what it holds also while it is
-        // off: the endpoint as typed and the most redirects. And Upstream proxy, with the proxy as typed, Client
+        // off: the endpoint as typed and the most redirects. The route and its dependent proxy or capture/run, Client
         // certificate, with the thumbprint of the certificate chosen, each also while it is off, and Automatically
-        // authenticate with Windows, which all three reset (ResetProxy, ResetClientCertificate, ResetWindowsAuth) and nothing
+        // authenticate with Windows, which all three reset (ResetRoute, ResetClientCertificate, ResetWindowsAuth) and nothing
         // keeps: they are here only to tell whether replacing the request loses them, never to be saved or restored.
         private sealed record TransportState(
             ReplayHttpVersion HttpVersion,
@@ -4395,8 +5761,10 @@ namespace XMAT.WebServiceCapture
             string Endpoint,
             bool FollowRedirects,
             int? RedirectLimit,
-            bool Proxy,
+            ComposerRouteKind Route,
             string ProxyText,
+            Guid? ManagedCaptureId,
+            Guid? ManagedRunId,
             bool ClientCertificate,
             string Certificate,
             bool WindowsAuth);

@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text;
@@ -21,7 +22,8 @@ namespace XMAT.WebServiceCapture
         IReadOnlyList<ProxyConnectionModel> Captures,
         int Repeat = 1,
         bool Unconditional = false,
-        bool Verify = false);
+        bool Verify = false,
+        ManagedReplayRouteSelection ManagedRoute = null);
 
     internal enum ReplaySourceKind
     {
@@ -75,6 +77,31 @@ namespace XMAT.WebServiceCapture
         };
     }
 
+    // Memory-only logical destination/result, separate from source and physical capture provenance.
+    internal sealed record ManagedReplayRouteProvenance(
+        Guid CaptureId,
+        Guid RunId,
+        string CaptureDisplayName,
+        string Endpoint,
+        Guid? ManagedSendId,
+        string ManagedRefusal)
+    {
+        internal static ManagedReplayRouteProvenance Of(
+            ManagedReplayRouteSelection route,
+            ReplayItemResult result)
+        {
+            ArgumentNullException.ThrowIfNull(route);
+            ArgumentNullException.ThrowIfNull(result);
+            return new ManagedReplayRouteProvenance(
+                route.CaptureId,
+                route.RunId,
+                route.DisplayName,
+                route.Endpoint,
+                result.ManagedSendId,
+                result.ManagedRefusal);
+        }
+    }
+
     // What Reissue and verify found for one send that it verified, as the Replays tab keeps it with the send's row
     // (ReplayRecorder): Verdict, the verdict that ReplayOperation made, which the row keeps whatever else happens; and Diff,
     // the verification differences that came with that verdict (ReplayExchange.VerifyDiff), when the tab kept them. They
@@ -86,6 +113,86 @@ namespace XMAT.WebServiceCapture
         VerifyDiff Diff = null,
         int? NotKeptBytes = null,
         long BudgetBytes = VerifyDiffLimits.MaxRetainedBytes);
+
+    // Frozen write identity held weakly so replay provenance never keeps its database alive or follows a later query.
+    internal sealed record ReplayRecordingBinding(
+        Guid SourceId,
+        Guid CaptureId,
+        long CaptureEpoch,
+        CaptureSourceStamp Stamp,
+        WeakReference<IDataTable> Table,
+        long RecordId);
+
+    // Memory-only normalized Agent result; its binding alone supplies record identity and it retains no payloads.
+    internal sealed record ReplayLiveResult(ReplayResultRow Row, ReplayRecordingBinding Binding);
+
+    // Frozen, pre-consent batch whose prepared requests and acquired lease are exactly what execution consumes.
+    internal sealed class ReplayMenuPlan
+    {
+        internal ReplayMenuPlan(
+            ReplaySnapshot snapshot,
+            ManagedReplayRouteSelection managedRoute,
+            IReadOnlyList<ReplayPlanPreview> previews,
+            ReplayOperation.PreparedRun prepared)
+        {
+            Snapshot = snapshot ?? throw new ArgumentNullException(nameof(snapshot));
+            ManagedRoute = managedRoute;
+            Previews = previews ?? throw new ArgumentNullException(nameof(previews));
+            Prepared = prepared ?? throw new ArgumentNullException(nameof(prepared));
+            Sends = previews.Sum(preview => (long)preview.Sends);
+            UnsafeSends = previews.Where(preview => preview.UsesUnsafeMethod).Sum(preview => (long)preview.Sends);
+            OriginChangeSends = previews.Where(preview => preview.ChangesOrigin).Sum(preview => (long)preview.Sends);
+            UsesManagedProxy = previews.Count > 0 && previews.All(preview => preview.UsesManagedProxy);
+            ManagedReplayRouteLease preparedRoute = Prepared.Options.EffectiveTransport.ManagedRoute;
+            ManagedReplayRouteSelection requestedRoute = Snapshot.Request.ManagedRoute;
+            if ((requestedRoute == null) != (managedRoute == null) ||
+                (requestedRoute != null && managedRoute != null &&
+                    (requestedRoute.CaptureId != managedRoute.CaptureId ||
+                        requestedRoute.RunId != managedRoute.RunId)) ||
+                (managedRoute == null && UsesManagedProxy) ||
+                (managedRoute != null && !UsesManagedProxy) ||
+                (UsesManagedProxy &&
+                    (preparedRoute == null ||
+                        managedRoute == null ||
+                        preparedRoute.CaptureId != managedRoute.CaptureId ||
+                        preparedRoute.RunId != managedRoute.RunId ||
+                        previews.Any(preview =>
+                            !ReferenceEquals(preview.Transport?.ManagedRoute, preparedRoute)))) ||
+                (!UsesManagedProxy && preparedRoute != null))
+            {
+                throw new ArgumentException(
+                    "A managed replay menu plan must carry exactly one validated managed destination.",
+                    nameof(managedRoute));
+            }
+        }
+
+        internal ReplaySnapshot Snapshot { get; }
+
+        internal ManagedReplayRouteSelection ManagedRoute { get; }
+
+        internal IReadOnlyList<ReplayPlanPreview> Previews { get; }
+
+        internal ReplayOperation.PreparedRun Prepared { get; }
+
+        internal long Sends { get; }
+
+        internal long UnsafeSends { get; }
+
+        internal long OriginChangeSends { get; }
+
+        internal bool UsesManagedProxy { get; }
+
+        internal bool HasManagedIntent =>
+            Snapshot.Request.ManagedRoute != null ||
+            Prepared.Options.EffectiveTransport.ManagedRoute != null;
+
+        internal bool Confirmed { get; private set; }
+
+        internal bool NeedsConfirmation =>
+            UsesManagedProxy || UnsafeSends > 0 || OriginChangeSends > 0;
+
+        internal void Confirm() => Confirmed = true;
+    }
 
     // The requests of a Replay menu run, fixed on the UI thread before the user is asked about them: copies of the rows
     // that can be replayed, as they are then, where each comes from, and the origin that each row of the Replays tab keeps
@@ -179,8 +286,7 @@ namespace XMAT.WebServiceCapture
 
     // What a GUI replay run did: the operation's result, or none when XMAT was busy and nothing was sent; the tab it was
     // recorded in and the most bodies that tab keeps; the sends that the tab recorded, the bodies it did not keep and the
-    // sends it could not record; whether the user cancelled the run; and the verification differences that the tab did
-    // not keep, and how much of them it keeps.
+    // unrecorded sends, cancellation ownership, omitted differences, and typed managed-route termination.
     internal sealed record ReplayRunResult(
         OperationResult<ReplayResult> Result,
         string Destination = null,
@@ -189,8 +295,10 @@ namespace XMAT.WebServiceCapture
         int OmittedBodies = 0,
         int NotRecorded = 0,
         bool CancelledByUser = false,
+        bool CancelledByOwner = false,
         int OmittedVerifyDiffs = 0,
-        long VerifyDiffBudgetBytes = 0)
+        long VerifyDiffBudgetBytes = 0,
+        bool ManagedRouteEnded = false)
     {
         internal static ReplayRunResult Busy { get; } = new(Result: null);
 
@@ -219,9 +327,11 @@ namespace XMAT.WebServiceCapture
         private readonly IDataTable _table;
         private readonly Action<Action> _onUiThread;
         private readonly Func<ReplayItemResult, ReplayProvenance> _provenanceOf;
+        private readonly ManagedReplayRouteSelection _managedRoute;
         private readonly Func<bool> _isOpen;
         private readonly Action _stop;
         private readonly Action<ProxyConnectionModel> _recorded;
+        private readonly Func<long, ReplayRecordingBinding> _bindingOf;
         private long _retainedBodyBytes;
         private long _retainedVerifyDiffBytes;
         private long _lastNumber;
@@ -233,7 +343,8 @@ namespace XMAT.WebServiceCapture
         // rows (UI types pass their dispatcher). isOpen says, on the UI thread, whether the tab still takes rows, and stop
         // ends the run once it does not. Replay rows are numbered after the rows the tab already has, whose bodies and
         // verification differences count against the budgets. recorded is told, on the UI thread, of each row once it is in
-        // the tab and counted, and never of a send that was not recorded (the composer's history, ReplayHistory).
+        // the tab; bindingOf attaches its exact write identity for Agent Access.
+        // A row without a binding exposes no Agent result.
         internal ReplayRecorder(
             WebServiceDeviceCaptureController controller,
             IDataTable table,
@@ -243,15 +354,19 @@ namespace XMAT.WebServiceCapture
             Action stop = null,
             long bodyBudgetBytes = DefaultBodyBudgetBytes,
             long verifyDiffBudgetBytes = VerifyDiffLimits.MaxRetainedBytes,
-            Action<ProxyConnectionModel> recorded = null)
+            Action<ProxyConnectionModel> recorded = null,
+            ManagedReplayRouteSelection managedRoute = null,
+            Func<long, ReplayRecordingBinding> bindingOf = null)
         {
             _controller = controller ?? throw new ArgumentNullException(nameof(controller));
             _table = table;
             _onUiThread = onUiThread ?? throw new ArgumentNullException(nameof(onUiThread));
             _provenanceOf = provenanceOf ?? throw new ArgumentNullException(nameof(provenanceOf));
+            _managedRoute = managedRoute;
             _isOpen = isOpen ?? (() => true);
             _stop = stop;
             _recorded = recorded;
+            _bindingOf = bindingOf;
             ArgumentOutOfRangeException.ThrowIfNegative(bodyBudgetBytes);
             ArgumentOutOfRangeException.ThrowIfNegative(verifyDiffBudgetBytes);
             BodyBudgetBytes = bodyBudgetBytes;
@@ -345,7 +460,8 @@ namespace XMAT.WebServiceCapture
             bool keepResponseBody = true,
             long bodyBudgetBytes = DefaultBodyBudgetBytes,
             ReplayItemResult sent = null,
-            RecordedVerification verification = null)
+            RecordedVerification verification = null,
+            ManagedReplayRouteSelection managedRoute = null)
         {
             ArgumentNullException.ThrowIfNull(exchange);
             Uri uri = exchange.RequestUri;
@@ -378,7 +494,14 @@ namespace XMAT.WebServiceCapture
                 : null;
             var lines = new List<string> { RawWriteNote(sent) };
             lines.AddRange(RawResponseNotes(sent, exchange));
-            lines.AddRange(new[] { bodiesNote, tooLargeNote, TransportNote(sent), VerifyNote(verification) });
+            lines.AddRange(new[]
+            {
+                bodiesNote,
+                tooLargeNote,
+                TransportNote(sent, managedRoute),
+                ManagedRefusalNote(sent),
+                VerifyNote(verification),
+            });
             string note = string.Join("\n", lines.Where(line => line != null));
             return new ProxyConnectionModel(
                 number,
@@ -400,6 +523,9 @@ namespace XMAT.WebServiceCapture
                 Verification = verification,
                 SentRaw = sent?.Raw == true,
                 RawRequestWrite = sent?.RequestWrite,
+                ManagedReplayRoute = managedRoute == null || sent == null
+                    ? null
+                    : ManagedReplayRouteProvenance.Of(managedRoute, sent),
             };
         }
 
@@ -455,12 +581,15 @@ namespace XMAT.WebServiceCapture
         // HTTP/2), which with Windows authentication is HTTP/1.1 only, as the run recorded it. Null for a send with the
         // default transport, directly to the URL's host with the version chosen automatically and neither credential; a
         // requested version that replay does not name is shown as Automatic.
-        internal static string TransportNote(ReplayItemResult sent)
+        internal static string TransportNote(
+            ReplayItemResult sent,
+            ManagedReplayRouteSelection managedRoute = null)
         {
             string transportKey = sent?.Transport switch
             {
                 ReplayTransportOptions.ConnectToName => sent.Raw ? "REPLAY_NOTE_RAW_CONNECT_TO" : "REPLAY_NOTE_CONNECT_TO",
                 ReplayTransportOptions.ProxyName => "REPLAY_NOTE_PROXY",
+                ReplayTransportOptions.ManagedName when managedRoute != null => "REPLAY_NOTE_MANAGED_ROUTE",
                 _ => null,
             };
             string requestedName = sent?.HttpVersion ?? ReplayTransportOptions.AutoVersionName;
@@ -495,7 +624,26 @@ namespace XMAT.WebServiceCapture
                 version = Localization.GetLocalizedString("REPLAY_NOTE_CLIENT_CERT") + " " + version;
             }
 
-            return transportKey == null ? version : Localization.GetLocalizedString(transportKey) + " " + version;
+            string transport = transportKey == null ? null :
+                transportKey == "REPLAY_NOTE_MANAGED_ROUTE" && managedRoute != null
+                    ? Localization.GetLocalizedString(transportKey, managedRoute.DisplayName)
+                    : Localization.GetLocalizedString(transportKey);
+            return transport == null ? version : transport + " " + version;
+        }
+
+        // A managed-policy refusal only when the typed result says it was one. An origin or mock 403 has no refusal code.
+        internal static string ManagedRefusalNote(ReplayItemResult sent)
+        {
+            if (sent?.Code != ReplayOperation.ManagedRouteRefusedCode)
+            {
+                return null;
+            }
+
+            return Localization.GetLocalizedString(
+                ManagedReplayUi.RefusalKey(
+                    sent.ManagedRefusal,
+                    "REPLAY_NOTE_MANAGED_REFUSAL_",
+                    "REPLAY_NOTE_MANAGED_REFUSAL_UNKNOWN"));
         }
 
         // A verified send's verdict, and, when the tab did not keep its verification differences, that it did not; null for
@@ -539,10 +687,16 @@ namespace XMAT.WebServiceCapture
                 keepResponse,
                 BodyBudgetBytes,
                 result,
-                RetainVerification(result, exchange));
+                RetainVerification(result, exchange),
+                _managedRoute);
             if (_table != null)
             {
                 row.AddToDataTable(_controller.DeviceName, _table);
+
+                if (_bindingOf?.Invoke(row.RecordRowId) is ReplayRecordingBinding binding)
+                {
+                    row.LiveReplayResult = new ReplayLiveResult(LiveRow(result, row.Verification), binding);
+                }
             }
 
             // The table took the row, which goes into the tab's rows now (LastItemRecorded).
@@ -585,6 +739,15 @@ namespace XMAT.WebServiceCapture
         {
             Interlocked.Increment(ref _notRecorded);
             _stop?.Invoke();
+        }
+
+        // Verification state derives from retained metadata, never difference content.
+        internal static ReplayResultRow LiveRow(ReplayItemResult result, RecordedVerification verification)
+        {
+            ArgumentNullException.ThrowIfNull(result);
+            string detailState = ReplayResultProjection.DetailStateOf(
+                result.VerifyDiffRequested, verification?.Diff?.State, verification?.NotKeptBytes != null);
+            return ReplayResultProjection.FromItem(result, null, detailState, ReplayResultProjection.LiveMemoryEvidence);
         }
 
         // Keeps a body when it fits what is left of the budget; an empty body always fits.
@@ -741,29 +904,32 @@ namespace XMAT.WebServiceCapture
     internal sealed class ReplayRecording : IDisposable
     {
         private readonly Func<bool> _isRevoked;
+        private readonly Func<bool> _cancelledByOwner;
         private IDisposable _operation;
 
-        // isRevoked says whether XMAT revoked the operation (CaptureAppModel.IsCaptureDataOperationRevoked).
+        // Owner cancellation distinguishes destination lifecycle from close/shutdown revocation.
         internal ReplayRecording(
             ICaptureDeviceContext destination,
             ReplayRecorder recorder,
             IDisposable operation,
-            Func<bool> isRevoked = null)
+            Func<bool> isRevoked = null,
+            Func<bool> cancelledByOwner = null)
         {
             Destination = destination ?? throw new ArgumentNullException(nameof(destination));
             Recorder = recorder ?? throw new ArgumentNullException(nameof(recorder));
             _operation = operation ?? throw new ArgumentNullException(nameof(operation));
             _isRevoked = isRevoked ?? (() => false);
+            _cancelledByOwner = cancelledByOwner ?? (() => false);
         }
 
         internal ICaptureDeviceContext Destination { get; }
 
         internal ReplayRecorder Recorder { get; }
 
-        // XMAT took the run's operation back to close (CaptureAppModel.CancelCaptureDataOperationAsync), also when the user
-        // had cancelled the run first: the rows that the run recorded stay, but what the run does once it ends must not
-        // change what XMAT shows.
+        // Revocation preserves rows but prevents Inspect session from stealing focus.
         internal bool IsRevoked => _isRevoked();
+
+        internal bool CancelledByOwner => _cancelledByOwner();
 
         public void Dispose() => Interlocked.Exchange(ref _operation, null)?.Dispose();
     }
@@ -808,6 +974,10 @@ namespace XMAT.WebServiceCapture
         // XMAT is exiting without waiting for replays (CaptureAppModel.BeginShutdown).
         internal bool IsShuttingDown => _model.IsShuttingDown;
 
+        internal bool IsClosing => _model.IsClosing;
+
+        internal INotifyPropertyChanged Lifecycle => _model;
+
         // The rows that this session's Replays tab recorded, which every composer's history shows.
         internal ReplayHistory History => _model.ReplayHistory;
 
@@ -817,11 +987,15 @@ namespace XMAT.WebServiceCapture
         internal ReplayRecording TryBegin(
             CancellationTokenSource cancellation,
             Func<ReplayItemResult, ReplayProvenance> provenanceOf,
-            bool show = false)
+            bool show = false,
+            ManagedReplayRouteSelection managedRoute = null)
         {
             ArgumentNullException.ThrowIfNull(cancellation);
             ArgumentNullException.ThrowIfNull(provenanceOf);
-            if (!_model.TryBeginCancellableCaptureDataOperation(cancellation, out IDisposable operation))
+            if (!_model.TryBeginCancellableCaptureDataOperation(
+                cancellation,
+                managedRoute,
+                out IDisposable operation))
             {
                 return null;
             }
@@ -830,23 +1004,30 @@ namespace XMAT.WebServiceCapture
             {
                 ICaptureDeviceContext destination = _model.GetOrAddReplayContext();
                 var controller = (WebServiceDeviceCaptureController)destination.CaptureController;
+                IDataTable table = _tableOf(controller);
                 var recorder = new ReplayRecorder(
                     controller,
-                    _tableOf(controller),
+                    table,
                     OnUiThreadUntilShutdown,
                     provenanceOf,
                     () => !_model.IsShuttingDown && _model.CaptureDeviceContexts.Contains(destination),
                     cancellation.Cancel,
                     _bodyBudgetBytes,
                     _verifyDiffBudgetBytes,
-                    row => _model.ReplayHistory.Add(destination, row));
+                    row => _model.ReplayHistory.Add(destination, row),
+                    managedRoute,
+                    recordId => _model.BindReplayRecording(destination, table, recordId));
                 if (show)
                 {
                     _model.SelectedDeviceContext = destination;
                 }
 
                 return new ReplayRecording(
-                    destination, recorder, operation, () => _model.IsCaptureDataOperationRevoked(operation));
+                    destination,
+                    recorder,
+                    operation,
+                    () => _model.IsCaptureDataOperationRevoked(operation),
+                    () => _model.IsCaptureDataOperationCancelledByOwner(operation));
             }
             catch
             {
@@ -857,10 +1038,10 @@ namespace XMAT.WebServiceCapture
 
         // Inspect session: selects, on the UI thread once a run has ended, the row that its recording added last, in the tab
         // that it added it to, by reference; never a row found by its tab's name or by its number, which other tabs can
-        // share. Nothing is selected, and false returned, when the run added no row, once XMAT has taken the run back to
-        // close (ReplayRecording.IsRevoked) or is shutting down, or once that tab or row is gone. The tab's selection is
-        // cleared first, so a view that does not show the row, such as one that filters it out, selects nothing rather than
-        // keeping another row.
+        // share. Nothing is selected, and false returned, when the run added no row, once XMAT has taken the run back for
+        // closing, shutdown or a lifecycle action on the destination capture (ReplayRecording.IsRevoked), or once that tab
+        // or row is gone. The tab's selection is cleared first, so a view that does not show the row, such as one that
+        // filters it out, selects nothing rather than keeping another row.
         internal bool TrySelectLastRecorded(ReplayRecording recording)
         {
             ArgumentNullException.ThrowIfNull(recording);

@@ -73,6 +73,14 @@ namespace XMAT.Tests.Cli
             {
                 Assert.Equal("xmat-replay/1", summary.RootElement.GetProperty("schema").GetString());
                 Assert.Equal(4, summary.RootElement.GetProperty("totals").GetProperty("completed").GetInt32());
+
+                // A run without --verify did not ask for verification, which every send says.
+                Assert.All(
+                    summary.RootElement.GetProperty("replays").EnumerateArray(),
+                    replay => Assert.Equal(
+                        ("notRequested", "none"),
+                        (replay.GetProperty("verification").GetProperty("state").GetString(),
+                            replay.GetProperty("verification").GetProperty("reason").GetString())));
             }
 
             // The messages hold captured content by design; the report and the console output never do.
@@ -213,8 +221,23 @@ namespace XMAT.Tests.Cli
             Assert.Equal("match", replays[0].GetProperty("verify").GetProperty("result").GetString());
             Assert.Equal("mismatch", replays[1].GetProperty("verify").GetProperty("result").GetString());
             Assert.Equal(new[] { "body" }, replays[1].GetProperty("verify").GetProperty("differences").EnumerateArray().Select(item => item.GetString()));
+            Assert.Equal(
+                new[] { ("match", "none"), ("mismatch", "none") },
+                replays.Select(replay => (
+                    replay.GetProperty("verification").GetProperty("state").GetString(),
+                    replay.GetProperty("verification").GetProperty("reason").GetString())));
             Assert.True(Directory.Exists(Path.Join(directory.Root, "results")));
             Assert.Contains("exit code 11", run.Stderr, StringComparison.Ordinal);
+
+            // The published summary reads back as the same verdicts, in fixed words only.
+            ReplaySummaryDocument read = ReplaySummaryReader.Parse(
+                File.ReadAllBytes(Path.Join(directory.Root, "results", "summary.json")), long.MaxValue, CancellationToken.None);
+            Assert.Equal(
+                new[] { ("match", "none", ""), ("mismatch", "none", "body") },
+                read.Rows.Select(row => (row.Verification.State, row.Verification.Reason, string.Join(",", row.Verification.Differences))));
+            Assert.All(read.Rows, row => Assert.Equal(
+                ("direct", ReplayResultProjection.CliSummaryEvidence, ReplayResultProjection.DetailNotRequestedName),
+                (row.Transport, row.Evidence, row.Verification.DetailState)));
         }
 
         // --verify-diff verifies as --verify does and publishes each verified send's diff.json, which holds captured content
@@ -254,6 +277,14 @@ namespace XMAT.Tests.Cli
                     "replays/00002/diff.json",
                     document.RootElement.GetProperty("replays")[1].GetProperty("verify").GetProperty("detail").GetProperty("file").GetString());
             }
+
+            // Read back, the summary says which differences were kept, never their content or where they are.
+            ReplaySummaryDocument read = ReplaySummaryReader.Parse(
+                Encoding.UTF8.GetBytes(summary), long.MaxValue, CancellationToken.None);
+            Assert.Equal(
+                new[] { ("match", "complete"), ("mismatch", "complete") },
+                read.Rows.Select(row => (row.Verification.State, row.Verification.DetailState)));
+            Assert.DoesNotContain("diff.json", JsonSerializer.Serialize(read.Rows), StringComparison.Ordinal);
 
             string detail = File.ReadAllText(Path.Join(published, "replays", "00002", "diff.json"));
             using (JsonDocument document = JsonDocument.Parse(detail))

@@ -1,6 +1,6 @@
 <!-- The original XMAT resources, shown when the New look switch is off so the redesign can be compared with them.
-     The styles are the original App.xaml resources, unchanged. The section at the end gives the original
-     appearance for resources that the redesigned views use. -->
+     Existing styles keep the original App.xaml appearance. Explicit compatibility styles let redesigned shared
+     controls remain usable without giving them the new look. -->
 <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                     xmlns:local="clr-namespace:XMAT"
@@ -19,6 +19,148 @@
     <BooleanToVisibilityConverter x:Key="BooleanToVisibilityConverter"/>
 
     <!-- Styles -->
+    <!-- The compact form variant keeps ChoiceCard's radio semantics without the large picture-card presentation. -->
+    <Style x:Key="CompactChoiceCardStyle" TargetType="{x:Type local:ChoiceCard}">
+        <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource SurfacePanelBrush}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="2"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type local:ChoiceCard}">
+                    <Grid>
+                        <Border x:Name="ChoiceRoot" Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                Padding="{TemplateBinding Padding}">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="18"/>
+                                    <ColumnDefinition Width="*"/>
+                                </Grid.ColumnDefinitions>
+                                <Grid Width="14" Height="14" VerticalAlignment="Center">
+                                    <Ellipse Stroke="{DynamicResource BorderSubtleBrush}" StrokeThickness="1"/>
+                                    <Ellipse x:Name="ChoiceDot" Width="6" Height="6"
+                                             Fill="{DynamicResource AccentFillBrush}" Visibility="Collapsed"/>
+                                </Grid>
+                                <Grid x:Name="CompactBody" Grid.Column="1" Margin="4,0,0,0">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                        <RowDefinition Height="Auto"/>
+                                    </Grid.RowDefinitions>
+                                    <TextBlock x:Name="TitleText" Text="{TemplateBinding Title}"
+                                               VerticalAlignment="Center" FontWeight="SemiBold"
+                                               Foreground="{DynamicResource TextPrimaryBrush}"/>
+                                    <ContentPresenter x:Name="Extra" Grid.Column="1" Margin="6,0,0,0"
+                                                      VerticalAlignment="Center"
+                                                      HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                      KeyboardNavigation.TabNavigation="None"/>
+                                    <TextBlock x:Name="NoteText" Grid.Row="1" Grid.ColumnSpan="2"
+                                               Margin="0,2,0,0" Text="{TemplateBinding Note}"
+                                               TextWrapping="Wrap"
+                                               Foreground="{DynamicResource TextSecondaryBrush}"/>
+                                </Grid>
+                            </Grid>
+                        </Border>
+                        <Border x:Name="FocusEdge" Margin="2" BorderThickness="1"
+                                BorderBrush="{DynamicResource TextPrimaryBrush}"
+                                Visibility="Collapsed" IsHitTestVisible="False"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                            <Trigger Property="Orientation" Value="Vertical">
+                                <Setter TargetName="TitleText" Property="Grid.ColumnSpan" Value="2"/>
+                                <Setter TargetName="TitleText" Property="TextWrapping" Value="Wrap"/>
+                                <Setter TargetName="Extra" Property="Grid.Row" Value="1"/>
+                                <Setter TargetName="Extra" Property="Grid.Column" Value="0"/>
+                                <Setter TargetName="Extra" Property="Grid.ColumnSpan" Value="2"/>
+                                <Setter TargetName="Extra" Property="Margin" Value="0,2,0,0"/>
+                                <Setter TargetName="NoteText" Property="Grid.Row" Value="2"/>
+                            </Trigger>
+                            <Trigger Property="HasContent" Value="False">
+                                <Setter TargetName="Extra" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="Note" Value="{x:Null}">
+                                <Setter TargetName="NoteText" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="Note" Value="">
+                                <Setter TargetName="NoteText" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="ChoiceRoot" Property="BorderBrush"
+                                        Value="{DynamicResource AccentFillBrush}"/>
+                                <Setter TargetName="ChoiceDot" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="Extra" Property="KeyboardNavigation.TabNavigation" Value="Continue"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="FocusEdge" Property="Visibility" Value="Visible"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="TitleText" Property="Foreground"
+                                        Value="{DynamicResource DisabledForegroundBrush}"/>
+                                <Setter TargetName="NoteText" Property="Foreground"
+                                        Value="{DynamicResource DisabledForegroundBrush}"/>
+                            </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
+    <!-- ChoiceCard is a RadioButton. The original look uses this compact fallback so shared views keep readable labels,
+         a visible checked state and route fields that select their parent card. -->
+    <Style TargetType="{x:Type local:ChoiceCard}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="2"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="{x:Type local:ChoiceCard}">
+                    <Border x:Name="ChoiceRoot" Background="{TemplateBinding Background}"
+                            BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                            Padding="{TemplateBinding Padding}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="18"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <Grid Width="14" Height="14" VerticalAlignment="Top" Margin="0,3,0,0">
+                                <Ellipse Stroke="{DynamicResource BorderSubtleBrush}" StrokeThickness="1"/>
+                                <Ellipse x:Name="ChoiceDot" Width="6" Height="6" Fill="{DynamicResource AccentFillBrush}"
+                                         Visibility="Collapsed"/>
+                            </Grid>
+                            <ContentPresenter Grid.Column="1" Margin="4,0,0,0"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                              RecognizesAccessKey="True"/>
+                        </Grid>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsChecked" Value="True">
+                            <Setter TargetName="ChoiceDot" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="IsKeyboardFocused" Value="True">
+                            <Setter TargetName="ChoiceRoot" Property="BorderBrush"
+                                    Value="{DynamicResource AccentFillBrush}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource DisabledForegroundBrush}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style TargetType="DataGrid">
         <Setter Property="AlternatingRowBackground" Value="{DynamicResource AltRowBackgroundBrush}"/>
         <Setter Property="Background" Value="{DynamicResource PanelBackgroundBrush}"/>
@@ -761,7 +903,8 @@
                     <Grid Background="{TemplateBinding Background}">
                         <Track x:Name="PART_Track" IsDirectionReversed="True">
                             <Track.DecreaseRepeatButton>
-                                <RepeatButton Command="ScrollBar.PageUpCommand">
+                                <RepeatButton Command="ScrollBar.PageUpCommand"
+                                              Focusable="False" IsTabStop="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
                                             <Border Background="Transparent"/>
@@ -780,7 +923,8 @@
                                 </Thumb>
                             </Track.Thumb>
                             <Track.IncreaseRepeatButton>
-                                <RepeatButton Command="ScrollBar.PageDownCommand">
+                                <RepeatButton Command="ScrollBar.PageDownCommand"
+                                              Focusable="False" IsTabStop="False">
                                     <RepeatButton.Template>
                                         <ControlTemplate TargetType="RepeatButton">
                                             <Border Background="Transparent"/>
@@ -805,7 +949,8 @@
                             <Grid Background="{TemplateBinding Background}">
                                 <Track x:Name="PART_Track" IsDirectionReversed="False">
                                     <Track.DecreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageLeftCommand">
+                                        <RepeatButton Command="ScrollBar.PageLeftCommand"
+                                                      Focusable="False" IsTabStop="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
                                                     <Border Background="Transparent"/>
@@ -824,7 +969,8 @@
                                         </Thumb>
                                     </Track.Thumb>
                                     <Track.IncreaseRepeatButton>
-                                        <RepeatButton Command="ScrollBar.PageRightCommand">
+                                        <RepeatButton Command="ScrollBar.PageRightCommand"
+                                                      Focusable="False" IsTabStop="False">
                                             <RepeatButton.Template>
                                                 <ControlTemplate TargetType="RepeatButton">
                                                     <Border Background="Transparent"/>

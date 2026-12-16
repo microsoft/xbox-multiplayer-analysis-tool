@@ -1079,7 +1079,11 @@ namespace XMAT.Tests.Replay
                 new[]
                 {
                     "ldarg.0",
-                    "call XMAT.WebServiceCapture.RequestComposerWindow::OpenForApplication(System.Windows.Window):" +
+                    "ldsfld XMAT.Models.CaptureAppModel::AppModel:XMAT.Models.CaptureAppModel",
+                    "callvirt XMAT.Models.CaptureAppModel::get_ManagedReplayRoutes():" +
+                        "XMAT.SharedInterfaces.IManagedReplayRouteProvider",
+                    "call XMAT.WebServiceCapture.RequestComposerWindow::OpenForApplication(System.Windows.Window," +
+                        "XMAT.SharedInterfaces.IManagedReplayRouteProvider):" +
                         "XMAT.WebServiceCapture.RequestComposerWindow",
                     "pop",
                     "ret",

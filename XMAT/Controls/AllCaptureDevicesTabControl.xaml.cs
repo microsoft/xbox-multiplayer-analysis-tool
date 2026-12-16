@@ -69,7 +69,8 @@ namespace XMAT
             var deviceContext = e.Parameter as ICaptureDeviceContext;
             e.CanExecute =
                 deviceContext != null &&
-                CaptureAppModel.AppModel.CanModifyCaptureData &&
+                (CaptureAppModel.AppModel.CanModifyCaptureData ||
+                    CaptureAppModel.AppModel.CanCancelOwnedManagedReplay(deviceContext)) &&
                 !(deviceContext?.CaptureController is XMAT.WebServiceCapture.WebServiceDeviceCaptureController { IsTransitioning: true }) &&
                 !(deviceContext?.CaptureController is NetworkTraceCaptureController
                 {

@@ -11,6 +11,7 @@ using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
 using XMAT.Models;
 using XMAT.Operations.Replay;
@@ -37,6 +38,13 @@ namespace XMAT.Tests.Replay
 
         // A text that measuring, scanning and writing each take three units of work for (MultipartForm.WorkChunk).
         private static readonly string LargeText = new('a', 3 * MultipartForm.WorkChunk);
+
+        // What the layout tests compare of a form: its texts, the list, the fields and the actions, by name.
+        private static readonly string[] FormLayout =
+        {
+            "MethodText", "IntroText", "PartsList", "NameBox", "TypeBox", "ValueBox", "RemovePartButton", "AddTextButton",
+            "StatusText", "UseFormButton", "CloseButton",
+        };
 
         // A template request file, as XMAT saves one: it keeps the method and the HTTP version, and leaves out the URL, the
         // headers and the body.
@@ -1412,7 +1420,9 @@ namespace XMAT.Tests.Replay
                 Assert.Equal("Buil_d form...", button.Content);
                 Assert.Equal("Build form...", UIElementAutomationPeer.CreatePeerForElement(button).GetName());
                 Assert.Equal(Localization.GetLocalizedString("COMPOSER_BUILD_FORM_HINT"), button.ToolTip);
-                Assert.Single(AccessKeys(window), key => key == 'D');
+                Assert.Single(
+                    AccessKeyTestHelper.Keys(window, visibleOnly: false),
+                    key => key == 'D');
                 string[] stops = TabStopNames(window);
                 Assert.Equal(Array.IndexOf(stops, "UploadFileButton") + 1, Array.IndexOf(stops, "BuildFormButton"));
 
@@ -1434,7 +1444,8 @@ namespace XMAT.Tests.Replay
                         Assert.IsAssignableFrom<UIElement>(dialog.FindName(field.Field))).GetName()).ToArray());
 
                 await ShowOffscreenAsync(dialog);
-                List<char> keys = AccessKeys(dialog);
+                IReadOnlyList<char> keys =
+                    AccessKeyTestHelper.Keys(dialog, visibleOnly: false);
                 Assert.Equal(12, keys.Count);
                 Assert.Equal(keys.Count, keys.Distinct().Count());
                 foreach (var field in fields)
@@ -1563,6 +1574,205 @@ namespace XMAT.Tests.Replay
             return Task.CompletedTask;
         });
 
+        // At default and minimum sizes, with normal and 225% text, Use form, Cancel and Close stay whole, with the hint,
+        // reasons and refusal shown. In the new look the rest scrolls above them: the list keeps its slot, shows a whole
+        // focused part, each focused field and action shows whole, and Page Down on an action reveals the status.
+        // The original look's layout, whose list the minimum size cuts off, is neither asserted nor denied.
+        [Theory]
+        [InlineData(true, 1.0, 720, 660)]
+        [InlineData(true, 1.0, 560, 500)]
+        [InlineData(true, 2.25, 720, 660)]
+        [InlineData(true, 2.25, 560, 500)]
+        [InlineData(false, 1.0, 720, 660)]
+        [InlineData(false, 1.0, 560, 500)]
+        public Task TheForm_FitsItsWindow_AndTheKeyboardReachesAllOfIt(bool newLook, double scale, double width, double height) =>
+            _application.RunAsync(async () =>
+        {
+            bool wasNewLook = LookState.Current.IsNewLook;
+            MultipartFormWindow dialog = null;
+            try
+            {
+                LookState.Current.IsNewLook = newLook;
+                dialog = Dialog(Parts(12), method: "GET");
+                Find<TextBox>(dialog, "NameBox").Text = "caf\u00e9";
+                Find<TextBox>(dialog, "TypeBox").Text = "text/plain; charset";
+                dialog.AddTextPart();
+                await ShowAtAsync(dialog, newLook, scale, width, height);
+
+                Assert.All(
+                    new[] { "MethodHintText", "NameReason", "TypeReason" },
+                    name => Assert.Equal(Visibility.Visible, Find<TextBlock>(dialog, name).Visibility));
+                Assert.Equal(Localization.GetLocalizedString("FORM_NAME_INVALID"), Status(dialog));
+                AssertFooterShows(dialog);
+                Assert.True(Find<TextBox>(dialog, "ValueBox").ActualHeight >= 119.5);
+                if (!newLook)
+                {
+                    return;
+                }
+
+                var list = Find<ListBox>(dialog, "PartsList");
+                AssertWholeSlot(list);
+                var first = (ListBoxItem)list.Items[0];
+                Assert.True(first.Focus());
+                await SettleAsync(dialog);
+                AssertWhollyShown(first, dialog);
+                AssertWholeText(first, dialog);
+                Press(first, Key.End);
+                await SettleAsync(dialog);
+                var last = (ListBoxItem)list.Items[^1];
+                Assert.Same(last, Keyboard.FocusedElement);
+                AssertWhollyShown(last, dialog);
+                TextBlock lastText = AssertWholeText(last, dialog);
+                if (scale > 1 && width < 720)
+                {
+                    Assert.True(
+                        Laid(lastText, atItsWidth: false).Width > lastText.ActualWidth + 0.5,
+                        $"'{lastText.Text}' fits one line of its {lastText.ActualWidth:0.###} DIP text block, so " +
+                        "nothing here wraps.");
+                }
+
+                AssertFooterShows(dialog);
+
+                foreach (string name in new[] { "NameBox", "TypeBox", "ValueBox", "RemovePartButton", "MoveUpButton" })
+                {
+                    await AssertShownWhenFocusedAsync(dialog, name);
+                }
+
+                var remove = Find<Button>(dialog, "RemovePartButton");
+                Assert.True(remove.Focus());
+                var status = Find<TextBlock>(dialog, "StatusText");
+                for (int press = 0; press < 20 && !WhollyShown(status, dialog); press++)
+                {
+                    Press(remove, Key.PageDown);
+                    await SettleAsync(dialog);
+                }
+
+                AssertWhollyShown(status, dialog);
+                AssertFooterShows(dialog);
+
+                Find<TextBox>(dialog, "NameBox").Text = "part";
+                Find<TextBox>(dialog, "TypeBox").Text = "";
+                await SettleAsync(dialog);
+                foreach (string name in new[] { "AddTextButton", "AddFileButton" })
+                {
+                    await AssertShownWhenFocusedAsync(dialog, name);
+                }
+
+                double slot = list.ActualHeight;
+                while (list.Items.Count > 1)
+                {
+                    dialog.RemovePart();
+                }
+
+                await SettleAsync(dialog);
+                Assert.Equal(slot, list.ActualHeight, 3);
+                AssertWholeSlot(list);
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                dialog?.Close();
+            }
+        });
+
+        // Shrunk to the minimum and grown back, then switched look and back, the form lays out as one opened that way; a
+        // long description wraps in the new look and keeps to one line in the original.
+        [Fact]
+        public Task TheForm_FollowsItsWindowsSizeAndLook_AndKeepsNothingFromBefore() => _application.RunAsync(async () =>
+        {
+            bool wasNewLook = LookState.Current.IsNewLook;
+            MultipartFormWindow dialog = null;
+            MultipartFormWindow original = null;
+            try
+            {
+                LookState.Current.IsNewLook = true;
+                dialog = Dialog(PartsWithALongDescription());
+                await ShowAtAsync(dialog, newLook: true, 1.0, 720, 660);
+                Rect[] opened = FormAndPartsLayout(dialog);
+                Rect[] parts = PartTexts(dialog);
+                Assert.True(
+                    parts[^1].Height > parts[0].Height + 0.5, $"The long description is at {parts[^1]}, on one line.");
+
+                (dialog.Width, dialog.Height) = (560, 500);
+                await SettleAsync(dialog);
+                AssertFooterShows(dialog);
+                AssertWholeSlot(Find<ListBox>(dialog, "PartsList"));
+                (dialog.Width, dialog.Height) = (720, 660);
+                await SettleAsync(dialog);
+                AssertSameLayout(opened, FormAndPartsLayout(dialog));
+
+                LookState.Current.IsNewLook = false;
+                dialog.Resources.MergedDictionaries[0] = LookAt(newLook: false, 1.0);
+                await SettleAsync(dialog);
+                original = Dialog(PartsWithALongDescription());
+                await ShowAtAsync(original, newLook: false, 1.0, 720, 660);
+                parts = PartTexts(original);
+                Assert.Equal(parts[0].Height, parts[^1].Height, 3);
+                AssertSameLayout(FormAndPartsLayout(original), FormAndPartsLayout(dialog));
+
+                LookState.Current.IsNewLook = true;
+                dialog.Resources.MergedDictionaries[0] = LookAt(newLook: true, 1.0);
+                await SettleAsync(dialog);
+                AssertSameLayout(opened, FormAndPartsLayout(dialog));
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                dialog?.Close();
+                original?.Close();
+            }
+        });
+
+        // At 225% in the smallest window a long part is taller than the list: Page Down scrolls by pixel until its last
+        // line shows whole, and Page Up back, keeping the keyboard and selection, cutting no line and keeping the footer
+        // whole; scrolling a part at a time would never show the rest.
+        [Fact]
+        public Task TheForm_ShowsAllOfAPartTallerThanItsList_AsPageDownAndPageUpScrollIt() =>
+            _application.RunAsync(async () =>
+        {
+            bool wasNewLook = LookState.Current.IsNewLook;
+            MultipartFormWindow dialog = null;
+            try
+            {
+                LookState.Current.IsNewLook = true;
+                MultipartPart tall = MultipartPart.Text(
+                    new string('n', 64), "value", "application/" + new string('t', 50), CancellationToken.None);
+                dialog = Dialog(new[] { tall }, method: "GET");
+                Find<TextBox>(dialog, "NameBox").Text = "caf\u00e9";
+                Find<TextBox>(dialog, "TypeBox").Text = "text/plain; charset";
+                dialog.AddTextPart();
+                await ShowAtAsync(dialog, newLook: true, 2.25, 560, 500);
+
+                var list = Find<ListBox>(dialog, "PartsList");
+                var part = Assert.IsType<ListBoxItem>(Assert.Single(list.Items));
+                Assert.True(part.Focus());
+                await SettleAsync(dialog);
+                AssertPartShowsLine(dialog, list, part, 0);
+                Assert.False(PartShowsLine(dialog, part, ^1), "The part's final line shows with its first one.");
+
+                for (int press = 0; press < 5 && !PartShowsLine(dialog, part, ^1); press++)
+                {
+                    Press(part, Key.PageDown);
+                    await SettleAsync(dialog);
+                }
+
+                AssertPartShowsLine(dialog, list, part, ^1);
+                Assert.False(PartShowsLine(dialog, part, 0), "The part's first line shows with its final one.");
+                for (int press = 0; press < 5 && !PartShowsLine(dialog, part, 0); press++)
+                {
+                    Press(part, Key.PageUp);
+                    await SettleAsync(dialog);
+                }
+
+                AssertPartShowsLine(dialog, list, part, 0);
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                dialog?.Close();
+            }
+        });
+
         // Uses a form with one file part in the composer, and returns only a weak reference to that part's bytes, as read, so
         // that the caller keeps nothing of them.
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1686,25 +1896,6 @@ namespace XMAT.Tests.Replay
 
         private static T Field<T>(object owner, string name) =>
             (T)owner.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic).GetValue(owner);
-
-        // The access keys of the controls under root, in their logical order: the character after '_' in each one's text.
-        private static List<char> AccessKeys(DependencyObject root)
-        {
-            var keys = new List<char>();
-            foreach (object child in LogicalTreeHelper.GetChildren(root))
-            {
-                if (child is ContentControl { Content: string text } && text.IndexOf('_') is int index and >= 0 &&
-                    index + 1 < text.Length)
-                {
-                    keys.Add(char.ToUpperInvariant(text[index + 1]));
-                }
-
-                if (child is DependencyObject element)
-                    keys.AddRange(AccessKeys(element));
-            }
-
-            return keys;
-        }
 
         // The controls that Tab stops at under root, named or not, such as a list's parts, in their logical order, which is
         // the order that Tab follows, since none sets a TabIndex.
@@ -1831,5 +2022,329 @@ namespace XMAT.Tests.Replay
             Assert.IsType<T>(window.FindName(name));
 
         private static string Status(Window window) => Find<TextBlock>(window, "StatusText").Text;
+
+        private static MultipartPart[] Parts(int count) =>
+            Enumerable.Range(1, count)
+                .Select(index => MultipartPart.Text($"part{index}", "value", null, CancellationToken.None))
+                .ToArray();
+
+        // Its third part's description is wider than the new look's list at the default size.
+        private static MultipartPart[] PartsWithALongDescription() =>
+            Parts(2)
+                .Append(MultipartPart.Text(
+                    "synthetic-part-with-a-long-name-for-the-layout-check",
+                    "value",
+                    "application/vnd.xmat.synthetic-type-with-a-long-subtype+json",
+                    CancellationToken.None))
+                .ToArray();
+
+        private static void AssertFooterShows(Window window)
+        {
+            foreach (string name in new[] { "UseFormButton", "CancelWorkButton", "CloseButton" })
+            {
+                AssertWhollyShown(Find<Button>(window, name), window);
+            }
+        }
+
+        // At least its minimum height, which nothing cuts off.
+        private static void AssertWholeSlot(ListBox list)
+        {
+            double slot = LayoutInformation.GetLayoutClip(list) is Geometry clip
+                ? Math.Min(clip.Bounds.Height, list.ActualHeight)
+                : list.ActualHeight;
+            Assert.True(
+                list.ActualHeight >= list.MinHeight - 0.5 && slot + 0.5 >= list.ActualHeight,
+                $"The list of parts shows {slot:0.###} DIPs of its {list.ActualHeight:0.###}, and needs at least " +
+                $"{list.MinHeight:0.###}.");
+        }
+
+        // Focused as Tab focuses it; the footer must still show whole.
+        private static async Task AssertShownWhenFocusedAsync(Window window, string name)
+        {
+            var element = Assert.IsAssignableFrom<FrameworkElement>(window.FindName(name));
+            Assert.True(element.Focus(), $"{name} doesn't take the focus.");
+            await SettleAsync(window);
+            AssertWhollyShown(element, window);
+            AssertFooterShows(window);
+        }
+
+        // The text block that shows ITEM's description: the only one in the item, whose text is all of the description.
+        private static TextBlock ShownText(ListBoxItem item)
+        {
+            TextBlock text = Assert.Single(Descendants(item).OfType<TextBlock>());
+            Assert.Equal((string)item.Content, text.Text);
+            return text;
+        }
+
+        // Untrimmed and whole, with room at its width for every line that the description takes. Returns the text block.
+        private static TextBlock AssertWholeText(ListBoxItem item, Window window)
+        {
+            TextBlock text = ShownText(item);
+            Assert.Equal(TextTrimming.None, text.TextTrimming);
+            AssertWhollyShown(text, window);
+            FormattedText laid = Laid(text, atItsWidth: true);
+            Assert.True(
+                laid.Width <= text.ActualWidth + 0.5 && laid.Height <= text.ActualHeight + 0.5,
+                $"'{text.Text}' takes {laid.Width:0.###} x {laid.Height:0.###} DIPs, in a text block of " +
+                $"{text.ActualWidth:0.###} x {text.ActualHeight:0.###}.");
+            return text;
+        }
+
+        // On one line, or at its width as the block wraps it; that width allows the half DIP that the visibility checks
+        // allow, so rounding never breaks a line that just fits.
+        private static FormattedText Laid(TextBlock text, bool atItsWidth)
+        {
+            var laid = new FormattedText(
+                text.Text,
+                text.Language.GetSpecificCulture(),
+                text.FlowDirection,
+                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch),
+                text.FontSize,
+                Brushes.Black,
+                new NumberSubstitution(),
+                TextOptions.GetTextFormattingMode(text),
+                VisualTreeHelper.GetDpi(text).PixelsPerDip)
+            {
+                Trimming = TextTrimming.None,
+            };
+            if (atItsWidth && text.TextWrapping != TextWrapping.NoWrap)
+            {
+                laid.MaxTextWidth = text.ActualWidth + 0.5;
+            }
+
+            return laid;
+        }
+
+        private static Rect[] FormAndPartsLayout(Window window) =>
+            Layout(window, FormLayout).Concat(PartTexts(window)).ToArray();
+
+        private static Rect[] PartTexts(Window window) =>
+            Find<ListBox>(window, "PartsList").Items.Cast<ListBoxItem>()
+                .Select(item => Bounds(ShownText(item), window))
+                .ToArray();
+
+        // PART has the keyboard and selection and LINE shows whole; its lines are uncut at the sides; the footer shows.
+        private static void AssertPartShowsLine(Window window, ListBox list, ListBoxItem part, Index line)
+        {
+            Assert.Same(part, Keyboard.FocusedElement);
+            Assert.Same(part, list.SelectedItem);
+            (Rect Box, Rect Ink)[] lines = DrawnLines(part, window);
+            Rect shown = VisibleBounds(part, window);
+            Assert.True(lines.Length > 1, $"'{part.Content}' draws {lines.Length} line.");
+            Assert.All(
+                lines,
+                drawn => Assert.True(
+                    InkShowsAcross(drawn, shown),
+                    $"A line of '{part.Content}' paints {drawn.Ink}, and the list shows {shown} of its part."));
+            Assert.True(
+                LineShows(lines[line], shown),
+                $"Line {line} of '{part.Content}' is at {lines[line].Box}, and the list shows {shown} of its part.");
+            AssertFooterShows(window);
+        }
+
+        private static bool PartShowsLine(Window window, ListBoxItem part, Index line) =>
+            LineShows(DrawnLines(part, window)[line], VisibleBounds(part, window));
+
+        // Whether all of the drawn LINE is in SHOWN: its box from ascent to descent, and its ink from side to side.
+        private static bool LineShows((Rect Box, Rect Ink) line, Rect shown) =>
+            !shown.IsEmpty && line.Box.Top + 0.5 >= shown.Top && line.Box.Bottom <= shown.Bottom + 0.5 &&
+            InkShowsAcross(line, shown);
+
+        private static bool InkShowsAcross((Rect Box, Rect Ink) line, Rect shown) =>
+            !shown.IsEmpty && line.Ink.Left + 0.5 >= shown.Left && line.Ink.Right <= shown.Right + 0.5;
+
+        // Top to bottom, in WINDOW, from what the text block rendered: each glyph box from ascent to descent, and the ink
+        // that it paints, which can reach into the part's padding.
+        private static (Rect Box, Rect Ink)[] DrawnLines(ListBoxItem part, Window window)
+        {
+            TextBlock text = ShownText(part);
+            DrawingGroup drawing = VisualTreeHelper.GetDrawing(text);
+            Assert.True(drawing != null, $"'{text.Text}' draws nothing.");
+            var runs = new List<(double Baseline, Rect Box, Rect Ink)>();
+            AddGlyphRuns(drawing, Matrix.Identity, runs);
+            GeneralTransform toClient = text.TransformToAncestor(Client(window));
+            return runs
+                .GroupBy(run => Math.Round(run.Baseline, 2))
+                .OrderBy(drawn => drawn.Key)
+                .Select(drawn => (
+                    Box: InClient(Union(drawn.Select(run => run.Box))),
+                    Ink: InClient(Union(drawn.Select(run => run.Ink)))))
+                .ToArray();
+
+            Rect InClient(Rect bounds) => bounds.IsEmpty ? bounds : toClient.TransformBounds(bounds);
+
+            static Rect Union(IEnumerable<Rect> all) =>
+                all.Aggregate(Rect.Empty, (union, next) => Rect.Union(union, next));
+        }
+
+        // Each run's baseline and alignment and ink boxes, placed by TRANSFORM.
+        private static void AddGlyphRuns(
+            Drawing drawing, Matrix transform, List<(double Baseline, Rect Box, Rect Ink)> runs)
+        {
+            if (drawing is DrawingGroup group)
+            {
+                Matrix inner = group.Transform == null ? transform : group.Transform.Value * transform;
+                foreach (Drawing child in group.Children)
+                {
+                    AddGlyphRuns(child, inner, runs);
+                }
+            }
+            else if (drawing is GlyphRunDrawing glyphs)
+            {
+                GlyphRun run = glyphs.GlyphRun;
+                var origin = (Vector)run.BaselineOrigin;
+                Rect box = run.ComputeAlignmentBox();
+                Rect ink = run.ComputeInkBoundingBox();
+                if (!box.IsEmpty)
+                {
+                    box.Offset(origin);
+                    box.Transform(transform);
+                }
+
+                if (!ink.IsEmpty)
+                {
+                    ink.Offset(origin);
+                    ink.Transform(transform);
+                }
+
+                runs.Add((transform.Transform(run.BaselineOrigin).Y, box, ink));
+            }
+        }
+
+        private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
+        {
+            for (int index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
+            {
+                DependencyObject child = VisualTreeHelper.GetChild(parent, index);
+                yield return child;
+                foreach (DependencyObject descendant in Descendants(child))
+                {
+                    yield return descendant;
+                }
+            }
+        }
+
+        internal static Rect[] Layout(Window window, IEnumerable<string> names) =>
+            names.Select(name => Bounds(Assert.IsAssignableFrom<FrameworkElement>(window.FindName(name)), window)).ToArray();
+
+        internal static void AssertSameLayout(IReadOnlyList<Rect> expected, IReadOnlyList<Rect> actual)
+        {
+            Assert.Equal(expected.Count, actual.Count);
+            for (int index = 0; index < expected.Count; index++)
+            {
+                Rect wanted = expected[index];
+                Rect found = actual[index];
+                Assert.True(
+                    Math.Abs(wanted.X - found.X) < 0.5 && Math.Abs(wanted.Y - found.Y) < 0.5 &&
+                    Math.Abs(wanted.Width - found.Width) < 0.5 && Math.Abs(wanted.Height - found.Height) < 0.5,
+                    $"Element {index} is at {found}, not at {wanted}.");
+            }
+        }
+
+        // Off screen, with text at SCALE as Windows' text size gives it and high contrast above 100%, as XMAT's checks do.
+        internal static async Task ShowAtAsync(Window window, bool newLook, double scale, double width, double height)
+        {
+            window.Resources.MergedDictionaries.Add(LookAt(newLook, scale));
+            WpfTestHost.AllowSizesBeyondTheScreen(window);
+            window.WindowStartupLocation = WindowStartupLocation.Manual;
+            (window.Left, window.Top) = (-12000, -12000);
+            (window.Width, window.Height) = (width, height);
+            window.ShowInTaskbar = false;
+            window.Show();
+            await SettleAsync(window);
+        }
+
+        internal static ResourceDictionary LookAt(bool newLook, double scale)
+        {
+            ResourceDictionary look = ThemeManager.CreateLook(newLook);
+            ThemeManager.LoadTheme(look, "Light", newLook, highContrast: scale > 1);
+            if (scale > 1)
+            {
+                TextScale.Apply(look, scale);
+            }
+
+            return look;
+        }
+
+        // Lets WINDOW lay out, and finish what its layout set off, such as a scroll, before the test looks at it.
+        internal static async Task SettleAsync(Window window)
+        {
+            window.UpdateLayout();
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            window.UpdateLayout();
+        }
+
+        // As the keyboard raises it on the focused TARGET: the preview, then the press unless the preview was taken.
+        internal static void Press(UIElement target, Key key)
+        {
+            foreach (KeyEventArgs press in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent }
+                .Select(routed => new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target), 0, key)
+                {
+                    RoutedEvent = routed,
+                }))
+            {
+                target.RaiseEvent(press);
+                if (press.Handled)
+                {
+                    return;
+                }
+            }
+        }
+
+        // The window's client area, which holds what it shows.
+        internal static FrameworkElement Client(Window window) => (FrameworkElement)VisualTreeHelper.GetChild(window, 0);
+
+        internal static Rect Bounds(FrameworkElement element, Window window) =>
+            element.TransformToAncestor(Client(window)).TransformBounds(new Rect(element.RenderSize));
+
+        // Its bounds clipped by every ancestor and itself (viewports and layout clips) and the client area; its size alone
+        // proves nothing. Empty when none of it shows.
+        internal static Rect VisibleBounds(FrameworkElement element, Window window)
+        {
+            FrameworkElement client = Client(window);
+            Rect shown = Bounds(element, window);
+            for (DependencyObject current = element;
+                current != null && !ReferenceEquals(current, client);
+                current = VisualTreeHelper.GetParent(current))
+            {
+                if (current is not FrameworkElement ancestor)
+                {
+                    continue;
+                }
+
+                GeneralTransform toClient = ancestor.TransformToAncestor(client);
+                if (LayoutInformation.GetLayoutClip(ancestor) is Geometry layout)
+                {
+                    shown.Intersect(toClient.TransformBounds(layout.Bounds));
+                }
+
+                if (ancestor.Clip is Geometry clip)
+                {
+                    shown.Intersect(toClient.TransformBounds(clip.Bounds));
+                }
+
+                if (ancestor.ClipToBounds)
+                {
+                    shown.Intersect(toClient.TransformBounds(new Rect(ancestor.RenderSize)));
+                }
+            }
+
+            shown.Intersect(new Rect(client.RenderSize));
+            return shown;
+        }
+
+        internal static bool WhollyShown(FrameworkElement element, Window window)
+        {
+            Rect bounds = Bounds(element, window);
+            Rect shown = VisibleBounds(element, window);
+            return bounds.Width > 0 && bounds.Height > 0 && !shown.IsEmpty &&
+                shown.Width + 0.5 >= bounds.Width && shown.Height + 0.5 >= bounds.Height;
+        }
+
+        internal static void AssertWhollyShown(FrameworkElement element, Window window) =>
+            Assert.True(
+                WhollyShown(element, window),
+                $"{element.GetType().Name} '{element.Name}' shows {VisibleBounds(element, window)} of its " +
+                $"{Bounds(element, window)} in a {Client(window).RenderSize} client area.");
     }
 }

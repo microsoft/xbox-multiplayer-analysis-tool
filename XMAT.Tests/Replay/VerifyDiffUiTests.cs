@@ -6,11 +6,14 @@ using System.Collections;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Media;
 using System.Windows.Threading;
+using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
@@ -37,6 +40,12 @@ namespace XMAT.Tests.Replay
 
         private static readonly VerifyDiffSide ReplayedSide =
             new(VerifyBodyBasis.Plain, VerifyFraming.None, VerifyDecodeEnd.NotApplicable, 20, 20, "utf-8");
+
+        // What the layout tests compare of the window, by name.
+        private static readonly string[] DifferencesLayout =
+        {
+            "IdentityText", "SummaryText", "DetailText", "DiffTabs", "BodyDiffText", "CloseButton",
+        };
 
         private readonly CaptureUiApplicationFixture _application;
 
@@ -144,6 +153,101 @@ namespace XMAT.Tests.Replay
             Assert.Equal((0L, 0), (recorder.RetainedVerifyDiffBytes, recorder.OmittedVerifyDiffs));
         }
 
+        // With liveMemory evidence, the run's ordinal and original number, no record ID, and a detail state saying only
+        // whether differences were kept or asked for; an unbound write, an untabled row and a copy keep none.
+        [Fact]
+        public void ARow_KeepsItsSendsResultForAgentAccess_OnlyThroughTheBindingOfItsOwnWrite()
+        {
+            const string Canary = "XMATLIVERESULTCANARY";
+            var controller = new WebServiceDeviceCaptureController(
+                CaptureAppModel.ReplayContextName, DeviceType.Unknown, true, new ProxyPortPool());
+            using var database = new SqLtDatabase();
+            database.Initialize();
+            IDataTable table = database.CreateTable(WebServiceCaptureMethod.TableName, WebProxyCaptureSchema.CreateFields());
+            var written = new List<long>();
+            ReplayRecordingBinding Bind(long recordId)
+            {
+                written.Add(recordId);
+                return written.Count == 2
+                    ? null
+                    : new ReplayRecordingBinding(
+                        Guid.NewGuid(), Guid.NewGuid(), 3, default, new WeakReference<IDataTable>(table), recordId);
+            }
+
+            var recorder = new ReplayRecorder(
+                controller,
+                table,
+                action => action(),
+                _ => new ReplayProvenance(ReplaySourceKind.Reissued, "Source tab", 7),
+                verifyDiffBudgetBytes: 5000,
+                bindingOf: Bind);
+            Guid send = Guid.NewGuid();
+            VerifyDiff kept = TextDiff(Canary, 3000);
+            Add(recorder, kept);
+            Add(recorder, TextDiff("unbound", 1));
+            Add(recorder, Diff(new ReplayVerification(Array.Empty<string>()), Equal(), 2001));
+            recorder.Add(
+                Sent(null) with
+                {
+                    Id = 4,
+                    RequestNumber = 9,
+                    VerificationDisposition = ReplayVerificationDisposition.NotRequested,
+                    VerifyDiffRequested = false,
+                },
+                Answered());
+            recorder.Add(
+                Sent(null) with
+                {
+                    Id = 5,
+                    Code = Canary,
+                    Transport = ReplayTransportOptions.ManagedName,
+                    ManagedSendId = send,
+                    VerificationDisposition = ReplayVerificationDisposition.NotVerified(ReplayVerificationReason.NoBaseline),
+                    VerifyDiffRequested = true,
+                },
+                Answered());
+
+            ProxyConnectionModel[] rows = controller.ProxyConnections.ToArray();
+            Assert.Equal(rows.Select(row => row.RecordRowId), written);
+            Assert.Null(rows[1].LiveReplayResult);
+            ProxyConnectionModel[] bound = { rows[0], rows[2], rows[3], rows[4] };
+            ReplayLiveResult[] live = bound.Select(row => row.LiveReplayResult).ToArray();
+            Assert.Equal(bound.Select(row => row.RecordRowId), live.Select(result => result.Binding.RecordId));
+            Assert.All(live, result => Assert.Equal(
+                (ReplayResultProjection.LiveMemoryEvidence, (long?)null), (result.Row.Evidence, result.Row.RecordId)));
+            Assert.Equal(new[] { 1, 1, 4, 5 }, live.Select(result => result.Row.Ordinal));
+            Assert.Equal(new long?[] { 7, 7, 9, 7 }, live.Select(result => result.Row.RequestNumber));
+            Assert.Equal(
+                new[]
+                {
+                    ("mismatch", "none", "body", "complete"),
+                    ("match", "none", "", "notRetained"),
+                    ("notRequested", "none", "", "notRequested"),
+                    ("notVerified", "noBaseline", "", "unavailable"),
+                },
+                live.Select(result => (
+                    result.Row.Verification.State,
+                    result.Row.Verification.Reason,
+                    string.Join(",", result.Row.Verification.Differences),
+                    result.Row.Verification.DetailState)));
+            Assert.Equal(
+                (ReplayTransportOptions.DirectName, (string)null, (string)null),
+                (live[0].Row.Transport, live[0].Row.LogicalSendId, live[0].Row.Code));
+            Assert.Equal(
+                (ReplayTransportOptions.ManagedName, send.ToString("N"), ReplayResultProjection.UnknownName),
+                (live[3].Row.Transport, live[3].Row.LogicalSendId, live[3].Row.Code));
+
+            // The row keeps its differences for the window; its result holds neither them nor any other text.
+            Assert.Same(kept, rows[0].Verification.Diff);
+            Assert.DoesNotContain(Canary, JsonSerializer.Serialize(live.Select(result => result.Row)), StringComparison.Ordinal);
+
+            // A copy of a row, and a row that no table took, keep no result.
+            Assert.Null(new ProxyConnectionModel(rows[0]).LiveReplayResult);
+            Add(Recorder(controller, budget: 5000), TextDiff("untabled", 1));
+            Assert.Null(controller.ProxyConnections.Last().LiveReplayResult);
+            Assert.Equal(5, written.Count);
+        }
+
         // Reissue and verify asks for the differences of every verified send, and each row keeps those of its own send,
         // with the verdict that the run reports for it; the summary says where to see them. In the Replays tab, the row menu
         // of a row opens that row's differences, also while another row is selected, and the button in the request details
@@ -157,6 +261,7 @@ namespace XMAT.Tests.Replay
             ProxyConnectionModel same = Capture(1, server.Port, "/same", "same body");
             ProxyConnectionModel changed = Capture(2, server.Port, "/changed", "captured line");
             CaptureConnectionView source = HostListUiTests.CaptureView(new HostListPolicy(), same, changed);
+            source.IsReplayPreparationCurrent = () => true;
             source.ReplayTarget = Target(model);
             var messages = new List<string>();
             source.ShowReplayMessage = (message, _) => messages.Add(message);
@@ -233,6 +338,7 @@ namespace XMAT.Tests.Replay
             var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
             ProxyConnectionModel[] captures = { Capture(1, server.Port, "/one", "replayed"), Capture(2, server.Port, "/two", "replayed") };
             CaptureConnectionView source = HostListUiTests.CaptureView(new HostListPolicy(), captures);
+            source.IsReplayPreparationCurrent = () => true;
             source.ReplayTarget = Target(model, verifyDiffBudgetBytes: 1);
             var messages = new List<(string Text, MessageBoxImage Image)>();
             source.ShowReplayMessage = (text, image) => messages.Add((text, image));
@@ -622,6 +728,106 @@ namespace XMAT.Tests.Replay
             {
                 LookState.Current.IsNewLook = wasNewLook;
                 window?.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
+        // At default and minimum sizes, with normal and 225% text, Close and a whole line of the selected tab's differences
+        // show. In the new look the identity, summary and details, and the legend, scroll in Tab-stop regions that Page
+        // Down scrolls to their end. The original look keeps its layout.
+        [Theory]
+        [InlineData(true, 1.0, 1000, 720)]
+        [InlineData(true, 1.0, 600, 400)]
+        [InlineData(true, 2.25, 1000, 720)]
+        [InlineData(true, 2.25, 600, 400)]
+        [InlineData(false, 1.0, 1000, 720)]
+        [InlineData(false, 1.0, 600, 400)]
+        public Task TheSelectedDifferences_AndClose_ShowAtTheSupportedSizes(
+            bool newLook, double scale, double width, double height) => _application.RunAsync(async () =>
+        {
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            VerifyDiffWindow window = null;
+            bool wasNewLook = LookState.Current.IsNewLook;
+            try
+            {
+                LookState.Current.IsNewLook = newLook;
+                window = Differing(model);
+                await MultipartFormUiTests.ShowAtAsync(window, newLook, scale, width, height);
+                await window.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(window);
+
+                MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                var tabs = Assert.IsType<TabControl>(window.FindName("DiffTabs"));
+                tabs.SelectedItem = window.FindName("JsonTab");
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "JsonDiffText");
+                tabs.SelectedItem = window.FindName("BodyTab");
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                if (newLook)
+                {
+                    await AssertReachedByKeyboardAsync(window, "DetailText");
+                    await AssertReachedByKeyboardAsync(window, "LegendText");
+                }
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                window?.Close();
+                await RemoveAllAsync(model);
+            }
+        });
+
+        // Shrunk and grown back, then switched look and back, it lays out as if opened so, keeping a whole line shown.
+        [Fact]
+        public Task TheShares_FollowTheWindowsSizeAndLook_AndKeepNothingFromBefore() => _application.RunAsync(async () =>
+        {
+            var model = new CaptureAppModel(Dispatcher.CurrentDispatcher);
+            VerifyDiffWindow window = null;
+            VerifyDiffWindow original = null;
+            bool wasNewLook = LookState.Current.IsNewLook;
+            try
+            {
+                LookState.Current.IsNewLook = true;
+                window = Differing(model);
+                await MultipartFormUiTests.ShowAtAsync(window, newLook: true, 2.25, 1000, 720);
+                await window.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                Rect[] opened = MultipartFormUiTests.Layout(window, DifferencesLayout);
+
+                (window.Width, window.Height) = (600, 400);
+                await MultipartFormUiTests.SettleAsync(window);
+                AssertAWholeLineShows(window, "BodyDiffText");
+                MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+                (window.Width, window.Height) = (1000, 720);
+                await MultipartFormUiTests.SettleAsync(window);
+                MultipartFormUiTests.AssertSameLayout(opened, MultipartFormUiTests.Layout(window, DifferencesLayout));
+
+                LookState.Current.IsNewLook = false;
+                window.Resources.MergedDictionaries[0] = MultipartFormUiTests.LookAt(newLook: false, 1.0);
+                await MultipartFormUiTests.SettleAsync(window);
+                WebServiceDeviceCaptureController replays = ReplaysOf(model);
+                original = new VerifyDiffWindow(Assert.Single(replays.ProxyConnections), replays);
+                await MultipartFormUiTests.ShowAtAsync(original, newLook: false, 1.0, 1000, 720);
+                await original.Presented.WaitAsync(Patience);
+                await MultipartFormUiTests.SettleAsync(original);
+                MultipartFormUiTests.AssertSameLayout(
+                    MultipartFormUiTests.Layout(original, DifferencesLayout),
+                    MultipartFormUiTests.Layout(window, DifferencesLayout));
+
+                LookState.Current.IsNewLook = true;
+                window.Resources.MergedDictionaries[0] = MultipartFormUiTests.LookAt(newLook: true, 2.25);
+                await MultipartFormUiTests.SettleAsync(window);
+                MultipartFormUiTests.AssertSameLayout(opened, MultipartFormUiTests.Layout(window, DifferencesLayout));
+                AssertAWholeLineShows(window, "BodyDiffText");
+            }
+            finally
+            {
+                LookState.Current.IsNewLook = wasNewLook;
+                window?.Close();
+                original?.Close();
                 await RemoveAllAsync(model);
             }
         });
@@ -1041,6 +1247,81 @@ namespace XMAT.Tests.Replay
             {
                 await model.RemoveDeviceContextAsync(context);
             }
+        }
+
+        // A verified Replays-tab row whose body differs as text, with a legend, and whose JSON tab says why it has none.
+        private static VerifyDiffWindow Differing(CaptureAppModel model)
+        {
+            WebServiceDeviceCaptureController replays = ReplaysOf(model);
+            Add(Recorder(replays, VerifyDiffLimits.MaxRetainedBytes), TextDiff("synthetic replayed text"));
+            return new VerifyDiffWindow(Assert.Single(replays.ProxyConnections), replays);
+        }
+
+        // Its first line, inside the box's viewport and all that its ancestors and the window let show; a box with room
+        // laid out can still show none of its text, so its size alone proves nothing.
+        private static void AssertAWholeLineShows(Window window, string name)
+        {
+            var box = Assert.IsType<TextBox>(window.FindName(name));
+            Assert.NotEqual(string.Empty, box.Text);
+            var host = Assert.IsAssignableFrom<ScrollViewer>(box.Template.FindName("PART_ContentHost", box));
+            var viewport = Assert.IsAssignableFrom<FrameworkElement>(
+                host.Template.FindName("PART_ScrollContentPresenter", host));
+            Rect shown = MultipartFormUiTests.VisibleBounds(viewport, window);
+            Rect line = box.GetRectFromCharacterIndex(0);
+            Assert.False(line.IsEmpty, $"{name} lays out no line of its text.");
+            line = box.TransformToAncestor(MultipartFormUiTests.Client(window)).TransformBounds(line);
+            Assert.True(
+                !shown.IsEmpty && line.Height >= box.FontSize &&
+                shown.Top <= line.Top + 0.5 && line.Bottom <= shown.Bottom + 0.5 &&
+                shown.Left <= line.Left + 0.5 && line.Left < shown.Right,
+                $"{name} shows {shown} of its text, and its first line is at {line}.");
+        }
+
+        // Otherwise a keyboard-reached region holds it: a Tab stop that Page Down scrolls to the text's end and Tab leaves,
+        // while Close and a whole line of the Body tab's differences still show.
+        private static async Task AssertReachedByKeyboardAsync(Window window, string name)
+        {
+            var text = Assert.IsAssignableFrom<FrameworkElement>(window.FindName(name));
+            if (MultipartFormUiTests.WhollyShown(text, window))
+            {
+                return;
+            }
+
+            ScrollViewer region = ScrollingAncestor(text);
+            Assert.True(region != null, $"{name} is cut off, and nothing scrolls it.");
+            Assert.True(region.Focusable && region.IsTabStop, $"{name} is cut off in a region that Tab doesn't reach.");
+            Assert.True(region.Focus());
+            for (int page = 0; page < 40 && region.VerticalOffset + 0.5 < region.ScrollableHeight; page++)
+            {
+                MultipartFormUiTests.Press(region, Key.PageDown);
+                await MultipartFormUiTests.SettleAsync(window);
+            }
+
+            Rect bounds = MultipartFormUiTests.Bounds(text, window);
+            Rect shown = MultipartFormUiTests.VisibleBounds(text, window);
+            Assert.True(
+                !shown.IsEmpty && shown.Height > 0 && shown.Bottom + 0.5 >= bounds.Bottom,
+                $"Paging down shows {shown} of {name}'s {bounds}.");
+            MultipartFormUiTests.AssertWhollyShown(Assert.IsType<Button>(window.FindName("CloseButton")), window);
+            AssertAWholeLineShows(window, "BodyDiffText");
+            Assert.True(region.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+            Assert.NotSame(region, Keyboard.FocusedElement);
+        }
+
+        // The nearest scroll viewer above ELEMENT that has something to scroll up and down.
+        private static ScrollViewer ScrollingAncestor(DependencyObject element)
+        {
+            for (DependencyObject current = VisualTreeHelper.GetParent(element);
+                current != null;
+                current = VisualTreeHelper.GetParent(current))
+            {
+                if (current is ScrollViewer { ScrollableHeight: > 0 } viewer)
+                {
+                    return viewer;
+                }
+            }
+
+            return null;
         }
 
         // A verified row of replays and a window on it whose formatter says when it starts, then waits until it is

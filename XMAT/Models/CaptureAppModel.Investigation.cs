@@ -339,5 +339,92 @@ namespace XMAT.Models
         private sealed record InvestigationSource(IQueryDatabase Database, QuerySourceDescriptor Descriptor);
         internal sealed record DesktopInvestigationSnapshot(
             IQuerySession Snapshot, QuerySourceDescriptor Source, Guid CaptureId, long CaptureEpoch, CaptureDataFilter Filter);
+
+        // Bind only a current row in this model's open Replays tab and exact active Web Proxy table.
+        internal ReplayRecordingBinding BindReplayRecording(ICaptureDeviceContext destination, IDataTable table, long recordId)
+        {
+            if (recordId < 0 || table == null || destination == null || !ReferenceEquals(destination, _replayContext) ||
+                !_captureDeviceContexts.Contains(destination) ||
+                destination.CaptureController is not WebServiceDeviceCaptureController controller ||
+                ActiveDatabase is not IDatabase database || !ReferenceEquals(ActiveWebTable(database), table) ||
+                CaptureQueries is not ApplicationServices.CaptureQueries queries)
+                return null;
+            var target = CaptureCatalog.DescribeTarget(destination);
+            return new(queries.GetSourceId(database), target.Id, target.CaptureEpoch, controller.SourceStamp,
+                new WeakReference<IDataTable>(table), recordId);
+        }
+
+        // Under the source lease, copy bounded immutable overlays for unique exact row bindings;
+        // never create an association.
+        internal ReplayOverlaySnapshot CopyReplayOverlays(
+            IQueryDatabase database, Guid sourceId, long maximumBytes, CancellationToken cancellationToken)
+        {
+            if (ResolveReplayOverlay(out var controller) is not ReplayOverlayAssociation association ||
+                !ReferenceEquals(database, ActiveDatabase) || association.SourceId != sourceId)
+                return null;
+            var rows = new Dictionary<long, ReplayResultRow>();
+            var ambiguous = new HashSet<long>();
+            long bytes = 0;
+            foreach (var connection in controller.ProxyConnections)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (connection.LiveReplayResult is not ReplayLiveResult live || !association.Binds(live.Binding) ||
+                    live.Binding.RecordId != connection.RecordRowId || ambiguous.Contains(live.Binding.RecordId))
+                    continue;
+                if (rows.Remove(live.Binding.RecordId))
+                {
+                    ambiguous.Add(live.Binding.RecordId);
+                    continue;
+                }
+                bytes += Operations.Replay.ReplaySummaryReader.RetainedBytesPerRow;
+                if (bytes > maximumBytes)
+                    throw new CaptureDataException(CaptureDataError.LimitExceeded);
+                rows.Add(live.Binding.RecordId, live.Row with { RecordId = live.Binding.RecordId });
+            }
+            return new(association, rows);
+        }
+
+        // Revalidate tab, epoch, source stamp, database, and table before publication.
+        internal bool IsReplayOverlayCurrent(ReplayOverlayAssociation association) =>
+            association != null && ResolveReplayOverlay(out _) is ReplayOverlayAssociation current &&
+            current.SourceId == association.SourceId && current.CaptureId == association.CaptureId &&
+            current.CaptureEpoch == association.CaptureEpoch && current.Stamp == association.Stamp &&
+            association.Table.TryGetTarget(out var table) && current.Table.TryGetTarget(out var currentTable) &&
+            ReferenceEquals(table, currentTable);
+
+        private ReplayOverlayAssociation ResolveReplayOverlay(out WebServiceDeviceCaptureController controller)
+        {
+            controller = null;
+            if (_replayContext is not ICaptureDeviceContext context || !_captureDeviceContexts.Contains(context) ||
+                context.CaptureController is not WebServiceDeviceCaptureController replays ||
+                ActiveDatabase is not IDatabase database || ActiveWebTable(database) is not IDataTable table ||
+                CaptureQueries is not ApplicationServices.CaptureQueries queries)
+                return null;
+            controller = replays;
+            var target = CaptureCatalog.DescribeTarget(context);
+            return new(queries.GetSourceId(database), target.Id, target.CaptureEpoch, replays.SourceStamp,
+                new WeakReference<IDataTable>(table), context.DeviceName);
+        }
+
+        private static IDataTable ActiveWebTable(IDatabase database) =>
+            database.TableNames().Contains(WebServiceCaptureMethod.TableName)
+                ? database.TableByName(WebServiceCaptureMethod.TableName)
+                : null;
+
+        // The Replays tab's association with one source, held weakly where it names the table, so that it keeps nothing alive.
+        internal sealed record ReplayOverlayAssociation(
+            Guid SourceId, Guid CaptureId, long CaptureEpoch, CaptureSourceStamp Stamp, WeakReference<IDataTable> Table,
+            string DeviceName)
+        {
+            internal bool Binds(ReplayRecordingBinding binding) =>
+                binding != null && binding.SourceId == SourceId && binding.CaptureId == CaptureId &&
+                binding.CaptureEpoch == CaptureEpoch && binding.Stamp == Stamp &&
+                binding.Table.TryGetTarget(out var bound) && Table.TryGetTarget(out var table) &&
+                ReferenceEquals(bound, table);
+        }
+
+        // Bounded overlays plus the association to revalidate before publication.
+        internal sealed record ReplayOverlaySnapshot(
+            ReplayOverlayAssociation Association, IReadOnlyDictionary<long, ReplayResultRow> Rows);
     }
 }

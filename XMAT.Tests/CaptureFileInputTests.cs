@@ -5,6 +5,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using XMAT.ApplicationServices;
+using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
 
 namespace XMAT.Tests
@@ -114,6 +115,74 @@ namespace XMAT.Tests
             Assert.Equal(QueryError.ResultLimit, (await Assert.ThrowsAsync<QueryException>(() =>
                 inputs.ReadScriptAsync(input.Id, 1))).Error);
             Assert.Equal(new byte[] { 0xff }, await File.ReadAllBytesAsync(path));
+        }
+
+        // Only the summary reader reads a replay summary, from the reviewed bytes, and never over its own 32 MiB bound.
+        [Fact]
+        public async Task ReplaySummaryInputsAreReadOnlyAsSummariesAndWithinTheirOwnBound()
+        {
+            using var directory = new CaptureFileExportTests.DirectoryFixture();
+            var path = Path.Join(directory.Path, "summary.json");
+            const string text = "{\"schema\":\"xmat-replay/1\"}";
+            await File.WriteAllTextAsync(path, text);
+            var inputs = new CaptureFileInputs();
+            var input = await inputs.RegisterAsync(path, long.MaxValue);
+            Assert.Equal(CaptureInputKind.ReplaySummary, input.Kind);
+            var read = await inputs.ReadReplaySummaryAsync(input.Id, long.MaxValue, async (descriptor, stream, token) =>
+            {
+                using var reader = new StreamReader(stream, leaveOpen: true);
+                return (descriptor, await reader.ReadToEndAsync(token));
+            });
+            Assert.Equal((input, text), read);
+
+            // No other reader takes it, and its reader takes nothing else.
+            using var output = new MemoryStream();
+            Assert.Equal(CaptureFileFailure.InvalidPath, (await Assert.ThrowsAsync<CaptureFileException>(() =>
+                inputs.ReadScriptAsync(input.Id, 65536))).Failure);
+            Assert.Equal(CaptureFileFailure.InvalidPath, (await Assert.ThrowsAsync<CaptureFileException>(() =>
+                inputs.CopyCaptureAsync(input.Id, output, 65536))).Failure);
+            Assert.Equal(CaptureFileFailure.InvalidPath, (await Assert.ThrowsAsync<CaptureFileException>(() =>
+                inputs.CopySazAsync(input.Id, output, 65536))).Failure);
+            Assert.Empty(output.ToArray());
+            var scriptPath = Path.Join(directory.Path, "script.txt");
+            await File.WriteAllTextAsync(scriptPath, "// source");
+            var script = await inputs.RegisterAsync(scriptPath, 65536);
+            Assert.Equal(CaptureFileFailure.InvalidPath, (await Assert.ThrowsAsync<CaptureFileException>(() =>
+                inputs.ReadReplaySummaryAsync(script.Id, 65536, (_, _, _) => Task.FromResult(true)))).Failure);
+
+            // Changed bytes are never read as the reviewed summary.
+            await File.WriteAllTextAsync(path, "{\"schema\":\"xmat-replay/2\"}");
+            var called = false;
+            Assert.Equal(CaptureFileFailure.InputChanged, (await Assert.ThrowsAsync<CaptureFileException>(() =>
+                inputs.ReadReplaySummaryAsync(input.Id, 65536, (_, _, _) =>
+                {
+                    called = true;
+                    return Task.FromResult(true);
+                }))).Failure);
+            Assert.False(called);
+
+            // One byte over 32 MiB is refused as a summary, whatever the caller allows, but not as a script.
+            var large = Path.Join(directory.Path, "large.json");
+            using (var file = File.Create(large))
+                file.SetLength(ReplaySummaryReader.MaximumInputBytes + 1);
+            Assert.Equal(QueryError.ResultLimit, (await Assert.ThrowsAsync<QueryException>(() =>
+                inputs.RegisterAsync(large, long.MaxValue))).Error);
+            var largeScript = Path.Join(directory.Path, "large.txt");
+            File.Move(large, largeScript);
+            Assert.Equal(CaptureInputKind.ScriptSource, (await inputs.RegisterAsync(largeScript, long.MaxValue)).Kind);
+            File.Delete(largeScript);
+
+            // At exactly 32 MiB it is registered, and read only within the bound that the reader is given.
+            var bounded = Path.Join(directory.Path, "bounded.json");
+            using (var file = File.Create(bounded))
+                file.SetLength(ReplaySummaryReader.MaximumInputBytes);
+            var exact = await inputs.RegisterAsync(bounded, long.MaxValue);
+            Assert.Equal(ReplaySummaryReader.MaximumInputBytes, exact.Length);
+            Assert.Equal(QueryError.ResultLimit, (await Assert.ThrowsAsync<QueryException>(() =>
+                inputs.ReadReplaySummaryAsync(exact.Id, ReplaySummaryReader.MaximumInputBytes - 1,
+                    (_, _, _) => Task.FromResult(true)))).Error);
+            Assert.True(await inputs.ReadReplaySummaryAsync(exact.Id, long.MaxValue, (_, stream, _) =>
+                Task.FromResult(stream.Length == ReplaySummaryReader.MaximumInputBytes)));
         }
 
         [Fact]
