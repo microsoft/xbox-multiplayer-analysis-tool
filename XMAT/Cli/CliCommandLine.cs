@@ -62,6 +62,7 @@ namespace XMAT.Cli
         string ShapingProfilePath = null,
         AutoResponderRulesRequest AutoResponderRules = null,
         AutoResponderSazImportRequest AutoResponderImport = null,
+        AutoResponderFarxRequest AutoResponderFarx = null,
         string BreakpointUrl = null,
         BreakpointStage BreakpointStage = BreakpointStage.Request,
         Guid? ReplayRouteInstanceId = null);

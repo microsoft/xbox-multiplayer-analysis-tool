@@ -55,7 +55,7 @@ xmat curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--in
           [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
           [--unconditional] [--http-version auto|1.1] [--allow-origin-change] [--accept-stored-text]
           [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
-xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE]
+xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE | --rules RULES_FILE]
              [--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N]
              [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]
 xmat doctor --for analyze
@@ -140,12 +140,13 @@ connections; `broken` rejects only new connections, while `disconnect` also abor
 The GUI and CLI share profile validation and the shaping operation; GUI preferences are never CLI defaults.
 `analyze` and `export` preserve the recorded conditions without activating them, including sanitized SAZ export.
 
-`--autoresponder RULES_FILE` loads the existing ordered AutoResponder rule JSON using the same strict, 4 MiB-bounded
+`--autoresponder RULES_FILE` (or its `--rules RULES_FILE` alias) loads the existing ordered AutoResponder rule JSON
+using the same strict, 4 MiB-bounded
 loader as `autoresponder validate`. All rules are staged before the capture listener starts; an unreadable or invalid
 file fails without opening the listener or publishing a capture. Matching requests execute their configured action
 and are recorded in the capture; response actions return the configured mock, `drop` closes without a response,
 and `reset` resets the connection or request stream.
-Unmatched requests continue to the origin unless a version 2 or 3 file explicitly sets
+Unmatched requests continue to the origin unless a version 2, 3 or 4 file explicitly sets
 `"unmatched": "local404"`; then XMAT returns an empty 404 without contacting the origin. Offline `autoresponder test`
 reports a null `matchedRuleIndex` in either case: `action` is `local404` and `responseStatus` is 404 for a local miss;
 `action` is `passthrough` and `responseStatus` is null for passthrough. Rule actions `drop` and `reset` report their
@@ -156,6 +157,36 @@ in frame order. The `autoResponder.sessions` array reports only the first matchi
 predicted status for each request. It evaluates rules, not capture policies or origin responses. Nothing is sent,
 saved or activated. Both inputs must be local files; the archive limits are 128 sessions, 8 MiB on disk and in
 total expanded data, and 2 MiB per entry. Invalid or unsupported input fails the whole test with no partial results.
+`CONNECT` is outside AutoResponder's intercepted HTTP scope and is not a valid single-request preview method.
+`--rules RULES_FILE` can replace the positional rules file for `validate`, `test` and FARX `export`; specifying both
+selectors is a usage error.
+
+`xmat autoresponder import INPUT.farx` previews conversion of a Fiddler Classic AutoResponder file to XMAT's native
+version 4 JSON. `xmat autoresponder export RULES_FILE` previews conversion in the other direction. A preview returns
+only converted, disabled-approximation and preserved-unsupported counts plus stable reason-code counts. Add both
+`--out FILE` and `--include-sensitive` to publish a new private `.json` (import) or `.farx` (export); an existing file
+is never replaced. Conversion never enables rules, starts a listener, reads referenced files, resolves a host or
+sends a request. FARX export always writes its master activation switch off.
+An export preview can succeed with `farx.export.*` unsupported reasons; publication is then blocked and writes no file.
+
+FARX import is atomic and bounded to 128 entries, 4 MiB of XML, 64 KiB of decoded response headers and 1 MiB per
+decoded body. DTDs and malformed XML/base64 fail atomically. Non-identity `Content-Encoding`, and non-identity or
+malformed `Transfer-Encoding`, preserve the affected rule as opaque without speculative decompression or de-chunking.
+Plain and `NOT:` matches retain Fiddler's case-insensitive comparison;
+`EXACT:` stays literal and case-sensitive; a literal that differs from its canonical HTTP URL stays opaque.
+Fixed redirects and status-only actions are disabled approximations.
+File/URL actions, substitutions, breakpoints, delay/header/flag actions and newer encoded rules remain disabled opaque
+records so a later FARX export does not silently discard them. A source-enabled approximation or unsupported entry
+makes match preview `indeterminate` and prevents automatic `capture --autoresponder` activation until the GUI
+conversion review is accepted. Export consent is not conversion review. Review never enables an approximation or
+makes an opaque entry executable.
+Reason codes are stable and data-free. Direct conversions use `farx.converted.*`, disabled approximations use
+`farx.approximated.redirect` or `farx.approximated.status`, preserved incompatibilities use
+`farx.unsupported.*`, normalization notes use `farx.note.*`, and native-export equivalence reports use
+`farx.export.*`.
+JSON adds `autoResponder.verdict` to match previews and an `autoResponder.farx` object with `entryCount`,
+`converted`, `approximated`, `unsupported`, `indeterminate`, `published` and aggregated `reasons`; existing fields
+retain their meanings and no rule content is returned.
 Only intercepted traffic is eligible:
 without `--root-pfx`, HTTPS/WSS CONNECT traffic remains opaque and cannot match rules. The foreground command does
 not load GUI scripts or GUI policy state. Use synthetic data and trusted local endpoints when testing.
@@ -178,7 +209,8 @@ of them. Some clients resend such a request by themselves, usually one without a
 request. Redirected input or standard error is refused before listening.
 This command does not edit traffic or expose an agent control endpoint.
 
-To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` in place
+To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` (or use
+`--rules RULES_FILE`) in place
 of `--break-request URL`. Rules run first. XMAT pauses a matching local reply (including a configured
 local 404) before writing its headers or body. `resume ID` sends the mock unchanged; `abort ID` sends
 an empty 403 instead. Neither contacts the origin. A rule miss configured for passthrough **can contact
@@ -206,6 +238,11 @@ Capture failures use stable codes and never echo paths or values:
 | `capture.profile.invalid` | 3 | Profile JSON, values or schedule are invalid, or a change is at or after the duration |
 | `autoresponder.rules.unreadable` | 3 | The `--autoresponder` file could not be read |
 | `autoresponder.rules.invalid` | 3 | The `--autoresponder` file is invalid or exceeds 4 MiB |
+| `autoresponder.rules.indeterminate` | 3 | Enabled unresolved source entries must be reviewed before capture activation |
+| `autoresponder.farx.options-invalid` | 3 | FARX import/export options are inconsistent |
+| `autoresponder.farx.invalid`, `autoresponder.farx.failed` | 3 | FARX or native rules could not be converted in full |
+| `autoresponder.farx.output-limit` | 3 | Converted native JSON would exceed 4 MiB |
+| `autoresponder.farx.not-equivalent` | 3 | FARX cannot express a native matcher without weakening it |
 | `capture.output.unprotected` | 6 | `--out` is on storage without Windows permissions |
 | `capture.failed` | 6 | Capture failed after starting, for example a recorder limit |
 
@@ -1233,8 +1270,9 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Write the analysis HTML report (`analysis.html-report`) | (not available yet) | Planned (S3, XMAT-008) |
 | Analyze network traces (`analysis.network-trace`) | (not available yet) | Planned (S8b, XMAT-021) |
 | Analyze Xbox Live service calls (`analysis.xbox-live`) | `xmat analyze INPUT --out DIR [--device ID] [--fail-on findings] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...` | Supported (S1) |
+| Import and export Fiddler AutoResponder FARX files without activating rules (`autoresponder.rules.farx`) | `xmat autoresponder import INPUT.farx [--out FILE.json --include-sensitive]`<br>`xmat autoresponder export RULES_FILE [--out FILE.farx --include-sensitive]`<br>`xmat autoresponder export --rules RULES_FILE [--out FILE.farx --include-sensitive]` | Supported (S11) |
 | Create disabled response rules from captured sessions or a SAZ archive (`autoresponder.rules.import-saz`) | `xmat autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]` | Supported (S10) |
-| Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test RULES_FILE --saz INPUT.saz` | Supported (S10) |
+| Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test RULES_FILE --saz INPUT.saz`<br>`xmat autoresponder validate --rules RULES_FILE`<br>`xmat autoresponder test --rules RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test --rules RULES_FILE --saz INPUT.saz` | Supported (S10) |
 | Export sessions as Fiddler archives (.saz) (`capture-file.export-saz`) | `xmat export INPUT --out FILE.saz` | Supported (S2) |
 | Export sessions as an XMAT capture (.xmatcap) (`capture-file.export-xmatcap`) | `xmat export INPUT --out FILE [--format xmatcap\|saz\|sanitized-saz] [--device ID] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]... [--host-mode glob\|exact] [--status VALUE]... [--method VALUE]... [--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S10) |
 | Read network traces (.etl) (`capture-file.import-etl`) | (not available yet) | Planned (S8b, XMAT-021) |
@@ -1244,8 +1282,8 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Export sessions as a sanitized Fiddler archive (`capture-file.sanitize`) | `xmat export INPUT --out FILE.saz --format sanitized-saz` | Supported (S2) |
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
-| Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE` | Supported (S10) |
-| Pause an exact loopback mock response (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL` | Supported (S10) |
+| Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE` | Supported (S10) |
+| Pause an exact loopback mock response (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE --break-mock-response URL` | Supported (S10) |
 | Pause an exact loopback buffered origin response (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
 | Pause an exact loopback request (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |

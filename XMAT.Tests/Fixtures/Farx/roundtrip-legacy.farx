@@ -1,0 +1,8 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<AutoResponder LastSave="2026-12-15T15:38:17.5226303-08:00" FiddlerVersion="6.0.20262.10021">
+  <State Enabled="false" AcceptAllConnects="false" Fallthrough="false" UseLatency="false">
+    <ResponseRule Match="example.test/legacy-plain" Action="*404" Enabled="true" />
+    <ResponseRule Match="regex:^http://example\.test/legacy/(\d+)$" Action="http://example.test/out/$1" Latency="125" Comment="legacy regex" Enabled="false" />
+    <ResponseRule Match="METHOD:PUT example.test/legacy-put" Action="*drop" Enabled="true" />
+  </State>
+</AutoResponder>

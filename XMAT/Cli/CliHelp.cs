@@ -124,7 +124,7 @@ namespace XMAT.Cli
                 yield return "Rates are shared across this listener's connections; latency/jitter are added RTT in milliseconds.";
                 yield return "Ranges: rates 0-1000000 kbps (0 = unlimited), latency 0-10000 ms, jitter 0 to the latency.";
                 yield return "A version-1 JSON --shape-profile can schedule live changes. Do not mix it with shaping flags.";
-                yield return "--autoresponder RULES_FILE loads validated first-match mock rules before the listener starts.";
+                yield return "--autoresponder RULES_FILE (or --rules RULES_FILE) loads validated first-match mock rules before the listener starts.";
                 yield return "--break-request URL pauses requests to one exact loopback IP URL after mock rules. Requires a local";
                 yield return "terminal and loopback listener. Type resume ID or abort ID; EOF cancels capture without publishing.";
                 yield return "Only request numbers and body sizes are shown. Pauses expire after 30 seconds without forwarding.";
@@ -152,6 +152,9 @@ namespace XMAT.Cli
                 yield return string.Empty;
                 yield return "These offline commands do not enable rules, start a listener, or send network requests.";
                 yield return "import-saz previews a local archive without writing. --out FILE --include-sensitive saves disabled rules in a new private file.";
+                yield return "import converts FARX to native JSON; export converts native JSON to FARX. Without --out they only preview counts and reasons.";
+                yield return "Publishing converted rule content requires both --out FILE and --include-sensitive and never replaces an existing file.";
+                yield return "--rules RULES_FILE aliases the positional rules file for validate, test and export; giving both is an error.";
                 yield return "The test reports only whether the first rule matched and its response status; it never echoes the URL or rule contents.";
                 yield return "test RULES_FILE --saz INPUT.saz reports one match result per archived HTTP request, in frame order.";
             }

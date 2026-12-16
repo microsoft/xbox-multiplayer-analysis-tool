@@ -220,17 +220,38 @@ sessions are excluded based on intervention kind.
 A report with this summary can be exported even when there are no per-console documents. Its manifest includes
 `analysis-interpretation.js`. Without documents, shaping metadata or a summary, report export returns `UnsupportedData`.
 
-`xmat_preview_autoresponder` evaluates up to 32 ordered matcher/action/status drafts without opening files,
-contacting an origin or changing capture rules. For synthetic input pass `url` and `method`, e.g.
+`xmat_preview_autoresponder` evaluates up to 32 ordered matcher/action/status drafts without contacting an origin
+or changing capture rules. For synthetic input pass `url` and `method`, e.g.
 `{"rules":[{"pattern":"http://127.0.0.1/example","method":"GET","status":429,"matchMode":"Exact"}],"url":"http://127.0.0.1/example","method":"GET"}`.
 The result is `matched` (one-based `matchedRuleIndex`, `action` and predicted `responseStatus`) or `unmatched`
 (null index; `action` is `passthrough` or `local404`). Terminal `drop` and `reset` actions have a null status.
 No URL or rule text is returned.
+On policy hosts, pass `farxPath` as an alternative to `rules`; XMAT admits that local file as `AutoResponderFarx`
+before preview. The legacy non-policy desktop API instead takes an already admitted file's exact `farxInputId`,
+`farxInputLength` and `farxInputSha256`. Both forms revalidate the held identity and hash, apply the
+4 MiB/128-entry/decoded-response limits, and return only conversion counts, stable reason-code counts and the same
+match fields. A source-enabled approximation or unsupported entry returns `indeterminate` instead of predicting from
+the converted subset. Import preview never activates or publishes rules.
 Alternatively pass an owned WebProxy search `resultId` and zero-based `rowOffset`, **instead of** the URL
 and method. Summary rows omit the full URL even in Complete view: when an enabled rule could match the
 projected method, or `localNotFound` is set (the URL's scheme decides whether a local 404 applies), the verdict
 is `insufficientProjectedData`, with no predicted status or action. The tool does not
 reconstruct the URL or request raw-data access. Releasing the result invalidates this form of preview.
+
+`xmat_export_autoresponder_farx` converts native AutoResponder JSON to create-only FARX. Policy hosts take
+`inputPath`, `outputPath` and an idempotency key, admitting the input as `AutoResponderRules` and writing the output
+using protected, create-only publication. The exported file inherits the destination folder's permissions; unlike
+GUI and direct-CLI rule saves, agent export does not impose owner-only ACLs. The legacy non-policy desktop API takes
+the exact input ID, length and SHA-256 plus an approved folder ID, new file name and idempotency key. Idempotent replay
+is checked before either path is admitted again.
+It requires `FileRead(InputFile)` and `FileWrite(ExportFolder)`, explicit sensitive-export approval, and revalidates
+the source and create-only destination before publication and again at the publish boundary. Denial, cancellation,
+revocation, a changed source or an existing destination leaves no output. Its receipt contains identity, byte and
+conversion/reason counts, never matches, headers or bodies. FARX master activation is always off.
+The approval warns that matches, actions, response content and preserved source metadata may be sensitive.
+Rule-file admission validates the expected kind before assigning or reusing an ID. Kind is part of identity: admitting
+the same `.json` as a replay-summary candidate and as native rules yields separate typed IDs, and failed cross-kind
+admission adds no rule-file ID.
 
 Submit to `xmat_run_query` after discovering actual schema:
 
@@ -434,6 +455,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Discover captures and schema | `xmat_list_sources`, `xmat_list_captures`, `xmat_describe_schema`, `xmat_list_resources` |
 | Search and analyze evidence | `xmat_search_captures`, `xmat_get_data_page`, `xmat_get_data_details`, `xmat_run_analysis`, `xmat_get_finding_evidence` |
 | Preview AutoResponder match order and action offline | `xmat_preview_autoresponder` |
+| Export admitted native AutoResponder rules as create-only FARX | `xmat_export_autoresponder_farx` |
 | Read recorded replay results | `xmat_open_replay_summary`, `xmat_get_data_page` (section `ReplayResults`), `xmat_release_data_result` |
 | Check a replay candidate without sending it | `xmat_preview_replay` |
 | Inspect the breakpoint pauses of a local test capture | `xmat_get_breakpoints` |
@@ -474,6 +496,14 @@ Typed input/output tools accept absolute paths on ordinary local NTFS/ReFS direc
 UNC/mapped/network/device/alternate-stream/reparse paths are rejected. There is no generic filesystem,
 shell or write-SQL tool. Input identity/length/hash, destination identity, original loaded-source
 paths/hardlinks, quotas, cancellation and source revisions remain guarded.
+After a changed file successfully validates and hashes, admitting the same normalized path and input kind gives it a
+fresh ID and retires the prior ID. An operation that was already admitted reports `SourceChanged` when revalidation
+or reading reaches that retired ID. A new legacy-ID request that names a retired ID can instead fail lookup with
+`OperationNotFound` or `InvalidPath`; genuinely unknown IDs remain unavailable.
+The host retains at most 64 retired IDs, across every client and input kind, for its whole lifetime. Approval
+completion does not reclaim them. A full retirement budget blocks another supersession, but an unchanged current file
+still deduplicates to its existing ID. After saving or stopping work, gracefully restart the host to reset the budget;
+while active-input capacity remains, using a new path avoids superseding the old one.
 
 `xmat_save_query_result` takes `resultId`, `path`, `format` (`Csv`/`Json`), `idempotencyKey` and optional
 `overwrite` (default false). `xmat_export_query_result` plus `xmat_get_query_export_chunk` provides bounded

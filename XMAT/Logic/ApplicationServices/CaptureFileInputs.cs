@@ -9,24 +9,42 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
+using XMAT.Operations.AutoResponder;
 using XMAT.SharedInterfaces;
 
 namespace XMAT.ApplicationServices
 {
     internal sealed class CaptureFileInputs : ICaptureFileInputs
     {
+        internal const int MaximumRetiredInputs = 64;
         private readonly object _gate = new();
         private readonly Dictionary<Guid, Entry> _inputs = new();
+        private readonly HashSet<Guid> _retired = new();
 
         public Task<InputFileDescriptor> RegisterAsync(
             string path, long maximumBytes, CancellationToken cancellationToken = default) =>
+            RegisterAsync(path, maximumBytes, expectedRuleKind: null, cancellationToken: cancellationToken);
+
+        public Task<InputFileDescriptor> RegisterAutoResponderRuleFileAsync(
+            string path, CaptureInputKind expectedKind, long maximumBytes,
+            CancellationToken cancellationToken = default)
+        {
+            if (expectedKind is not (CaptureInputKind.AutoResponderRules or CaptureInputKind.AutoResponderFarx))
+                throw new ArgumentOutOfRangeException(nameof(expectedKind));
+            return RegisterAsync(path, maximumBytes, expectedKind, cancellationToken);
+        }
+
+        private Task<InputFileDescriptor> RegisterAsync(
+            string path, long maximumBytes, CaptureInputKind? expectedRuleKind,
+            CancellationToken cancellationToken) =>
             Task.Run(async () =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
                 if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path))
                     throw new CaptureFileException(CaptureFileFailure.InvalidPath);
-                var kind = Path.GetExtension(path).ToLowerInvariant() switch
+                string extension = Path.GetExtension(path).ToLowerInvariant();
+                CaptureInputKind kind = expectedRuleKind ?? (extension switch
                 {
                     ".txt" => CaptureInputKind.ScriptSource,
                     ".xmatcap" => CaptureInputKind.CaptureDatabase,
@@ -34,25 +52,48 @@ namespace XMAT.ApplicationServices
                     ".etl" => CaptureInputKind.NetworkTraceEtl,
                     ".json" => CaptureInputKind.ReplaySummary,
                     _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath)
-                };
+                });
+                if (expectedRuleKind != null &&
+                    extension != (kind == CaptureInputKind.AutoResponderRules ? ".json" : ".farx"))
+                    throw new CaptureFileException(CaptureFileFailure.InvalidPath);
                 using var directory = new WindowsExportFolder(Path.GetDirectoryName(path));
                 var fileName = Path.GetFileName(path);
                 await using var file = directory.OpenInput(fileName, out var identity);
-                // Before the hash: a replay summary is never registered over its own bound, whatever the caller allows.
+                // The admitted kind's own bound applies before validation or hashing.
                 DemandLimit(file, LimitOf(kind, maximumBytes));
+                if (expectedRuleKind != null)
+                {
+                    ValidateRuleFile(file, kind, cancellationToken);
+                    file.Position = 0;
+                }
                 var hash = Convert.ToHexString(await SHA256.HashDataAsync(file, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
                 lock (_gate)
                 {
-                    var existing = _inputs.Values.FirstOrDefault(entry =>
+                    Entry[] samePath = _inputs.Values.Where(entry =>
+                        entry.Descriptor.Kind == kind &&
                         entry.Directory.Equals(directory.Path, StringComparison.OrdinalIgnoreCase) &&
+                        entry.Descriptor.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    var existing = samePath.FirstOrDefault(entry =>
                         entry.DirectoryIdentity == directory.Identity && entry.FileIdentity == identity &&
-                        entry.Descriptor.FileName.Equals(fileName, StringComparison.OrdinalIgnoreCase) &&
                         entry.Descriptor.Length == file.Length && entry.Descriptor.Sha256 == hash);
-                    if (existing != null)
-                        return existing.Descriptor;
-                    if (_inputs.Count >= 64)
+                    Entry[] retiring = existing == null
+                        ? samePath
+                        : samePath.Where(entry => !ReferenceEquals(entry, existing)).ToArray();
+                    if (retiring.Length > MaximumRetiredInputs - _retired.Count)
                         throw new CaptureFileException(CaptureFileFailure.Unavailable);
-                    var descriptor = new InputFileDescriptor(Guid.NewGuid(), kind,
+                    if (existing != null)
+                    {
+                        Retire(retiring);
+                        return existing.Descriptor;
+                    }
+                    if (_inputs.Count - samePath.Length >= 64)
+                        throw new CaptureFileException(CaptureFileFailure.Unavailable);
+                    Retire(retiring);
+                    Guid id;
+                    do { id = Guid.NewGuid(); }
+                    while (_inputs.ContainsKey(id) || _retired.Contains(id));
+                    var descriptor = new InputFileDescriptor(id, kind,
                         fileName, file.Length, hash);
                     _inputs.Add(descriptor.Id, new(descriptor, directory.Path, directory.Identity, identity));
                     return descriptor;
@@ -69,7 +110,8 @@ namespace XMAT.ApplicationServices
         {
             lock (_gate)
             {
-                var entry = _inputs.GetValueOrDefault(inputId) ?? throw new CaptureFileException(CaptureFileFailure.Unavailable);
+                var entry = _inputs.GetValueOrDefault(inputId) ?? throw new CaptureFileException(
+                    _retired.Contains(inputId) ? CaptureFileFailure.InputChanged : CaptureFileFailure.Unavailable);
                 return Path.Combine(entry.Directory, entry.Descriptor.FileName);
             }
         }
@@ -110,6 +152,20 @@ namespace XMAT.ApplicationServices
                     : throw new CaptureFileException(CaptureFileFailure.InvalidPath), cancellationToken);
         }
 
+        public Task<T> ReadAutoResponderRuleFileAsync<T>(
+            Guid inputId, CaptureInputKind expectedKind, long maximumBytes,
+            Func<InputFileDescriptor, Stream, CancellationToken, Task<T>> read,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(read);
+            if (expectedKind is not (CaptureInputKind.AutoResponderRules or CaptureInputKind.AutoResponderFarx))
+                throw new ArgumentOutOfRangeException(nameof(expectedKind));
+            return WithFileAsync(inputId, maximumBytes, (descriptor, file, _) =>
+                descriptor.Kind == expectedKind
+                    ? read(descriptor, file, cancellationToken)
+                    : throw new CaptureFileException(CaptureFileFailure.InvalidPath), cancellationToken);
+        }
+
         private Task<InputFileDescriptor> CopyAsync(
             Guid inputId, CaptureInputKind kind, Stream destination, long maximumBytes, CancellationToken cancellationToken) =>
             WithFileAsync(inputId, maximumBytes, async (descriptor, file, path) =>
@@ -133,8 +189,8 @@ namespace XMAT.ApplicationServices
                 Entry entry;
                 lock (_gate)
                 {
-                    entry = _inputs.GetValueOrDefault(inputId) ??
-                        throw new CaptureFileException(CaptureFileFailure.Unavailable);
+                    entry = _inputs.GetValueOrDefault(inputId) ?? throw new CaptureFileException(
+                        _retired.Contains(inputId) ? CaptureFileFailure.InputChanged : CaptureFileFailure.Unavailable);
                 }
                 using var directory = new WindowsExportFolder(entry.Directory);
                 if (directory.Identity != entry.DirectoryIdentity)
@@ -157,10 +213,52 @@ namespace XMAT.ApplicationServices
                 throw new QueryException(QueryError.ResultLimit, "The input exceeds the approved data limit.");
         }
 
-        private static long LimitOf(CaptureInputKind kind, long maximumBytes) =>
-            kind == CaptureInputKind.ReplaySummary
-                ? Math.Min(maximumBytes, Operations.Replay.ReplaySummaryReader.MaximumInputBytes)
-                : maximumBytes;
+        private static long LimitOf(CaptureInputKind kind, long maximumBytes) => kind switch
+        {
+            CaptureInputKind.ReplaySummary =>
+                Math.Min(maximumBytes, Operations.Replay.ReplaySummaryReader.MaximumInputBytes),
+            CaptureInputKind.AutoResponderRules or CaptureInputKind.AutoResponderFarx =>
+                Math.Min(maximumBytes, Operations.AutoResponder.AutoResponderRuleFileReader.MaximumFileBytes),
+            _ => maximumBytes,
+        };
+
+        private static void ValidateRuleFile(
+            Stream file, CaptureInputKind kind, CancellationToken cancellationToken)
+        {
+            try
+            {
+                if (kind == CaptureInputKind.AutoResponderRules)
+                {
+                    var result = AutoResponderRuleFileReader.Read(file, cancellationToken);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!result.Succeeded)
+                        throw new CaptureFileException(CaptureFileFailure.InvalidPath);
+                }
+                else
+                {
+                    _ = AutoResponderFarxOperation.Import(file, cancellationToken);
+                }
+            }
+            catch (CaptureFileException)
+            {
+                throw;
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception exception) when (exception is ArgumentException or FormatException or
+                InvalidDataException or NotSupportedException or System.Xml.XmlException)
+            {
+                throw new CaptureFileException(CaptureFileFailure.InvalidPath);
+            }
+        }
+
+        private void Retire(IEnumerable<Entry> entries)
+        {
+            foreach (Entry stale in entries)
+            {
+                _inputs.Remove(stale.Descriptor.Id);
+                _retired.Add(stale.Descriptor.Id);
+            }
+        }
 
         private sealed record Entry(
             InputFileDescriptor Descriptor, string Directory,

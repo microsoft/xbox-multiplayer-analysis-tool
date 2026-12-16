@@ -51,7 +51,13 @@ namespace XMAT.WebServiceCapture
             string urls = rule.MatchMode switch
             {
                 AutoResponderMatchMode.Exact => Text("AUTORESPONDER_RULE_URL_EXACT", pattern),
+                AutoResponderMatchMode.Contains when
+                    rule.MatchComparison == AutoResponderMatchComparison.OrdinalIgnoreCase =>
+                    Text("AUTORESPONDER_RULE_URL_CONTAINS_IGNORE_CASE", pattern),
                 AutoResponderMatchMode.Contains => Text("AUTORESPONDER_RULE_URL_CONTAINS", pattern),
+                AutoResponderMatchMode.Not when
+                    rule.MatchComparison == AutoResponderMatchComparison.OrdinalIgnoreCase =>
+                    Text("AUTORESPONDER_RULE_URL_NOT_IGNORE_CASE", pattern),
                 AutoResponderMatchMode.Not => Text("AUTORESPONDER_RULE_URL_NOT", pattern),
                 AutoResponderMatchMode.Regex => Text("AUTORESPONDER_RULE_URL_REGEX", pattern),
                 _ => pattern,

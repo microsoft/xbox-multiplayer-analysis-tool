@@ -115,12 +115,17 @@ namespace XMAT.Cli
         internal static CliAutoResponderReport From(CliRequest request) =>
             new() { Operation = request.AutoResponderImport != null
                 ? (request.AutoResponderImport.Output == null ? "preview-saz" : "import-saz")
+                : request.AutoResponderFarx != null
+                ? (request.AutoResponderFarx.Output == null ? "preview-" : string.Empty) +
+                  (request.AutoResponderFarx.Direction == AutoResponderFarxDirection.Import ? "import-farx" : "export-farx")
                 : request.AutoResponderRules.SazPath != null ? "test-saz"
                 : request.AutoResponderRules.TestUrl != null ? "test" : "validate" };
 
         internal string Operation { get; private init; }
 
         internal AutoResponderRulesResult Result { get; set; }
+
+        internal AutoResponderFarxSummary Farx { get; set; }
     }
 
     internal sealed class CliDoctorReport

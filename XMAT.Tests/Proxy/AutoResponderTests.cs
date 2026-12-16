@@ -716,8 +716,10 @@ namespace XMAT.Tests.Proxy
             Assert.Same(off, off.WithEnabled(false));
             Assert.False(off.Enabled);
             Assert.Equal(
-                (rule.Id, rule.Pattern, rule.Method, rule.MatchMode, rule.Status, rule.HeadersText, rule.BodyText),
-                (off.Id, off.Pattern, off.Method, off.MatchMode, off.Status, off.HeadersText, off.BodyText));
+                (rule.Id, rule.Pattern, rule.Method, rule.MatchMode, rule.MatchComparison,
+                    rule.Status, rule.HeadersText, rule.BodyText),
+                (off.Id, off.Pattern, off.Method, off.MatchMode, off.MatchComparison,
+                    off.Status, off.HeadersText, off.BodyText));
             Assert.Equal(
                 (rule.BodyIsBase64, rule.DelayMilliseconds, rule.Action),
                 (off.BodyIsBase64, off.DelayMilliseconds, off.Action));
@@ -773,7 +775,7 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
-        public void RuleSets_V3StageIsInertUntilExplicitApplyAndPreservesIdentityAndOrder()
+        public void RuleSets_V4StageIsInertUntilExplicitApplyAndPreservesIdentityAndOrder()
         {
             var source = new AutoResponderRules();
             var exact = new AutoResponderRule("https://example.test/api", "GET", 201, "", "", 0,
@@ -819,6 +821,11 @@ namespace XMAT.Tests.Proxy
             active.Add(existing);
             var regexRule = new AutoResponderRules();
             regexRule.Add(new AutoResponderRule("/api", "*", 200, "", "", 0, matchMode: AutoResponderMatchMode.Contains));
+            string v3 = regexRule.Export()
+                .Replace("\"version\": 4", "\"version\": 3", StringComparison.Ordinal)
+                .Replace(",\n      \"matchComparison\": \"Native\"", string.Empty, StringComparison.Ordinal);
+            AutoResponderRule v3Rule = Assert.Single(active.StageImport(v3).Rules);
+            Assert.Equal(AutoResponderMatchComparison.Native, v3Rule.MatchComparison);
             string invalid = regexRule.Export()
                 .Replace("\"pattern\": \"/api\"", "\"pattern\": \"(?<=unsafe)\"", StringComparison.Ordinal)
                 .Replace("\"matchMode\": \"Contains\"", "\"matchMode\": \"Regex\"", StringComparison.Ordinal);
@@ -827,15 +834,16 @@ namespace XMAT.Tests.Proxy
             Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
 
             string actionInV2 = regexRule.Export()
-                .Replace("\"version\": 3", "\"version\": 2", StringComparison.Ordinal)
+                .Replace("\"version\": 4", "\"version\": 2", StringComparison.Ordinal)
                 .Replace(",\n      \"action\": \"Respond\"", string.Empty, StringComparison.Ordinal)
+                .Replace(",\n      \"matchComparison\": \"Native\"", string.Empty, StringComparison.Ordinal)
                 .Replace("\"status\": 200,", "\"status\": 200,\n      \"action\": \"drop\",", StringComparison.Ordinal);
             Assert.Throws<ArgumentException>(() => active.StageImport(actionInV2));
             Assert.Same(existing, active.Match("GET", new Uri("https://example.test/")));
         }
 
         [Fact]
-        public void RuleSets_V3RejectsDuplicateIdsBeforeApplying()
+        public void RuleSets_V4RejectsDuplicateIdsBeforeApplying()
         {
             var source = new AutoResponderRules();
             source.Add(new AutoResponderRule("https://example.test/one", "GET", 200, "", "", 0));
@@ -856,7 +864,7 @@ namespace XMAT.Tests.Proxy
         [Theory]
         [InlineData(AutoResponderAction.Drop)]
         [InlineData(AutoResponderAction.Reset)]
-        public void RuleSets_V3RoundTripsTerminalActionsWithoutResponseData(AutoResponderAction action)
+        public void RuleSets_V4RoundTripsTerminalActionsWithoutResponseData(AutoResponderAction action)
         {
             var source = new AutoResponderRules();
             var rule = new AutoResponderRule("https://example.test/terminal", "GET", 0, "", "", 25,

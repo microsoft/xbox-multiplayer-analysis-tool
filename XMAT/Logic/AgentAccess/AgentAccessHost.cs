@@ -17,6 +17,7 @@ using ModelContextProtocol.Server;
 using XMAT.AgentConnection;
 using XMAT.ApplicationServices;
 using XMAT.Models;
+using XMAT.Operations.AutoResponder;
 using XMAT.Operations.Replay;
 using XMAT.SharedInterfaces;
 
@@ -191,6 +192,14 @@ namespace XMAT.AgentAccess
         internal async Task<InputFileDescriptor> RegisterInputFileAsync(string path, long maximumBytes = 512L * 1024 * 1024)
         {
             var input = await _model.CaptureFileInputs.RegisterAsync(path, maximumBytes);
+            Changed?.Invoke(this, EventArgs.Empty);
+            return input;
+        }
+        internal async Task<InputFileDescriptor> RegisterAutoResponderRuleFileAsync(
+            string path, CaptureInputKind expectedKind, long maximumBytes = AutoResponderRuleFileReader.MaximumFileBytes)
+        {
+            var input = await _model.CaptureFileInputs.RegisterAutoResponderRuleFileAsync(
+                path, expectedKind, maximumBytes);
             Changed?.Invoke(this, EventArgs.Empty);
             return input;
         }

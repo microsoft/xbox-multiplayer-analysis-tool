@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Xml;
 using XMAT.Operations;
 using XMAT.Operations.AutoResponder;
 using XMAT.Operations.Storage;
@@ -261,7 +263,7 @@ namespace XMAT.Tests.Proxy
                 chosen = path;
                 WpfTestHost.Complete(view.SaveAsync(), Patience);
                 Assert.Equal(
-                    ($"Save every rule and the unmatched request policy in {Shown}? The file holds each rule's URL and its response headers and body, which can include credentials, cookies and other private data that anyone who reads the file can use.",
+                    ($"Save every rule, preserved source entry and the unmatched request policy in {Shown}? The file holds match and action text plus response headers and bodies, which can include credentials, cookies and other private data that anyone who reads the file can use.",
                     "Save rules"),
                     Assert.Single(questions));
                 Assert.Equal("Save cancelled. Nothing was saved.", notice.Text);
@@ -271,7 +273,7 @@ namespace XMAT.Tests.Proxy
                 byte[] saved = new UTF8Encoding(false).GetBytes(rules.Export());
                 WpfTestHost.Complete(view.SaveAsync(), Patience);
                 Assert.Equal(
-                    $"Saved the rules in {Shown}. The file holds their URLs and their response headers and bodies: share it only as you would share them.",
+                    $"Saved the rules in {Shown}. The file holds match and action text plus response headers, bodies and preserved source metadata: share it only as you would share them.",
                     notice.Text);
                 Assert.Equal(saved, File.ReadAllBytes(path));
                 OperationResult<AutoResponderRuleSet> read = AutoResponderRuleFileReader.Read(path, CancellationToken.None);
@@ -286,6 +288,267 @@ namespace XMAT.Tests.Proxy
                 Assert.Equal($"Not saved: {Shown} already exists, and XMAT never replaces a file. Choose a new name.", notice.Text);
                 Assert.Equal(saved, File.ReadAllBytes(path));
                 Assert.Equal(new[] { Path.GetFileName(path) }, directory.Entries());
+            });
+        }
+
+        [Fact]
+        public void FarxLoadAndSave_ReviewConversionAndKeepOpaqueEntriesDisabled()
+        {
+            const string xml =
+                "<AutoResponder FiddlerVersion=\"6\"><State Enabled=\"true\" AcceptAllConnects=\"false\" " +
+                "Fallthrough=\"true\" UseLatency=\"false\">" +
+                "<ResponseRule Match=\"example.test/direct\" Action=\"*drop\" Enabled=\"true\" />" +
+                "<ResponseRule Match=\"example.test/opaque\" Action=\"C:\\private\\response.dat\" Enabled=\"true\" />" +
+                "</State></AutoResponder>";
+            using var source = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            AutoResponderFarxImportResult imported =
+                AutoResponderFarxFileReader.Read(source, CancellationToken.None);
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                AutoResponderView view = Show(window, rules);
+                var reviews = new List<(string Question, string Action)>();
+                view.ChooseLoadFile = () => @"C:\input.farx";
+                view.ReadFarxFile = (_, _) => OperationResult<AutoResponderFarxImportResult>.Success(imported);
+                view.ConfirmFarxReview = (question, action) =>
+                {
+                    reviews.Add((question, action));
+                    return true;
+                };
+
+                WpfTestHost.Complete(view.LoadAsync(), Patience);
+
+                Assert.False(rules.Enabled);
+                Assert.Single(rules.Items);
+                Assert.False(rules.Published(out _).HasEnabledUnresolved);
+                Assert.False(new AutoResponderRules().StageImport(rules.Export()).HasEnabledUnresolved);
+                Assert.Equal("example.test/direct", rules.Items[0].Pattern);
+                Assert.Contains("case-insensitive",
+                    AutoResponderRuleDescriptionConverter.Describe(rules.Items[0]), StringComparison.Ordinal);
+                Assert.Contains("one entry converts directly", reviews[0].Question, StringComparison.Ordinal);
+                Assert.Contains("one unsupported entry is preserved", reviews[0].Question, StringComparison.Ordinal);
+                Assert.Equal("Import FARX", reviews[0].Action);
+                Assert.Contains("one direct conversion", Find<TextBlock>(view, "NoticeText").Text,
+                    StringComparison.Ordinal);
+                Assert.Contains("one preserved unsupported entry", Find<TextBlock>(view, "NoticeText").Text,
+                    StringComparison.Ordinal);
+
+                Find<ListBox>(view, "RuleList").SelectedItem = rules.Items[0];
+                Find<TextBox>(view, "DelayBox").Text = "1";
+                Click(view, "UpdateButton");
+                Assert.Equal(AutoResponderMatchComparison.OrdinalIgnoreCase, rules.Items[0].MatchComparison);
+
+                Find<TextBox>(view, "TestMethodBox").Text = "GET";
+                Find<TextBox>(view, "TestUrlBox").Text = "http://example.test/direct";
+                WpfTestHost.Complete(view.TestAsync(), Patience);
+                Assert.Contains("Rule 1 answers", Find<TextBlock>(view, "TestResultText").Text,
+                    StringComparison.Ordinal);
+
+                byte[] saved = null;
+                view.ChooseSaveFile = () => @"C:\output.farx";
+                view.ConfirmSave = (_, _) => true;
+                view.PublishRuleFile = (_, write, _) =>
+                {
+                    using var output = new MemoryStream();
+                    write(output);
+                    saved = output.ToArray();
+                    return PrivateFilePublication.Published;
+                };
+                WpfTestHost.Complete(view.SaveAsync(), Patience);
+
+                Assert.Equal("Export FARX", reviews[1].Action);
+                var document = new XmlDocument();
+                document.LoadXml(Encoding.UTF8.GetString(saved));
+                XmlNodeList exported = document.SelectNodes("/AutoResponder/State/ResponseRule");
+                Assert.Equal(2, exported.Count);
+                Assert.Equal("false", exported[1].Attributes?["Enabled"]?.Value);
+                Assert.Equal("false", document.SelectSingleNode("/AutoResponder/State")?.Attributes?["Enabled"]?.Value);
+            });
+        }
+
+        [Fact]
+        public void FiddlerGolden_GuiReviewUsesTheSharedConversionCounts()
+        {
+            using Stream source = typeof(AutoResponderUiTests).Assembly.GetManifestResourceStream(
+                "XMAT.Tests.Fixtures.Farx.fiddler-export.farx") ??
+                throw new InvalidOperationException("fiddler-export.farx");
+            AutoResponderFarxImportResult imported =
+                AutoResponderFarxFileReader.Read(source, CancellationToken.None);
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                AutoResponderView view = Show(window, rules);
+                string review = null;
+                view.ChooseLoadFile = () => @"C:\fiddler-export.farx";
+                view.ReadFarxFile = (_, _) => OperationResult<AutoResponderFarxImportResult>.Success(imported);
+                view.ConfirmFarxReview = (question, _) =>
+                {
+                    review = question;
+                    return true;
+                };
+
+                WpfTestHost.Complete(view.LoadAsync(), Patience);
+
+                Assert.Contains("6 entries convert directly", review, StringComparison.Ordinal);
+                Assert.Contains("2 are disabled approximations", review, StringComparison.Ordinal);
+                Assert.Contains("12 unsupported entries", review, StringComparison.Ordinal);
+                Assert.Contains("farx.unsupported.action-substitution", review, StringComparison.Ordinal);
+                Assert.Equal(8, rules.Items.Count);
+                Guid[] approximations = imported.Rules.Farx.Entries
+                    .Where(entry => entry.Disposition == AutoResponderFarxDisposition.Approximated)
+                    .Select(entry => entry.RuleId.Value).ToArray();
+                Assert.All(rules.Items.Where(rule => approximations.Contains(rule.Id)),
+                    rule => Assert.False(rule.Enabled));
+                Assert.False(rules.Published(out _).HasEnabledUnresolved);
+                Assert.False(rules.Enabled);
+                Find<TextBox>(view, "TestMethodBox").Text = "GET";
+                Find<TextBox>(view, "TestUrlBox").Text = "http://example.test/embedded-json";
+                WpfTestHost.Complete(view.TestAsync(), Patience);
+                Assert.Contains("Rule 6 answers", Find<TextBlock>(view, "TestResultText").Text,
+                    StringComparison.Ordinal);
+
+                var native = new AutoResponderRules();
+                view.Rules = native;
+                review = null;
+                view.ChooseLoadFile = () => @"C:\fiddler-import.json";
+                view.ReadRuleFile = (_, _) => OperationResult<AutoResponderRuleSet>.Success(
+                    new AutoResponderRules().StageImport(AutoResponderRules.Serialize(imported.Rules)));
+                WpfTestHost.Complete(view.LoadAsync(), Patience);
+                Assert.Contains("12 unsupported entries", review, StringComparison.Ordinal);
+                Assert.False(native.Published(out _).HasEnabledUnresolved);
+                Assert.False(native.Enabled);
+            });
+        }
+
+        [Fact]
+        public void FarxLoad_UsesTheRealBoundedFileReader()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "fiddler-export.farx");
+            using (Stream source = typeof(AutoResponderUiTests).Assembly.GetManifestResourceStream(
+                "XMAT.Tests.Fixtures.Farx.fiddler-export.farx") ??
+                throw new InvalidOperationException("fiddler-export.farx"))
+            using (FileStream output = File.Create(path))
+                source.CopyTo(output);
+
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                AutoResponderView view = Show(window, rules);
+                view.ChooseLoadFile = () => path;
+                view.ConfirmFarxReview = (_, _) => true;
+
+                WpfTestHost.Complete(view.LoadAsync(), Patience);
+
+                Assert.Equal(8, rules.Items.Count);
+                Assert.False(rules.Enabled);
+                Assert.False(rules.Published(out _).HasEnabledUnresolved);
+            });
+        }
+
+        [Fact]
+        public void FarxAndUnreviewedNativeLoadsShowOnlyPersistedNormalizationNotes()
+        {
+            using var directory = new CliTestDirectory();
+            string farxPath = Path.Join(directory.Root, "input-not-space.farx");
+            using (Stream source = typeof(AutoResponderUiTests).Assembly.GetManifestResourceStream(
+                "XMAT.Tests.Fixtures.Farx.input-not-space.farx") ??
+                throw new InvalidOperationException("input-not-space.farx"))
+            using (FileStream output = File.Create(farxPath))
+                source.CopyTo(output);
+            AutoResponderFarxImportResult imported =
+                AutoResponderFarxFileReader.Read(farxPath, CancellationToken.None).Value;
+            string withNotePath = Path.Join(directory.Root, "with-note.json");
+            string withoutNotePath = Path.Join(directory.Root, "without-note.json");
+            string withNote = AutoResponderRules.Serialize(imported.Rules);
+            string withoutNote = Regex.Replace(withNote,
+                ",\\r?\\n        \"noteCode\": (?:null|\"[^\"]+\")", string.Empty);
+            File.WriteAllText(withNotePath, withNote, new UTF8Encoding(false));
+            File.WriteAllText(withoutNotePath, withoutNote, new UTF8Encoding(false));
+
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                AutoResponderView view = Show(window, rules);
+                string review = null;
+                view.ConfirmFarxReview = (question, _) =>
+                {
+                    review = question;
+                    return true;
+                };
+                void Load(string path)
+                {
+                    review = null;
+                    view.ChooseLoadFile = () => path;
+                    WpfTestHost.Complete(view.LoadAsync(), Patience);
+                }
+
+                Load(farxPath);
+                Assert.Contains("farx.note.match-trimmed", review, StringComparison.Ordinal);
+                Assert.Contains("4 are disabled approximations", review, StringComparison.Ordinal);
+                Assert.All(rules.Published(out _).Farx.Entries,
+                    entry => Assert.Equal(AutoResponderFarxDisposition.Approximated, entry.Disposition));
+                Assert.Equal("example.test/trailing", rules.Items[1].Pattern);
+
+                rules = new AutoResponderRules();
+                view.Rules = rules;
+                Load(withNotePath);
+                Assert.Contains("farx.note.match-trimmed", review, StringComparison.Ordinal);
+                Assert.Equal("example.test/trailing", rules.Items[1].Pattern);
+
+                rules = new AutoResponderRules();
+                view.Rules = rules;
+                Load(withoutNotePath);
+                Assert.DoesNotContain("farx.note.match-trimmed", review, StringComparison.Ordinal);
+                Assert.Contains("4 are disabled approximations", review, StringComparison.Ordinal);
+                Assert.All(rules.Published(out _).Farx.Entries, entry => Assert.Null(entry.NoteCode));
+                Assert.Equal("example.test/trailing", rules.Items[1].Pattern);
+                Assert.False(rules.Items[1].WithEnabled(true).Matches(
+                    "GET", new Uri("http://example.test/trailing")));
+            });
+        }
+
+        [Fact]
+        public void FarxLoad_WhoseContextChangesAtTheReadBarrierDoesNothing()
+        {
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                AutoResponderRule kept = Rule("/kept");
+                rules.Add(kept);
+                AutoResponderView view = Show(window, rules);
+                using var began = new ManualResetEventSlim();
+                using var release = new ManualResetEventSlim();
+                CancellationToken reading = default;
+                int reviews = 0;
+                view.ChooseLoadFile = () => @"C:\rules.farx";
+                view.ReadFarxFile = (_, token) =>
+                {
+                    reading = token;
+                    began.Set();
+                    release.Wait(Patience);
+                    return OperationResult<AutoResponderFarxImportResult>.Success(
+                        ReadFarx("<ResponseRule Match=\"example.test/new\" Action=\"*drop\" Enabled=\"true\" />"));
+                };
+                view.ConfirmFarxReview = (_, _) =>
+                {
+                    reviews++;
+                    return true;
+                };
+
+                Task loading = view.LoadAsync();
+                Assert.True(began.Wait(Patience));
+                view.Rules = new AutoResponderRules();
+                view.Rules = rules;
+                WpfTestHost.Pump();
+                release.Set();
+                WpfTestHost.Complete(loading, Patience);
+
+                Assert.True(reading.IsCancellationRequested);
+                Assert.Equal(0, reviews);
+                Assert.Same(kept, Assert.Single(rules.Items));
+                Assert.True(rules.Enabled);
+                Assert.Empty(Find<TextBlock>(view, "NoticeText").Text);
             });
         }
 
@@ -366,6 +629,60 @@ namespace XMAT.Tests.Proxy
             });
         }
 
+        [Theory]
+        [InlineData("unloaded")]
+        [InlineData("rules")]
+        public void FarxSave_ContextCancellationDuringPlanningIsSilentAndRestoresSavingState(string change)
+        {
+            application.Run(window =>
+            {
+                var rules = new AutoResponderRules();
+                rules.Add(Rule("/one"));
+                AutoResponderView view = Show(window, rules);
+                Button save = Find<Button>(view, "SaveButton");
+                using var began = new ManualResetEventSlim();
+                int reviews = 0;
+                int consents = 0;
+                int publications = 0;
+                view.ChooseSaveFile = () => @"C:\rules.farx";
+                view.PlanFarxExport = (_, token) =>
+                {
+                    began.Set();
+                    Assert.True(SpinWait.SpinUntil(() => token.IsCancellationRequested, Patience));
+                    token.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException();
+                };
+                view.ConfirmFarxReview = (_, _) =>
+                {
+                    reviews++;
+                    return true;
+                };
+                view.ConfirmSave = (_, _) =>
+                {
+                    consents++;
+                    return true;
+                };
+                view.PublishRuleFile = (_, _, _) =>
+                {
+                    publications++;
+                    return PrivateFilePublication.Published;
+                };
+
+                Task saving = view.SaveAsync();
+                Assert.True(began.Wait(Patience));
+                if (change == "unloaded")
+                    window.Content = null;
+                else
+                    view.Rules = new AutoResponderRules();
+                WpfTestHost.Pump();
+                WpfTestHost.Complete(saving, Patience);
+
+                Assert.Equal((0, 0, 0), (reviews, consents, publications));
+                Assert.Empty(Find<TextBlock>(view, "NoticeText").Text);
+                Assert.True(save.IsEnabled);
+            });
+        }
+
         // If the view showed other rules, even the same again, while people chose or answered, it writes and says nothing.
         [Theory]
         [InlineData(false)]
@@ -409,7 +726,7 @@ namespace XMAT.Tests.Proxy
             });
         }
 
-        // Save then says why it cannot save before it asks for a file.
+        // Save chooses the format first, then checks only that format's output limit.
         [Fact]
         public void AddRulesFromSessions_SaysWhenTheRulesNoLongerFitInARuleFile()
         {
@@ -422,7 +739,7 @@ namespace XMAT.Tests.Proxy
                 view.ChooseSaveFile = () =>
                 {
                     chooses++;
-                    return null;
+                    return @"C:\large.json";
                 };
                 ProxyConnectionModel[] sessions = Enumerable.Range(1, 4)
                     .Select(number => new ProxyConnectionModel(number, "200", DateTime.Now, TimeSpan.Zero, "https", "example.com",
@@ -441,7 +758,7 @@ namespace XMAT.Tests.Proxy
                 Assert.Equal(
                     "Not saved: the rules would make a file larger than 4 MiB, the most that Load rules and the command line read. Remove rules or make their bodies smaller, then save again.",
                     notice.Text);
-                Assert.Equal(0, chooses);
+                Assert.Equal(1, chooses);
             });
         }
 
@@ -501,5 +818,13 @@ namespace XMAT.Tests.Proxy
 
         private static OperationResult<AutoResponderRuleSet> Loaded(string path) =>
             OperationResult<AutoResponderRuleSet>.Success(new AutoResponderRuleSet(new[] { Rule(path) }));
+
+        private static AutoResponderFarxImportResult ReadFarx(string rules)
+        {
+            string xml = "<AutoResponder><State Enabled=\"false\" AcceptAllConnects=\"false\" " +
+                $"Fallthrough=\"true\" UseLatency=\"false\">{rules}</State></AutoResponder>";
+            using var stream = new MemoryStream(Encoding.UTF8.GetBytes(xml));
+            return AutoResponderFarxOperation.Import(stream, CancellationToken.None);
+        }
     }
 }

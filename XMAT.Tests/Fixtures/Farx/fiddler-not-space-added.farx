@@ -1,0 +1,7 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<AutoResponder LastSave="2026-12-15T18:47:48.8495029-08:00" FiddlerVersion="6.0.20262.10021">
+  <State Enabled="false" AcceptAllConnects="false" Fallthrough="false" UseLatency="false">
+    <ResponseRule Match="NOT: example.test/added-leading" Action="*404" Enabled="true" />
+    <ResponseRule Match="NOT:example.test/added-trailing" Action="*404" Enabled="true" />
+  </State>
+</AutoResponder>

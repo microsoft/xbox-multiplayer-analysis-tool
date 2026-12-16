@@ -62,6 +62,13 @@ namespace XMAT.Operations.Captures
                             loaded.Diagnostics);
                     }
                     autoResponderRules = loaded.Value;
+                    if (autoResponderRules.HasEnabledUnresolved)
+                    {
+                        return Failure(
+                            OperationOutcome.InvalidInput,
+                            "autoresponder.rules.indeterminate",
+                            "Enabled unresolved source rules must be reviewed before capture activation.");
+                    }
                 }
 
                 X509Certificate2 authority;
