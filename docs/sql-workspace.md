@@ -146,4 +146,6 @@ Human editor results are not automatically projected or redacted by Agent Access
 shutdown can request explicit revision-bound SQL **Save / Discard / Cancel** choices; normal human Close
 continues to use the desktop dialogs described above.
 
-AvalonEdit 6.3.1.120 is MIT-licensed; its notice is included with the application.
+AvalonEdit is MIT-licensed and built from pinned source for .NET 10 alongside XMAT,
+rather than consumed as a prebuilt NuGet binary. Its notice and source provenance
+are included with the application. See the [source-build details](../ThirdParty/AvalonEdit/README.md).

@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/icsharpcode/AvalonEdit",
+  "commit": "ed0bd149059469ac9bd39b13cf8a341b12a6c1da",
+  "version": "6.3.2",
+  "targetFramework": "net10.0-windows",
+  "license": "MIT",
+  "localChanges": [
+    "Build the library only for net10.0-windows using Microsoft.NET.Sdk and XMAT's x64 solution/publish configuration.",
+    "Remove the explicit Microsoft.SourceLink.GitHub 8.0.0 package reference; use the .NET 10 SDK's bundled Source Link tooling.",
+    "Disable NuGet packing, align the project dependency identity with its assembly name, and embed source-build provenance metadata."
+  ]
+}

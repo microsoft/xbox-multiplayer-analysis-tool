@@ -63,7 +63,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="AvalonEdit" Version="6.3.1.120" />
+    <ProjectReference Include="..\ThirdParty\AvalonEdit\ICSharpCode.AvalonEdit\ICSharpCode.AvalonEdit.csproj" />
     <PackageReference Include="JsonDocumentPath" Version="1.0.3" />
     <PackageReference Include="Microsoft.CodeAnalysis.CSharp.Scripting" Version="5.12.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="11.0.0" />
@@ -154,8 +154,13 @@
   </ItemGroup>
 
     <ItemGroup>
-      <Content Include="Resources\Sql\AvalonEdit.LICENSE.txt">
+      <Content Include="..\ThirdParty\AvalonEdit\LICENSE" Link="Resources\Sql\AvalonEdit.LICENSE.txt">
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </Content>
+      <Content Include="..\ThirdParty\AvalonEdit\upstream.json" Link="Resources\Sql\AvalonEdit.source.json">
+        <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       </Content>
       <None Update="Langs\en-us.json">
         <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
