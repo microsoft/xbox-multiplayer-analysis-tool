@@ -146,13 +146,14 @@ namespace XMAT.WebServiceCapture
             ManagedReplayRouteLease preparedRoute = Prepared.Options.EffectiveTransport.ManagedRoute;
             ManagedReplayRouteSelection requestedRoute = Snapshot.Request.ManagedRoute;
             if ((requestedRoute == null) != (managedRoute == null) ||
-                (requestedRoute != null &&
+                (requestedRoute != null && managedRoute != null &&
                     (requestedRoute.CaptureId != managedRoute.CaptureId ||
                         requestedRoute.RunId != managedRoute.RunId)) ||
                 (managedRoute == null && UsesManagedProxy) ||
                 (managedRoute != null && !UsesManagedProxy) ||
                 (UsesManagedProxy &&
                     (preparedRoute == null ||
+                        managedRoute == null ||
                         preparedRoute.CaptureId != managedRoute.CaptureId ||
                         preparedRoute.RunId != managedRoute.RunId ||
                         previews.Any(preview =>
@@ -624,7 +625,7 @@ namespace XMAT.WebServiceCapture
             }
 
             string transport = transportKey == null ? null :
-                transportKey == "REPLAY_NOTE_MANAGED_ROUTE"
+                transportKey == "REPLAY_NOTE_MANAGED_ROUTE" && managedRoute != null
                     ? Localization.GetLocalizedString(transportKey, managedRoute.DisplayName)
                     : Localization.GetLocalizedString(transportKey);
             return transport == null ? version : transport + " " + version;

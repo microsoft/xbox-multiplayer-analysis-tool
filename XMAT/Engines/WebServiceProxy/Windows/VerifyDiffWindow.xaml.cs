@@ -219,7 +219,8 @@ namespace XMAT.WebServiceCapture
         private static void Cap(FrameworkElement element, double height)
         {
             height = Math.Max(0, Math.Floor(height));
-            if (!(Math.Abs(element.MaxHeight - height) < 0.5))
+            double change = Math.Abs(element.MaxHeight - height);
+            if (double.IsNaN(change) || change >= 0.5)
             {
                 element.MaxHeight = height;
             }

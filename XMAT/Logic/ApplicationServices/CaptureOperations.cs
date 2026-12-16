@@ -131,13 +131,13 @@ namespace XMAT.ApplicationServices
                 failure = GetAvailability(target, running, out adapter, stoppingForClose, intent);
                 if (failure != CaptureOperationFailure.None)
                 {
-                    return new(false, target?.CaptureController?.IsRunning == true, failure);
+                    return new(false, target.CaptureController?.IsRunning == true, failure);
                 }
 
                 if (!_model.CaptureDeviceContexts.Contains(target) ||
                     _model.CaptureCatalog.DescribeTarget(target).Revision != expectedRevision.Value)
                 {
-                    return new(false, target?.CaptureController?.IsRunning == true, CaptureOperationFailure.CaptureBusy);
+                    return new(false, target.CaptureController?.IsRunning == true, CaptureOperationFailure.CaptureBusy);
                 }
 
                 if (target.CaptureController.IsRunning == running)

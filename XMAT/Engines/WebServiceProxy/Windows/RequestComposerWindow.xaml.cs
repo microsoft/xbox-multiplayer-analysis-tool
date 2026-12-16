@@ -1459,7 +1459,7 @@ namespace XMAT.WebServiceCapture
             if (recorder is { NotRecorded: > 0, LastItem: ReplayItemResult notRecorded } &&
                 (!cancelled ||
                     (!cancelledByUser &&
-                        recording?.CancelledByOwner != true &&
+                        !recording.CancelledByOwner &&
                         managedRouteCancellation == null)))
             {
                 StatusText.Text = WithRecording(ItemStatus(notRecorded, plan), recording);
@@ -1651,7 +1651,8 @@ namespace XMAT.WebServiceCapture
         {
             ArgumentNullException.ThrowIfNull(plan);
             return plan.UsesManagedProxy && !cancelledByUser &&
-                sent?.Result.Outcome == OperationOutcome.Cancelled &&
+                sent != null &&
+                sent.Result.Outcome == OperationOutcome.Cancelled &&
                 sent.Result.Diagnostics.Any(
                     diagnostic => diagnostic.Code == ReplayOperation.ManagedRouteClosedCode)
                     ? Localization.GetLocalizedString("COMPOSER_MANAGED_ROUTE_UNAVAILABLE")
@@ -2172,7 +2173,7 @@ namespace XMAT.WebServiceCapture
         private void RequestEditorScroll_ScrollChanged(object sender, ScrollChangedEventArgs e)
         {
             if (ReferenceEquals(e.OriginalSource, RequestEditorScroll) &&
-                (e.ViewportWidthChange != 0 || e.ViewportHeightChange != 0))
+                (Math.Abs(e.ViewportWidthChange) > 0.01 || Math.Abs(e.ViewportHeightChange) > 0.01))
             {
                 UpdateRequestEditorViewport();
             }

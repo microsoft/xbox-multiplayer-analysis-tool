@@ -725,12 +725,12 @@ namespace XMAT.Tests.Replay
         // repeat, and MARK a press that an input method or dead key took. True when something took it.
         private static bool Press(UIElement target, Key key, string mark = null, bool repeat = false)
         {
-            foreach (RoutedEvent routed in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent })
-            {
-                var args = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target), 0, key)
+            foreach (KeyEventArgs args in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent }
+                .Select(routed => new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target), 0, key)
                 {
                     RoutedEvent = routed,
-                };
+                }))
+            {
                 if (repeat)
                 {
                     Internal(args, "SetRepeat", true);

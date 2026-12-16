@@ -683,8 +683,8 @@ namespace XMAT.Tests.Replay
         [InlineData(false, 800, 550, 160)]
         public Task CompactRouteLayout_PreservesEditorsFieldsAndReachability(
             bool newLook,
-            double width,
-            double height,
+            int width,
+            int height,
             double minimumRouteFieldWidth) =>
             _application.RunAsync(() =>
             {
@@ -765,8 +765,8 @@ namespace XMAT.Tests.Replay
         [InlineData(false, 2200, 900, 2.25)]
         public Task AdvancedOptions_StackBeforeAFieldWouldBeClipped(
             bool newLook,
-            double width,
-            double height,
+            int width,
+            int height,
             double textScale) =>
             _application.RunAsync(() =>
             {
@@ -780,7 +780,7 @@ namespace XMAT.Tests.Replay
                     TextScale.Apply(look, textScale);
                     window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
                     window.Resources.MergedDictionaries.Add(look);
-                    if (!newLook && textScale != 1)
+                    if (!newLook && !IsTextScale(textScale, 1))
                     {
                         window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * textScale;
                     }
@@ -893,7 +893,7 @@ namespace XMAT.Tests.Replay
                     TextScale.Apply(look, textScale);
                     window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
                     window.Resources.MergedDictionaries.Add(look);
-                    if (!newLook && textScale != 1)
+                    if (!newLook && !IsTextScale(textScale, 1))
                     {
                         window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * textScale;
                     }
@@ -927,7 +927,7 @@ namespace XMAT.Tests.Replay
                         .OfType<System.Windows.Shapes.Path>()
                         .First(path => path.IsVisible && path.ActualWidth > 0 && path.ActualHeight > 0);
                     Assert.True(BoundsIn(arrow, managed).Right <= managed.ActualWidth + 1);
-                    if (textScale == 2.25)
+                    if (IsTextScale(textScale, 2.25))
                     {
                         ChoiceCard managedCard = Find<ChoiceCard>(window, "ManagedRouteCard");
                         managedCard.ApplyTemplate();
@@ -1033,11 +1033,11 @@ namespace XMAT.Tests.Replay
                 {
                     LookState.Current.IsNewLook = newLook;
                     ResourceDictionary look = ThemeManager.CreateLook(newLook);
-                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: textScale == 2.25);
+                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: IsTextScale(textScale, 2.25));
                     TextScale.Apply(look, textScale);
                     window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
                     window.Resources.MergedDictionaries.Add(look);
-                    if (!newLook && textScale != 1)
+                    if (!newLook && !IsTextScale(textScale, 1))
                     {
                         window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * textScale;
                     }
@@ -1057,7 +1057,7 @@ namespace XMAT.Tests.Replay
                         WpfTestHost.Pump();
                         Assert.Equal(forward[width], AssertSettledWidthGeometry(window, scroll));
                     }
-                    if (textScale == 1)
+                    if (IsTextScale(textScale, 1))
                     {
                         int[] transitionWidths = forward
                             .OrderBy(pair => pair.Key)
@@ -1799,6 +1799,9 @@ namespace XMAT.Tests.Replay
                 }
             });
 
+        internal static bool IsTextScale(double textScale, double expected) =>
+            Math.Abs(textScale - expected) < 1e-6;
+
         private static void ShowComposer(RequestComposerWindow window, double width, double height)
         {
             window.Width = 640;
@@ -1931,8 +1934,8 @@ namespace XMAT.Tests.Replay
                 }
             }
 
-            Assert.NotNull(scroll);
-            Assert.True(scroll.ViewportHeight + 1 >=
+            ScrollViewer editorScroll = Assert.IsAssignableFrom<ScrollViewer>(scroll);
+            Assert.True(editorScroll.ViewportHeight + 1 >=
                 Math.Max(visibleHead.ActualHeight, body.ActualHeight));
             foreach (FrameworkElement input in inputs.Where(input => input.Visibility == Visibility.Visible))
             {
@@ -1941,7 +1944,7 @@ namespace XMAT.Tests.Replay
                 AssertWithinViewport(input, viewport, scroll);
             }
             AssertTabReachesInputs(window, inputs);
-            scroll.ScrollToTop();
+            editorScroll.ScrollToTop();
             WpfTestHost.Pump();
 
             FrameworkElement windowContent =
@@ -2631,16 +2634,16 @@ namespace XMAT.Tests.Replay
         private static bool Press(UIElement target, Key key, bool system = false)
         {
             bool handled = false;
-            foreach (RoutedEvent routed in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent })
-            {
-                var args = new KeyEventArgs(
+            foreach (KeyEventArgs args in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent }
+                .Select(routed => new KeyEventArgs(
                     Keyboard.PrimaryDevice,
                     PresentationSource.FromVisual(target),
                     0,
                     key)
                 {
                     RoutedEvent = routed,
-                };
+                }))
+            {
                 if (system)
                 {
                     MethodInfo markSystem = typeof(KeyEventArgs).GetMethod(
@@ -2812,7 +2815,9 @@ namespace XMAT.Tests.Replay
                 CancellationToken cancellationToken)
             {
                 Calls++;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK));
+                return Task.FromResult(Ok());
+
+                static HttpResponseMessage Ok() => new(HttpStatusCode.OK);
             }
         }
     }

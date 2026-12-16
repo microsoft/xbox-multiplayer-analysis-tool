@@ -55,8 +55,8 @@ namespace XMAT.Tests.Replay
         [InlineData(false, 800, 550, 2.25, true)]
         public Task TheWarning_IsShownBesideBothButtons_BeforeAnythingIsExported(
             bool newLook,
-            double width,
-            double height,
+            int width,
+            int height,
             double textScale,
             bool stacked) => _application.RunAsync(() =>
         {
@@ -70,7 +70,7 @@ namespace XMAT.Tests.Replay
                 TextScale.Apply(look, textScale);
                 window = RequestComposerWindow.ForNewRequest(confirm: NoQuestion);
                 window.Resources.MergedDictionaries.Add(look);
-                if (!newLook && textScale != 1)
+                if (!newLook && !ComposerManagedRouteTests.IsTextScale(textScale, 1))
                 {
                     window.Resources["BaseFontSize"] = SystemFonts.MessageFontSize * textScale;
                 }
@@ -123,7 +123,7 @@ namespace XMAT.Tests.Replay
                 bool designatedOverflow =
                     width == 800 &&
                     height == 550 &&
-                    textScale == 2.25;
+                    ComposerManagedRouteTests.IsTextScale(textScale, 2.25);
                 if (designatedOverflow)
                 {
                     Assert.True(scroll.ScrollableHeight > 0.5);

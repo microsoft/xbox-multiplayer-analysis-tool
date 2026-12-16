@@ -136,13 +136,13 @@ namespace XMAT.Operations.Replay
 
             return verifyRequested switch
             {
+                null => new ReplayVerificationDisposition(
+                    ReplayVerificationState.Unknown, ReplayVerificationReason.MetadataUnavailable),
                 false => ReplayVerificationDisposition.NotRequested,
-                true => ReplayVerificationDisposition.NotVerified(
+                _ => ReplayVerificationDisposition.NotVerified(
                     item.Outcome == ReplayOutcome.Completed
                         ? ReplayVerificationReason.Unknown
                         : ReplayVerificationReason.SendIncomplete),
-                _ => new ReplayVerificationDisposition(
-                    ReplayVerificationState.Unknown, ReplayVerificationReason.MetadataUnavailable),
             };
         }
 
@@ -161,9 +161,9 @@ namespace XMAT.Operations.Replay
 
             return requested switch
             {
+                null => UnknownName,
                 false => DetailNotRequestedName,
-                true => DetailUnavailableName,
-                _ => UnknownName,
+                _ => DetailUnavailableName,
             };
         }
 
@@ -172,13 +172,9 @@ namespace XMAT.Operations.Replay
             var differences = new List<string>(2);
             if (verification != null)
             {
-                foreach (string name in new[] { ReplayVerifier.StatusDifference, ReplayVerifier.BodyDifference })
-                {
-                    if (verification.Differences.Contains(name))
-                    {
-                        differences.Add(name);
-                    }
-                }
+                differences.AddRange(
+                    new[] { ReplayVerifier.StatusDifference, ReplayVerifier.BodyDifference }
+                        .Where(name => verification.Differences.Contains(name)));
             }
 
             return differences.AsReadOnly();

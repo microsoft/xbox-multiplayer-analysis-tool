@@ -893,7 +893,7 @@ namespace XMAT.Models
                     dispatch);
                 return;
             }
-            if (dispatch?.Completion.IsFaulted == true)
+            if (dispatch != null && dispatch.Completion.IsFaulted)
             {
                 dispatch.ReportFatal(
                     dispatch.Completion.Exception?.InnerException ??
@@ -2268,7 +2268,7 @@ namespace XMAT.Models
                         LogLevel.ERROR,
                         $"A cancellable capture operation's cancellation callback failed: {exception.GetType().FullName}");
                 }
-                catch (Exception exception)
+                catch (Exception exception) when (ExceptionUtilities.IsFatal(exception))
                 {
                     _completion.TrySetException(exception);
                     ReportFatal(exception);

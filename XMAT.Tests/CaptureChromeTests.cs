@@ -320,10 +320,11 @@ namespace XMAT.Tests
                         var timelineBounds = timeline.TransformToAncestor(view).TransformBounds(new Rect(timeline.RenderSize));
                         Assert.True(autoBounds.Left >= modeBounds.Right && autoBounds.Right <= timelineBounds.Right,
                             "Auto Scroll must remain visible beside the timeline modes.");
-                        foreach (var button in Descendants(toolbar).OfType<ButtonBase>().Where(button => button.IsVisible))
+                        foreach (var bounds in Descendants(toolbar).OfType<ButtonBase>()
+                            .Where(button => button.IsVisible)
+                            .Select(button => button.TransformToAncestor(toolbar)
+                                .TransformBounds(new Rect(button.RenderSize))))
                         {
-                            var bounds = button.TransformToAncestor(toolbar)
-                                .TransformBounds(new Rect(button.RenderSize));
                             Assert.True(bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1,
                                 "Capture toolbar actions must fit at 1280 pixels.");
                             Assert.True(bounds.Top >= 0 && bounds.Bottom <= toolbar.ActualHeight + 1,

@@ -440,10 +440,13 @@ namespace XMAT.Operations.Replay
                 {
                     case "result":
                         // Only the two verdicts that verify makes: any other category is refused, never taken for a match.
-                        match = reader.TokenType != JsonTokenType.String ? throw Invalid()
-                            : reader.ValueTextEquals("match") ? true
-                            : reader.ValueTextEquals("mismatch") ? false
-                            : throw Invalid();
+                        if (reader.TokenType != JsonTokenType.String ||
+                            (!reader.ValueTextEquals("match") && !reader.ValueTextEquals("mismatch")))
+                        {
+                            throw Invalid();
+                        }
+
+                        match = reader.ValueTextEquals("match");
                         break;
                     case "differences":
                         differences = ReadDifferences(ref reader);

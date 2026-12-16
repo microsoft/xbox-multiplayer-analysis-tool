@@ -829,8 +829,7 @@ namespace XMAT.WebServiceCapture
 
             using var preparation = new CancellationTokenSource();
             var registration = new ReplayPreparation(this, preparation);
-            _reissuePreparation = registration;
-            _reissueCancelledByUser = false;
+            BeginReissuePreparation(registration);
             CommandManager.InvalidateRequerySuggested();
             object sourceContext = DataContext;
             try
@@ -923,10 +922,7 @@ namespace XMAT.WebServiceCapture
                 }
 
                 // Handoff clears the preparation CTS by identity; later source-view lifetime cannot cancel execution.
-                if (ReferenceEquals(_reissuePreparation, registration))
-                {
-                    _reissuePreparation = null;
-                }
+                EndReissuePreparation(registration);
                 CommandManager.InvalidateRequerySuggested();
                 ReplayRunResult run = await ReissueAsync(plan, ReplayTarget);
                 ShowReplayOutcome(
@@ -943,11 +939,22 @@ namespace XMAT.WebServiceCapture
             }
             finally
             {
-                if (ReferenceEquals(_reissuePreparation, registration))
-                {
-                    _reissuePreparation = null;
-                }
+                EndReissuePreparation(registration);
                 CommandManager.InvalidateRequerySuggested();
+            }
+        }
+
+        private static void BeginReissuePreparation(ReplayPreparation registration)
+        {
+            _reissuePreparation = registration;
+            _reissueCancelledByUser = false;
+        }
+
+        private static void EndReissuePreparation(ReplayPreparation registration)
+        {
+            if (ReferenceEquals(_reissuePreparation, registration))
+            {
+                _reissuePreparation = null;
             }
         }
 
@@ -1577,7 +1584,7 @@ namespace XMAT.WebServiceCapture
 
         internal void CancelReissue()
         {
-            _reissueCancelledByUser = true;
+            MarkReissueCancelledByUser();
             if (_reissuePreparation?.Cancellation is { IsCancellationRequested: false } preparation)
             {
                 preparation.Cancel();
@@ -1587,6 +1594,8 @@ namespace XMAT.WebServiceCapture
                 cancellation.Cancel();
             }
         }
+
+        private static void MarkReissueCancelledByUser() => _reissueCancelledByUser = true;
 
         private void UserControl_Loaded(object sender, RoutedEventArgs e)
         {

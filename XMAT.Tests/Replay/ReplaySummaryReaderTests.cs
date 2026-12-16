@@ -417,21 +417,25 @@ namespace XMAT.Tests.Replay
         public async Task ReadAsync_ReadsWithinItsBound_AndStopsWhenCancelled()
         {
             byte[] json = Encoding.UTF8.GetBytes(OneSend);
+            using var within = new MemoryStream(json);
             Assert.Single((await ReplaySummaryReader.ReadAsync(
-                new MemoryStream(json), json.Length, long.MaxValue, CancellationToken.None)).Rows);
+                within, json.Length, long.MaxValue, CancellationToken.None)).Rows);
+            using var beyond = new MemoryStream(json);
             Assert.Equal(
                 ReplaySummaryFailure.LimitExceeded,
                 (await Assert.ThrowsAsync<ReplaySummaryException>(() => ReplaySummaryReader.ReadAsync(
-                    new MemoryStream(json), json.Length - 1, long.MaxValue, CancellationToken.None))).Failure);
+                    beyond, json.Length - 1, long.MaxValue, CancellationToken.None))).Failure);
 
             byte[] marked = Encoding.UTF8.GetPreamble().Concat(json).ToArray();
+            using var markedStream = new MemoryStream(marked);
             Assert.Single((await ReplaySummaryReader.ReadAsync(
-                new MemoryStream(marked), marked.Length, long.MaxValue, CancellationToken.None)).Rows);
+                markedStream, marked.Length, long.MaxValue, CancellationToken.None)).Rows);
 
             using var cancellation = new CancellationTokenSource();
             cancellation.Cancel();
+            using var cancelled = new MemoryStream(json);
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReplaySummaryReader.ReadAsync(
-                new MemoryStream(json), json.Length, long.MaxValue, cancellation.Token));
+                cancelled, json.Length, long.MaxValue, cancellation.Token));
         }
 
         private static CliReport Report(CliReplay options, params ReplayItemResult[] items) => new(CliCommands.Replay, "run")

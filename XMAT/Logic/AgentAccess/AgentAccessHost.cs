@@ -425,7 +425,10 @@ namespace XMAT.AgentAccess
         {
             try
             { connection.Cancellation.Cancel(); }
-            catch (ObjectDisposedException) { }
+            catch (ObjectDisposedException)
+            {
+                // Cleanup already disposed the connection's cancellation, so it is closed.
+            }
             catch (AggregateException)
             {
                 Trace.TraceError("An XMAT agent connection did not close cleanly.");

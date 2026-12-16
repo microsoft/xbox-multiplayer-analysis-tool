@@ -120,17 +120,25 @@ namespace XMAT.Tests.Replay
                 setup.Model.PropertyChanged += throwing;
                 try
                 {
-                    InvalidOperationException thrown =
-                        Assert.Throws<InvalidOperationException>(setup.Model.BeginShutdown);
+                    using (recording)
+                    {
+                        try
+                        {
+                            InvalidOperationException thrown =
+                                Assert.Throws<InvalidOperationException>(setup.Model.BeginShutdown);
 
-                    Assert.Same(failure, thrown);
-                    Assert.True(setup.Cancellation.IsCancellationRequested);
-                    await cancelled.Task.WaitAsync(GateCapture.Wait);
+                            Assert.Same(failure, thrown);
+                            Assert.True(setup.Cancellation.IsCancellationRequested);
+                            await cancelled.Task.WaitAsync(GateCapture.Wait);
+                        }
+                        finally
+                        {
+                            setup.Model.PropertyChanged -= throwing;
+                        }
+                    }
                 }
                 finally
                 {
-                    setup.Model.PropertyChanged -= throwing;
-                    recording.Dispose();
                     if (setup.Cancellation.IsCancellationRequested)
                     {
                         await GateCapture.UntilAsync(() => !setup.Model.IsCaptureDataOperationRunning)
@@ -273,15 +281,10 @@ namespace XMAT.Tests.Replay
 
                 AggregateException failure = await Assert.ThrowsAsync<AggregateException>(async () =>
                 {
-                    if (close)
-                    {
-                        _ = await setup.Model.CanCloseAsync().WaitAsync(GateCapture.Wait);
-                    }
-                    else
-                    {
-                        _ = await setup.Operations.SetRunningAsync(setup.Context, false)
-                            .WaitAsync(GateCapture.Wait);
-                    }
+                    Task operation = close
+                        ? setup.Model.CanCloseAsync()
+                        : setup.Operations.SetRunningAsync(setup.Context, false);
+                    await operation.WaitAsync(GateCapture.Wait);
                 });
 
                 Assert.IsType<InvalidProgramException>(Assert.Single(failure.Flatten().InnerExceptions));

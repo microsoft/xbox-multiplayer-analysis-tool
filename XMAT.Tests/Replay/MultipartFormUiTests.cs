@@ -2277,12 +2277,12 @@ namespace XMAT.Tests.Replay
         // As the keyboard raises it on the focused TARGET: the preview, then the press unless the preview was taken.
         internal static void Press(UIElement target, Key key)
         {
-            foreach (RoutedEvent routed in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent })
-            {
-                var press = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target), 0, key)
+            foreach (KeyEventArgs press in new[] { Keyboard.PreviewKeyDownEvent, Keyboard.KeyDownEvent }
+                .Select(routed => new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(target), 0, key)
                 {
                     RoutedEvent = routed,
-                };
+                }))
+            {
                 target.RaiseEvent(press);
                 if (press.Handled)
                 {

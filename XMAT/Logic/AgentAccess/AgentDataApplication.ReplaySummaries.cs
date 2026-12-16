@@ -150,7 +150,10 @@ namespace XMAT.AgentAccess
                     AgentOperationState.Running or AgentOperationState.CancellationRequested)
                     await Runtime.WaitForCompletionAsync(session, operationId);
             }
-            catch (AgentAccessException) { }
+            catch (AgentAccessException)
+            {
+                // The operation or its session is already gone, so nothing remains to withdraw.
+            }
         }
 
         // Open before serving requests.

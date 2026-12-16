@@ -247,7 +247,7 @@ namespace XMAT.Tests.Replay
             }
 
             Guid[] logicalSends = logical
-                .Select(row => row.ManagedReplayRoute.ManagedSendId.Value)
+                .Select(row => Assert.NotNull(row.ManagedReplayRoute.ManagedSendId))
                 .Order()
                 .ToArray();
             (Guid Send, int Hop)[] physicalHops = physical
@@ -260,7 +260,7 @@ namespace XMAT.Tests.Replay
             Assert.Equal(logicalSends, physicalHops.Select(hop => hop.Send).ToArray());
             Assert.Equal(
                 new[] { 0, 0, 1, 1 },
-                run.Result.Value.Items.Select(item => item.SourceIndex.Value).Order().ToArray());
+                run.Result.Value.Items.Select(item => Assert.NotNull(item.SourceIndex)).Order().ToArray());
             Assert.Equal((4, 4), (logical.Length, physical.Length));
             Assert.Equal(6, origin.Requests);
             await RemoveModelAsync(dispatcher, model);

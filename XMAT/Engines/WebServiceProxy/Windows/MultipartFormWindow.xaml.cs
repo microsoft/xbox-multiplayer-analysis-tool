@@ -313,7 +313,8 @@ namespace XMAT.WebServiceCapture
             double room = scroll.ViewportHeight - rest - PartsGrid.Margin.Top - PartsGrid.Margin.Bottom -
                 PartsGrid.RowDefinitions[0].ActualHeight;
             double height = Math.Max(Math.Max(PartsList.MinHeight, PartsActions.DesiredSize.Height), Math.Floor(room));
-            if (!(Math.Abs(PartsList.Height - height) < 0.5))
+            double change = Math.Abs(PartsList.Height - height);
+            if (double.IsNaN(change) || change >= 0.5)
                 PartsList.Height = height;
         }
 
