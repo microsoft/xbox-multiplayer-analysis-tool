@@ -131,7 +131,7 @@ namespace XMAT.Cli
                 try
                 {
                     var instances = new AgentInstanceDirectory(
-                        Path.Combine(AppContext.BaseDirectory, "XboxMultiplayerAnalysisTool.exe"));
+                        Path.Join(AppContext.BaseDirectory, "XboxMultiplayerAnalysisTool.exe"));
                     managedRoute = await ManagedReplayRouteClient.AcquireAsync(
                         instances, managedCaptureId, cancellationToken).ConfigureAwait(false);
                     report.Replay.ManagedProxyRoute = new(

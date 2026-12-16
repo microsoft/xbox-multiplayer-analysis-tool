@@ -154,7 +154,7 @@ namespace XMAT.Tests
                     Assert.False(queue.TryEnqueue(() => events.Add("late ran"), () => events.Add("late discarded")));
                     Assert.ThrowsAny<Exception>(() => queue.CompleteAndDrainAsync().GetAwaiter().GetResult());
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                 {
                     dispatcherException = ex;
                 }
@@ -191,7 +191,7 @@ namespace XMAT.Tests
                     Dispatcher.Run();
                     Assert.False(queue.TryEnqueue(() => events.Add("late ran"), () => events.Add("late discarded")));
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                 {
                     dispatcherException = ex;
                 }

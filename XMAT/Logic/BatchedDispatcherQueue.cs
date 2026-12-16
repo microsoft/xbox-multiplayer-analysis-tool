@@ -193,7 +193,7 @@ namespace XMAT
                 {
                     pending.Discarded();
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                 {
                     _errorHandler?.Invoke(ex);
                 }

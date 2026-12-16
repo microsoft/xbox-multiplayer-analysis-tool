@@ -24,7 +24,7 @@ namespace XMAT.Tests.Cli
             string input = ReplayCaptures.WriteSaz(directory.Root, "input.saz",
                 new CapturedExchange("GET", firstUrl, ResponseHead: "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n", ResponseBody: [0, 255]),
                 new CapturedExchange("POST", "http://127.0.0.1:9/two", "X-Request-Only: private-canary\r\n"));
-            string file = Path.Combine(directory.Root, "drafts.json");
+            string file = Path.Join(directory.Root, "drafts.json");
             var preview = await Run("autoresponder", "import-saz", input);
             Assert.Equal(CliExitCodes.Success, preview.ExitCode);
             Assert.Equal(new[] { "input.saz" }, directory.Entries());
@@ -68,7 +68,7 @@ namespace XMAT.Tests.Cli
                 using var writer = new StreamWriter(archive.CreateEntry("raw/0002_m.xml").Open());
                 writer.Write(text.Replace("<SessionFlags>", "<SessionFlags><SessionFlag N=\"x-xmat-response-body-omitted\" V=\"uninspectable\"/>"));
             }
-            string file = Path.Combine(directory.Root, "drafts.json");
+            string file = Path.Join(directory.Root, "drafts.json");
             var result = await Run("autoresponder", "import-saz", input, "--out", file, "--include-sensitive");
             Assert.Equal(CliExitCodes.InvalidInput, result.ExitCode);
             Assert.Equal(new[] { "input.saz" }, directory.Entries());
@@ -80,7 +80,7 @@ namespace XMAT.Tests.Cli
         {
             using var directory = new CliTestDirectory();
             const string privateMarker = "private-pattern-and-body-canary";
-            string rulesPath = Path.Combine(directory.Root, "rules.json");
+            string rulesPath = Path.Join(directory.Root, "rules.json");
             string target = "http://127.0.0.1:53129/" + privateMarker;
             var rules = new AutoResponderRules();
             rules.Add(new AutoResponderRule(target, "GET", 503, "", privateMarker, 0));
@@ -185,8 +185,8 @@ namespace XMAT.Tests.Cli
         public async Task Test_UnmatchedAndInvalidRuleFileAreReportedWithoutLeakingContent()
         {
             using var directory = new CliTestDirectory();
-            string rulesPath = Path.Combine(directory.Root, "valid.json");
-            string invalidRulesPath = Path.Combine(directory.Root, "invalid.json");
+            string rulesPath = Path.Join(directory.Root, "valid.json");
+            string invalidRulesPath = Path.Join(directory.Root, "invalid.json");
             File.WriteAllText(rulesPath, new AutoResponderRules().Export());
             File.WriteAllText(invalidRulesPath, "{\"secret\":\"rule-file-canary\"}");
 
@@ -230,7 +230,7 @@ namespace XMAT.Tests.Cli
         public async Task Validate_RejectsRuleFilesOverFourMiB()
         {
             using var directory = new CliTestDirectory();
-            string rulesPath = Path.Combine(directory.Root, "oversized.json");
+            string rulesPath = Path.Join(directory.Root, "oversized.json");
             File.WriteAllBytes(rulesPath, new byte[4 * 1024 * 1024 + 1]);
 
             var result = await Run("autoresponder", "validate", rulesPath);

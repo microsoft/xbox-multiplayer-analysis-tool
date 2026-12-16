@@ -6,6 +6,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using XMAT.Operations.Captures;
@@ -545,13 +546,7 @@ namespace XMAT.WebServiceCapture.Models
             }
             _decided.IntersectWith(pendingIds);
             var wanted = new List<BreakpointPause>(pending.Count);
-            foreach (BreakpointPause pause in pending)
-            {
-                if (!_decided.Contains(pause.Id))
-                {
-                    wanted.Add(pause);
-                }
-            }
+            wanted.AddRange(pending.Where(pause => !_decided.Contains(pause.Id)));
             if (Shows(wanted))
             {
                 return;

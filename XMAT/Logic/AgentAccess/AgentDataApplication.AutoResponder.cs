@@ -37,8 +37,7 @@ namespace XMAT.AgentAccess
             Uri target = null;
             if (entry != null)
             {
-                var index = rowOffset.Value;
-                if (index < 0 || index >= entry.Result.Records.Count)
+                if (rowOffset is not int index || index < 0 || index >= entry.Result.Records.Count)
                     throw new AgentAccessException(AgentAccessError.OperationNotFound);
                 var row = entry.Result.Records[index];
                 // Never fetch raw detail to resolve a projected summary.

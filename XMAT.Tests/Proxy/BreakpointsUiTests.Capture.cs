@@ -272,9 +272,9 @@ namespace XMAT.Tests.Proxy
                     return message.Result;
                 };
                 Application.Current.Resources.MergedDictionaries.Add(spacing);
-                var dialogs = new PortChangeDialogs(applyNow: false);
                 try
                 {
+                    using var dialogs = new PortChangeDialogs(applyNow: false);
                     Assert.True(WebServiceProxyCommands.StartStopCapture.CanExecute(true, view));
 
                     Invoke(view.StartButton);
@@ -303,7 +303,6 @@ namespace XMAT.Tests.Proxy
                 }
                 finally
                 {
-                    dialogs.Dispose();
                     MessageWindow.ShowInWindows = null;
                     MessageWindow.ShowModal = null;
                     Application.Current.Resources.MergedDictionaries.Remove(spacing);
@@ -348,9 +347,9 @@ namespace XMAT.Tests.Proxy
                     });
                 presenter.Noticed += Noticed;
                 presenter.PropertyChanged += Changed;
-                var dialogs = new PortChangeDialogs(applyNow: true, port: 9001);
                 try
                 {
+                    using var dialogs = new PortChangeDialogs(applyNow: true, port: 9001);
                     Assert.NotEqual(9001, (int)capture.Port);
                     presenter.DraftPause = true;
                     presenter.DraftUrl = Url;
@@ -376,7 +375,6 @@ namespace XMAT.Tests.Proxy
                 }
                 finally
                 {
-                    dialogs.Dispose();
                     presenter.Noticed -= Noticed;
                     presenter.PropertyChanged -= Changed;
                     if (capture.HasPendingPort)
@@ -416,8 +414,7 @@ namespace XMAT.Tests.Proxy
                 capture.ApplyBreakpointConfiguration(new BreakpointConfiguration(true, false, null));
                 Says(Text("BREAKPOINTS_INDICATOR_LOCAL"), Text("BREAKPOINTS_INDICATOR_LOCAL_TIP"), Text("BREAKPOINTS_TITLE"));
 
-                var run = new TestRun(capture, BreakpointStage.Request);
-                try
+                using (var run = new TestRun(capture, BreakpointStage.Request))
                 {
                     Says(Text("BREAKPOINTS_INDICATOR_ARMED"), Text("BREAKPOINTS_INDICATOR_TIP"), Text("BREAKPOINTS_HEADER_ARMED"));
 
@@ -430,10 +427,6 @@ namespace XMAT.Tests.Proxy
                     capture.Breakpoints.MarkRevoked(run.Operator.Generation);
                     WpfTestHost.Complete(drained, Patience);
                     Says(Text("BREAKPOINTS_INDICATOR_REVOKED"), Text("BREAKPOINTS_INDICATOR_TIP"), Text("BREAKPOINTS_HEADER_REVOKED"));
-                }
-                finally
-                {
-                    run.Dispose();
                 }
                 Says(Text("BREAKPOINTS_INDICATOR_LOCAL"), Text("BREAKPOINTS_INDICATOR_LOCAL_TIP"), Text("BREAKPOINTS_TITLE"));
             });
@@ -571,8 +564,7 @@ namespace XMAT.Tests.Proxy
 
                 Fits(CaptureConnectionView.StartWithBreakpointsText, Text("BREAKPOINTS_INDICATOR_LOCAL"));
 
-                var run = new TestRun(capture, BreakpointStage.Request);
-                try
+                using (var run = new TestRun(capture, BreakpointStage.Request))
                 {
                     for (int number = 1; number <= BreakpointCoordinator.MaximumQueueCapacity; number++)
                     {
@@ -585,10 +577,6 @@ namespace XMAT.Tests.Proxy
                     capture.Breakpoints.MarkRevoked(run.Operator.Generation);
                     WpfTestHost.Complete(drained, Patience);
                     Fits(CaptureConnectionView.StopTraceText, Text("BREAKPOINTS_INDICATOR_REVOKED"));
-                }
-                finally
-                {
-                    run.Dispose();
                 }
             });
         }
@@ -935,7 +923,7 @@ namespace XMAT.Tests.Proxy
             {
                 ComfortView.Apply(look, on: false);
             }
-            if (textScale != 1)
+            if (Math.Abs(textScale - 1) > 0.001)
             {
                 TextScale.Apply(look, textScale);
             }

@@ -208,16 +208,18 @@ namespace XMAT.WebServiceCapture
                 {
                     return revocation;
                 }
-                var start = new Task<Task>(() => _revoke(this));
-                Task shared = start.Unwrap();
+                var start = new TaskCompletionSource<Task>();
+                Task shared = start.Task.Unwrap();
                 revocation = Interlocked.CompareExchange(ref _revocation, shared, null);
                 if (revocation != null)
                 {
                     return revocation;
                 }
-                start.RunSynchronously(TaskScheduler.Default);
+                start.SetResult(RunRevokeAsync());
                 return shared;
             }
+
+            private async Task RunRevokeAsync() => await _revoke(this).ConfigureAwait(false);
 
             public void Dispose() => Ending.Dispose();
         }

@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Threading;
@@ -304,10 +305,7 @@ namespace XMAT.WebServiceCapture.Proxy
             var pending = new List<Entry>(_active.Count);
             if (_accepting && !_captureEnding.IsCancellationRequested)
             {
-                foreach (Entry entry in _active.Values)
-                {
-                    if (IsPending(entry)) pending.Add(entry);
-                }
+                pending.AddRange(_active.Values.Where(IsPending));
                 pending.Sort(static (left, right) => left.Sequence.CompareTo(right.Sequence));
             }
             return pending;
@@ -322,12 +320,9 @@ namespace XMAT.WebServiceCapture.Proxy
                 {
                     cancellation.ThrowIfCancellationRequested();
                     if (!_accepting) return null;
-                    Entry next = null;
-                    foreach (Entry entry in _active.Values)
-                    {
-                        if (!entry.Delivered && IsPending(entry) && (next == null || entry.Sequence < next.Sequence))
-                            next = entry;
-                    }
+                    Entry next = _active.Values
+                        .Where(entry => !entry.Delivered && IsPending(entry))
+                        .MinBy(entry => entry.Sequence);
                     if (next != null)
                     {
                         next.Delivered = true;

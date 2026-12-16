@@ -88,11 +88,15 @@ namespace XMAT.Logic.Replay
             }
             catch (OperationCanceledException) when (_shutdown.IsCancellationRequested)
             {
+                // Shutdown ends the accept loop.
             }
-            finally
+            catch
             {
                 next?.Dispose();
+                throw;
             }
+
+            next?.Dispose();
         }
 
         private async Task RemoveHandlerAsync(Task handler)
@@ -167,6 +171,7 @@ namespace XMAT.Logic.Replay
                 catch (Exception exception) when (exception is IOException or ObjectDisposedException or
                     OperationCanceledException or JsonException or UnauthorizedAccessException)
                 {
+                    // The client left, was refused or sent a malformed request, or the broker stopped.
                 }
                 catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
                 {
@@ -182,6 +187,7 @@ namespace XMAT.Logic.Replay
                         catch (Exception writeException) when (writeException is IOException or ObjectDisposedException or
                             OperationCanceledException)
                         {
+                            // The client cannot be told; closing the pipe ends its request.
                         }
                     }
                 }
@@ -208,6 +214,7 @@ namespace XMAT.Logic.Replay
                 }
                 catch (Exception exception) when (exception is IOException or ObjectDisposedException or JsonException)
                 {
+                    // Any end of the client's stream releases the lease.
                 }
             }
             else if (completed == invalidated && !serverStopping.IsCancellationRequested && pipe.IsConnected)
@@ -224,6 +231,7 @@ namespace XMAT.Logic.Replay
             catch (Exception exception) when (exception is IOException or ObjectDisposedException or
                 OperationCanceledException or JsonException)
             {
+                // The disconnect read only needs to have ended; the lease is released either way.
             }
         }
 

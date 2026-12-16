@@ -38,16 +38,15 @@ namespace XMAT.Tests
                     (CaptureInvestigationTestData.Secret, "Unknown"),
                     (new string('x', 8192), "Unknown"), ("", "Unknown")
                 ];
-                foreach (var sample in cases)
+                foreach (var values in cases.Select(sample => new Dictionary<string, object>
                 {
-                    var values = new Dictionary<string, object>
-                    {
-                        [Web.FieldKey_RequestTimestamp] = "2026-01-01T00:00:00Z",
-                        [Web.FieldKey_RequestHost] = "127.0.0.1",
-                        [Web.FieldKey_RequestMethod] = "GET",
-                        [Web.FieldKey_RequestStatus] = "429",
-                        [WebProxyCaptureSchema.ResponseInterventionField] = sample.Stored,
-                    };
+                    [Web.FieldKey_RequestTimestamp] = "2026-01-01T00:00:00Z",
+                    [Web.FieldKey_RequestHost] = "127.0.0.1",
+                    [Web.FieldKey_RequestMethod] = "GET",
+                    [Web.FieldKey_RequestStatus] = "429",
+                    [WebProxyCaptureSchema.ResponseInterventionField] = sample.Stored,
+                }))
+                {
                     table.AddRow(WebProxyCaptureSchema.Project(values, ClientProcessInfo.NotRecorded));
                 }
                 WithConfirmationClient(new CaptureAppModel { ActiveDatabase = database }, (host, owner, client, _) =>

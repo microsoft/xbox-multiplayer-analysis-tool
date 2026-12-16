@@ -96,27 +96,32 @@ namespace XMAT.Operations.Replay
                 _cancelling = true;
             }
 
-            bool dispose = false;
             try
             {
                 _invalidated.Cancel();
             }
             finally
             {
-                lock (_gate)
-                {
-                    _cancelling = false;
-                    dispose = _leases == 0 && !_disposed;
-                    if (dispose)
-                    {
-                        _disposed = true;
-                    }
-                }
+                EndCancelling();
+            }
+        }
 
+        private void EndCancelling()
+        {
+            bool dispose;
+            lock (_gate)
+            {
+                _cancelling = false;
+                dispose = _leases == 0 && !_disposed;
                 if (dispose)
                 {
-                    _invalidated.Dispose();
+                    _disposed = true;
                 }
+            }
+
+            if (dispose)
+            {
+                _invalidated.Dispose();
             }
         }
 
@@ -177,11 +182,13 @@ namespace XMAT.Operations.Replay
             {
                 try
                 {
-                    _cancellation.Cancel();
+                    using (_cancellation)
+                    {
+                        _cancellation.Cancel();
+                    }
                 }
                 finally
                 {
-                    _cancellation.Dispose();
                     _state.Release();
                 }
             }

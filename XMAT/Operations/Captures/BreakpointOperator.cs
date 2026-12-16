@@ -31,8 +31,10 @@ namespace XMAT.Operations.Captures
         internal BreakpointOperator(BreakpointCoordinator queue)
         {
             _queue = queue ?? throw new ArgumentNullException(nameof(queue));
-            Generation = Interlocked.Increment(ref s_lastGeneration);
+            Generation = NextGeneration();
         }
+
+        private static long NextGeneration() => Interlocked.Increment(ref s_lastGeneration);
 
         // Unique in this process, so a decision or view from another run never applies to this one.
         internal long Generation { get; }
@@ -138,6 +140,7 @@ namespace XMAT.Operations.Captures
             }
             catch (OperationCanceledException) when (ending.IsCancellationRequested)
             {
+                // Disposal ended the update loop.
             }
         }
 
@@ -157,13 +160,9 @@ namespace XMAT.Operations.Captures
             {
                 await _ending.CancelAsync().ConfigureAwait(false);
             }
-            try
+            using (_ending)
             {
                 await _updates.ConfigureAwait(false);
-            }
-            finally
-            {
-                _ending.Dispose();
             }
         }
     }

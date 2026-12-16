@@ -38,7 +38,10 @@ namespace XMAT.Cli
                     console.Error.Flush();
                 }
             }
-            catch (Exception ex) when (TerminalClosed(ex, token)) { }
+            catch (Exception ex) when (TerminalClosed(ex, token))
+            {
+                // The terminal closed or the run was cancelled; the finally ends the capture.
+            }
             finally
             {
                 // EOF or loss of the operator cancels capture, not just its reader.

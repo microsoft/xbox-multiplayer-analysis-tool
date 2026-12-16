@@ -309,8 +309,7 @@ namespace XMAT.ApplicationServices
                 await using var schema = await snapshot.ExecuteAsync($"SELECT * FROM \"{table}\" LIMIT 0", options, cancellationToken);
                 var available = schema.Columns.Select(column => column.Name).ToHashSet(StringComparer.Ordinal);
                 if (analyze)
-                    foreach (var field in WebProcessFields.Where(available.Contains))
-                        projection += $",\"{field}\"";
+                    projection += string.Concat(WebProcessFields.Where(available.Contains).Select(field => $",\"{field}\""));
                 const string intervention = WebProxyCaptureSchema.ResponseInterventionField;
                 // Older captures lack this field. Do not copy arbitrary imported text or blobs into the snapshot result.
                 string value = available.Contains(intervention)

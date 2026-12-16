@@ -136,12 +136,11 @@ namespace XMAT.Operations.Replay
         internal async Task<PreparedRun> PrepareRunAsync(ReplayRequest request, CancellationToken cancellationToken)
         {
             ReplayTransportOptions transport = request?.Options?.EffectiveTransport;
-            CancellationTokenSource routeCancellation = null;
             CancellationToken runToken = cancellationToken;
             var diagnostics = new List<OperationDiagnostic>();
             try
             {
-                routeCancellation = LinkManagedRoute(transport, cancellationToken);
+                using CancellationTokenSource routeCancellation = LinkManagedRoute(transport, cancellationToken);
                 runToken = routeCancellation?.Token ?? cancellationToken;
                 if (request?.Source == null)
                 {
@@ -180,10 +179,6 @@ namespace XMAT.Operations.Replay
                 return PreparedRun.Failed(Failure(
                     OperationOutcome.InternalError, "replay.internal", OperationDiagnosticSeverity.Error,
                     "Replay could not be completed because of an internal failure."));
-            }
-            finally
-            {
-                routeCancellation?.Dispose();
             }
         }
 
@@ -234,25 +229,23 @@ namespace XMAT.Operations.Replay
                 return prepared.Failure;
             }
 
-            CancellationTokenSource routeCancellation = null;
             CancellationToken runToken = cancellationToken;
             context ??= OperationContext.None;
-            ReplayClientCredential credential = null;
             try
             {
-                routeCancellation = LinkManagedRoute(prepared.Options?.EffectiveTransport, cancellationToken);
+                using CancellationTokenSource routeCancellation =
+                    LinkManagedRoute(prepared.Options?.EffectiveTransport, cancellationToken);
                 runToken = routeCancellation?.Token ?? cancellationToken;
                 runToken.ThrowIfCancellationRequested();
                 ReplayOptions options = prepared.Options;
                 // Only after every check and consent: the client certificate, looked up and its key checked, before any
                 // sender exists. The run owns it until it ends, after its sender was disposed.
                 ReplayClientCertificate certificate = options.EffectiveTransport.ClientCertificate;
-                if (certificate != null)
-                {
-                    credential = await Task.Run(
+                using ReplayClientCredential credential = certificate == null
+                    ? null
+                    : await Task.Run(
                         () => Resolve(certificate, options.AllowClientCertificate, runToken),
                         CancellationToken.None).ConfigureAwait(false);
-                }
 
                 Prepared plan = prepared.Plan;
                 IReadOnlyList<ReplayItemResult> items = await RunAsync(
@@ -283,11 +276,6 @@ namespace XMAT.Operations.Replay
                     "replay.internal",
                     OperationDiagnosticSeverity.Error,
                     "Replay could not be completed because of an internal failure.");
-            }
-            finally
-            {
-                credential?.Dispose();
-                routeCancellation?.Dispose();
             }
         }
 

@@ -227,9 +227,8 @@ namespace XMAT.WebServiceCapture.Models
             {
                 using var validator = new HttpResponseMessage();
                 validator.Content = new ByteArrayContent(Array.Empty<byte>());
-                foreach (string line in (headers ?? string.Empty).Replace("\r\n", "\n").Split('\n'))
+                foreach (string line in (headers ?? string.Empty).Replace("\r\n", "\n").Split('\n').Where(line => line.Length != 0))
                 {
-                    if (line.Length == 0) continue;
                     int colon = line.IndexOf(':');
                     if (colon <= 0 || line.Contains('\r'))
                         throw new ArgumentException("Each header must be a name and value on one line.", nameof(headers));
@@ -578,16 +577,7 @@ namespace XMAT.WebServiceCapture.Models
             }
         }
 
-        public int ActiveRuleCount
-        {
-            get
-            {
-                int count = 0;
-                foreach (AutoResponderRule rule in _matchSnapshot.Rules)
-                    if (rule.Enabled) count++;
-                return count;
-            }
-        }
+        public int ActiveRuleCount => _matchSnapshot.Rules.Count(rule => rule.Enabled);
 
         // Consistent lock-free snapshot for matching.
         internal AutoResponderRuleSet Published(out bool enabled)
@@ -656,7 +646,8 @@ namespace XMAT.WebServiceCapture.Models
             ArgumentNullException.ThrowIfNull(newRule);
             lock (_gate)
             {
-                int index = oldRule == null ? -1 : Array.IndexOf(_rules, oldRule);
+                if (oldRule is null) throw new ArgumentException("The selected rule no longer exists.", nameof(oldRule));
+                int index = Array.IndexOf(_rules, oldRule);
                 if (index < 0) throw new ArgumentException("The selected rule no longer exists.", nameof(oldRule));
                 if (oldRule.Id != newRule.Id)
                     throw new ArgumentException("A replacement rule must preserve the existing rule ID.", nameof(newRule));
@@ -708,9 +699,8 @@ namespace XMAT.WebServiceCapture.Models
             lock (_gate)
             {
                 var indexes = new SortedSet<int>();
-                foreach (AutoResponderRule rule in given)
+                foreach (int index in given.Select(rule => rule == null ? -1 : Array.IndexOf(_rules, rule)))
                 {
-                    int index = rule == null ? -1 : Array.IndexOf(_rules, rule);
                     if (index < 0) throw new ArgumentException("A selected rule no longer exists.", nameof(rules));
                     indexes.Add(index);
                 }
@@ -818,7 +808,7 @@ namespace XMAT.WebServiceCapture.Models
                      !Enum.TryParse(entry.MatchMode, ignoreCase: false, out mode) || !Enum.IsDefined(mode) ||
                      !entry.Enabled.HasValue))
                     throw new ArgumentException("The rule file contains an invalid rule identity, match mode or enabled state.", nameof(json));
-                if (file.Version >= 2) enabled = entry.Enabled.Value;
+                if (file.Version >= 2 && entry.Enabled is bool recordedEnabled) enabled = recordedEnabled;
                 if (!ids.Add(id))
                     throw new ArgumentException("The rule file contains duplicate rule IDs.", nameof(json));
                 AutoResponderAction action = AutoResponderAction.Respond;
@@ -952,7 +942,7 @@ namespace XMAT.WebServiceCapture.Models
                     {
                         UpdateItems(ref failure, ref itemsFailed);
                         try { RaisePendingChange(); }
-                        catch (Exception ex) { failure ??= ExceptionDispatchInfo.Capture(ex); }
+                        catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex)) { failure ??= ExceptionDispatchInfo.Capture(ex); }
                         lock (_gate)
                         {
                             shown = _itemsVersion == _version && !_changePending;
@@ -994,7 +984,7 @@ namespace XMAT.WebServiceCapture.Models
                     if (replace) _items.ReplaceAll(target);
                     else ShowRules(target);
                 }
-                catch (Exception ex)
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
                 {
                     itemsFailed = true;
                     failure ??= ExceptionDispatchInfo.Capture(ex);
@@ -1008,7 +998,7 @@ namespace XMAT.WebServiceCapture.Models
                     if (!replace || !ReferenceEquals(latest, target))
                     {
                         try { _items.ReplaceAll(latest); }
-                        catch (Exception) { /* The first failure is the one thrown. */ }
+                        catch (Exception resetFailure) when (!ExceptionUtilities.IsFatal(resetFailure)) { /* The first failure is the one thrown. */ }
                     }
                 }
                 lock (_gate) _itemsVersion = version;

@@ -343,7 +343,7 @@ namespace XMAT.WebServiceCapture
             _dragStart = e.GetPosition(ConnectionList);
             DataGridCell cell = row == null ? null : CellOf(source);
             if (cell != null && ReferenceEquals(ItemsControl.ContainerFromElement(ConnectionList, cell), pressed) &&
-                pressed.IsSelected && ConnectionList.SelectedItems.Count > 1 &&
+                pressed is { IsSelected: true } && ConnectionList.SelectedItems.Count > 1 &&
                 Keyboard.Modifiers == ModifierKeys.None && e.ClickCount < 2 &&
                 Mouse.Capture(ConnectionList, CaptureMode.SubTree))
             {

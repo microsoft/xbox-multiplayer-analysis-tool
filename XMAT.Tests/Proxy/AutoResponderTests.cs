@@ -544,7 +544,7 @@ namespace XMAT.Tests.Proxy
                     Assert.True(start.SignalAndWait(TimeSpan.FromSeconds(10)));
                     for (int index = 0; index < 32; index++) rules.Add(ExactRule($"/{writer}/{index}"));
                 }
-                catch (Exception ex) { Interlocked.CompareExchange(ref failure, ExceptionDispatchInfo.Capture(ex), null); }
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex)) { Interlocked.CompareExchange(ref failure, ExceptionDispatchInfo.Capture(ex), null); }
             })
             { IsBackground = true }).ToArray();
 
@@ -936,7 +936,7 @@ namespace XMAT.Tests.Proxy
             var thread = new Thread(() =>
             {
                 try { value = read(); }
-                catch (Exception ex) { failure = ExceptionDispatchInfo.Capture(ex); }
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex)) { failure = ExceptionDispatchInfo.Capture(ex); }
             })
             { IsBackground = true };
             thread.Start();
@@ -1446,7 +1446,7 @@ namespace XMAT.Tests.Proxy
             await stream.WriteAsync(request);
             await stream.FlushAsync();
 
-            var response = new MemoryStream();
+            using var response = new MemoryStream();
             var buffer = new byte[1024];
             bool reset = false;
             try

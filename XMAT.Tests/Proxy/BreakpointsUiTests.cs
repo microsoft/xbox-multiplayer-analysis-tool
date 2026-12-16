@@ -778,8 +778,7 @@ namespace XMAT.Tests.Proxy
                 BreakpointsView view = Show(window, capture).View;
                 BreakpointsPresenter presenter = view.Presenter;
                 var host = (Panel)view.Parent;
-                var first = new TestRun(capture, BreakpointStage.Request);
-                try
+                using (var first = new TestRun(capture, BreakpointStage.Request))
                 {
                     Task<BreakpointWaitStatus> waiting = first.Pause(1);
                     Assert.Equal(new[] { 1, 1, 1, 1 }, Handlers(presenter));
@@ -815,10 +814,6 @@ namespace XMAT.Tests.Proxy
                     Assert.Equal(new[] { 7 }, view.PauseGrid.Items.Cast<BreakpointPauseRow>().Select(row => row.RequestNumber));
                     Assert.Equal("Breakpoints (1 paused)", presenter.HeaderText);
                     Assert.Equal(Text("BREAKPOINTS_STATUS_ARMED_REQUEST", Url, Endpoint), view.StatusText.Text);
-                }
-                finally
-                {
-                    first.Dispose();
                 }
             });
         }

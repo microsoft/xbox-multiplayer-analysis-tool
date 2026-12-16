@@ -30,7 +30,7 @@ namespace XMAT.Tests
                 using var database = CaptureInvestigationTestData.WebDatabase();
                 CaptureInvestigationTestData.AddWeb(database, 1, host: "127.0.0.1");
                 var model = new CaptureAppModel { ActiveDatabase = database };
-                var policy = new AgentAccessPolicyService(new(Path.Combine(directory.Root, "policy.json")));
+                var policy = new AgentAccessPolicyService(new(Path.Join(directory.Root, "policy.json")));
                 model.ConfigureAgentPolicy(policy, headless);
                 var host = model.AgentAccess;
                 var origin = Complete(LoopbackOrigin.StartAsync());
