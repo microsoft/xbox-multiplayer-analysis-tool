@@ -216,7 +216,13 @@ namespace XMAT.Operations.Capabilities
                 "capture.break-mock-response", "Pause an exact loopback mock response", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL",
                 operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
-                gui: BreakpointEntryPoints()),
+                gui: BreakpointEntryPoints()) with
+                {
+                    AdditionalCliRoutes =
+                    [
+                        "capture --port N --duration-seconds N --out FILE --rules RULES_FILE --break-mock-response URL",
+                    ],
+                },
             Capability.Supported(
                 "capture.break-origin-response", "Pause an exact loopback buffered origin response", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --break-origin-response URL",
@@ -319,7 +325,31 @@ namespace XMAT.Operations.Capabilities
                     Click(AutoResponderXaml, "CapturedResponse_Click"),
                     Click(AutoResponderXaml, "Save_Click"),
                     Click(AutoResponderXaml, "Load_Click"),
-                }),
+                }) with
+                {
+                    AdditionalCliRoutes =
+                    [
+                        "capture --port N --duration-seconds N --out FILE --rules RULES_FILE",
+                    ],
+                },
+            Capability.Supported(
+                "autoresponder.rules.farx",
+                "Import and export Fiddler AutoResponder FARX files without activating rules",
+                "S11",
+                cli: "autoresponder import INPUT.farx [--out FILE.json --include-sensitive]",
+                operation: "XMAT.Operations.AutoResponder.AutoResponderFarxOperation",
+                gui:
+                [
+                    Click(AutoResponderXaml, "Save_Click"),
+                    Click(AutoResponderXaml, "Load_Click"),
+                ]) with
+                {
+                    AdditionalCliRoutes =
+                    [
+                        "autoresponder export RULES_FILE [--out FILE.farx --include-sensitive]",
+                        "autoresponder export --rules RULES_FILE [--out FILE.farx --include-sensitive]",
+                    ],
+                },
             Capability.Supported(
                 "autoresponder.rules.import-saz", "Create disabled response rules from captured sessions or a SAZ archive", "S10",
                 cli: "autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]",
@@ -341,6 +371,9 @@ namespace XMAT.Operations.Capabilities
                    {
                        "autoresponder test RULES_FILE --url URL [--method METHOD]",
                        "autoresponder test RULES_FILE --saz INPUT.saz",
+                       "autoresponder validate --rules RULES_FILE",
+                       "autoresponder test --rules RULES_FILE --url URL [--method METHOD]",
+                       "autoresponder test --rules RULES_FILE --saz INPUT.saz",
                    },
                 },
             // The lists last only for the session, but they change what the proxy captures, so they are not

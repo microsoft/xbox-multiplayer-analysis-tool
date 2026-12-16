@@ -196,6 +196,15 @@ namespace XMAT.Operations.Replay
                     case "totals":
                         state.Totals = ReadTotals(ref reader);
                         break;
+                    case "version":
+                        state.HasRuleFileVersion = reader.TokenType == JsonTokenType.Number &&
+                            reader.TryGetInt32(out int version) && version is >= 1 and <= 4;
+                        reader.Skip();
+                        break;
+                    case "rules":
+                        state.HasRuleArray = reader.TokenType == JsonTokenType.StartArray;
+                        reader.Skip();
+                        break;
                     default:
                         reader.Skip();
                         break;
@@ -597,6 +606,10 @@ namespace XMAT.Operations.Replay
 
         private static ReplaySummaryDocument Normalize(SummaryState state, CancellationToken cancellationToken)
         {
+            if (!state.HasSchema && state.HasRuleFileVersion && state.HasRuleArray)
+            {
+                throw new ReplaySummaryException(ReplaySummaryFailure.Unsupported);
+            }
             // verify:false conflicts with verifyDiff:true; compose has no captured baseline.
             if (!state.HasSchema || state.Command == null || !state.HasReplays || state.Totals == null ||
                 (state.VerifyDiff == true && state.Verify == false) ||
@@ -849,6 +862,10 @@ namespace XMAT.Operations.Replay
             internal long MaximumRetainedBytes { get; } = maximumRetainedBytes;
 
             internal bool HasSchema { get; set; }
+
+            internal bool HasRuleFileVersion { get; set; }
+
+            internal bool HasRuleArray { get; set; }
 
             internal string Command { get; set; }
 

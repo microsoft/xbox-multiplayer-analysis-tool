@@ -18,6 +18,7 @@ using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.AspNetCore.WebUtilities;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.AutoResponder;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -25,6 +26,7 @@ namespace XMAT.WebServiceCapture.Models
 {
     public enum AutoResponderScenario { Throttled, Unauthorized, Unavailable, Delayed }
     public enum AutoResponderMatchMode { LegacyGlob, Exact, Contains, Not, Regex }
+    public enum AutoResponderMatchComparison { Native, Ordinal, OrdinalIgnoreCase }
     public enum AutoResponderAction { Respond, Drop, Reset }
 
     internal readonly record struct AutoResponderDecision(AutoResponderRule Rule, bool LocalMiss, int? MatchedRuleIndex = null)
@@ -52,16 +54,22 @@ namespace XMAT.WebServiceCapture.Models
     {
         private readonly Regex _pattern;
         private readonly AutoResponderMatchMode _mode;
+        private readonly AutoResponderMatchComparison _comparison;
 
         internal string Pattern { get; }
         internal string Method { get; }
 
-        internal AutoResponderMatcher(string pattern, string method, AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob)
+        internal AutoResponderMatcher(
+            string pattern,
+            string method,
+            AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob,
+            AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native)
         {
-            ValidateArguments(pattern, method, mode);
-            Pattern = pattern.Trim();
+            ValidateArguments(pattern, method, mode, comparison);
+            Pattern = comparison == AutoResponderMatchComparison.Native ? pattern.Trim() : pattern;
             Method = method;
             _mode = mode;
+            _comparison = comparison;
             if (mode == AutoResponderMatchMode.Contains || mode == AutoResponderMatchMode.Not) return;
             if (mode == AutoResponderMatchMode.Exact)
             {
@@ -70,7 +78,7 @@ namespace XMAT.WebServiceCapture.Models
                     string.IsNullOrEmpty(exactUrl.Host) || !string.IsNullOrEmpty(exactUrl.UserInfo) ||
                     !string.IsNullOrEmpty(exactUrl.Fragment))
                     throw new ArgumentException("Enter an absolute HTTP or HTTPS URL without user information or a fragment.", nameof(pattern));
-                Pattern = exactUrl.AbsoluteUri;
+                if (comparison == AutoResponderMatchComparison.Native) Pattern = exactUrl.AbsoluteUri;
                 return;
             }
             if (mode == AutoResponderMatchMode.Regex)
@@ -86,9 +94,16 @@ namespace XMAT.WebServiceCapture.Models
                 return;
             }
 
-            int authorityEnd = Pattern.IndexOfAny(new[] { '/', '?', '#' }, Pattern.IndexOf("://", StringComparison.Ordinal) + 3);
-            string authority = authorityEnd < 0 ? Pattern : Pattern[..authorityEnd];
-            string path = authorityEnd < 0 ? string.Empty : Pattern[authorityEnd..];
+            _pattern = new Regex(CompileLegacyGlobRegex(Pattern),
+                RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+        }
+
+        internal static string CompileLegacyGlobRegex(string pattern)
+        {
+            int authorityEnd = pattern.IndexOfAny(new[] { '/', '?', '#' },
+                pattern.IndexOf("://", StringComparison.Ordinal) + 3);
+            string authority = authorityEnd < 0 ? pattern : pattern[..authorityEnd];
+            string path = authorityEnd < 0 ? string.Empty : pattern[authorityEnd..];
             if (path.StartsWith('?') || path.StartsWith('#')) path = "/" + path;
             if (!authority.Contains('*'))
             {
@@ -109,12 +124,15 @@ namespace XMAT.WebServiceCapture.Models
                     authority = authority[..portSeparator];
             }
             if (path.Length == 0) path = "/";
-            _pattern = new Regex("^(?i:" + Regex.Escape(authority).Replace("\\*", "[^/?#]*") + ")" +
-                Regex.Escape(path).Replace("\\*", ".*") + "$",
-                RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+            return "^(?i:" + Regex.Escape(authority).Replace("\\*", "[^/?#]*") + ")" +
+                Regex.Escape(path).Replace("\\*", ".*") + "$";
         }
 
-        internal static void ValidateArguments(string pattern, string method, AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob)
+        internal static void ValidateArguments(
+            string pattern,
+            string method,
+            AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob,
+            AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native)
         {
             int maximumPatternLength = mode == AutoResponderMatchMode.Regex ? 512 : 2048;
             if (string.IsNullOrWhiteSpace(pattern) || pattern.Length > maximumPatternLength ||
@@ -125,6 +143,12 @@ namespace XMAT.WebServiceCapture.Models
                 throw new ArgumentException("Enter a non-empty supported URL pattern within the length limit.", nameof(pattern));
             if (!Enum.IsDefined(mode))
                 throw new ArgumentException("The match mode is not supported.", nameof(mode));
+            if (!Enum.IsDefined(comparison) ||
+                (mode is AutoResponderMatchMode.LegacyGlob or AutoResponderMatchMode.Regex) &&
+                comparison != AutoResponderMatchComparison.Native ||
+                mode == AutoResponderMatchMode.Exact &&
+                comparison == AutoResponderMatchComparison.OrdinalIgnoreCase)
+                throw new ArgumentException("The match comparison is not supported.", nameof(comparison));
             if (string.IsNullOrWhiteSpace(method))
                 throw new ArgumentException("Enter an HTTP method or *.", nameof(method));
             if (method != "*")
@@ -148,8 +172,14 @@ namespace XMAT.WebServiceCapture.Models
             return _mode switch
             {
                 AutoResponderMatchMode.Exact => string.Equals(Pattern, absoluteUrl, StringComparison.Ordinal),
-                AutoResponderMatchMode.Contains => absoluteUrl.Contains(Pattern, StringComparison.Ordinal),
-                AutoResponderMatchMode.Not => !absoluteUrl.Contains(Pattern, StringComparison.Ordinal),
+                AutoResponderMatchMode.Contains => absoluteUrl.Contains(Pattern,
+                    _comparison == AutoResponderMatchComparison.OrdinalIgnoreCase
+                        ? StringComparison.OrdinalIgnoreCase
+                        : StringComparison.Ordinal),
+                AutoResponderMatchMode.Not => !absoluteUrl.Contains(Pattern,
+                    _comparison == AutoResponderMatchComparison.OrdinalIgnoreCase
+                        ? StringComparison.OrdinalIgnoreCase
+                        : StringComparison.Ordinal),
                 _ => _pattern.IsMatch(absoluteUrl),
             };
         }
@@ -166,6 +196,7 @@ namespace XMAT.WebServiceCapture.Models
         public Guid Id { get; }
         public bool Enabled { get; }
         public AutoResponderMatchMode MatchMode { get; }
+        public AutoResponderMatchComparison MatchComparison { get; }
         public int Status { get; }
         public string HeadersText { get; }
         public string BodyText { get; }
@@ -184,10 +215,11 @@ namespace XMAT.WebServiceCapture.Models
             AutoResponderMatchMode matchMode = AutoResponderMatchMode.LegacyGlob,
             bool enabled = true,
             Guid? id = null,
-            AutoResponderAction action = AutoResponderAction.Respond)
+            AutoResponderAction action = AutoResponderAction.Respond,
+            AutoResponderMatchComparison matchComparison = AutoResponderMatchComparison.Native)
         {
             // Legacy validation order is observable.
-            AutoResponderMatcher.ValidateArguments(pattern, method, matchMode);
+            AutoResponderMatcher.ValidateArguments(pattern, method, matchMode, matchComparison);
             if (!Enum.IsDefined(action))
                 throw new ArgumentException("The response action is not supported.", nameof(action));
             if (action == AutoResponderAction.Respond)
@@ -247,11 +279,12 @@ namespace XMAT.WebServiceCapture.Models
             }
 
             _headers = parsedHeaders.ToArray();
-            _matcher = new AutoResponderMatcher(pattern, method, matchMode);
+            _matcher = new AutoResponderMatcher(pattern, method, matchMode, matchComparison);
             Pattern = _matcher.Pattern;
             Method = _matcher.Method;
             Enabled = enabled;
             MatchMode = matchMode;
+            MatchComparison = matchComparison;
             Status = status;
             HeadersText = headers ?? string.Empty;
             BodyText = body ?? string.Empty;
@@ -271,6 +304,7 @@ namespace XMAT.WebServiceCapture.Models
             Id = rule.Id;
             Enabled = enabled;
             MatchMode = rule.MatchMode;
+            MatchComparison = rule.MatchComparison;
             Status = rule.Status;
             HeadersText = rule.HeadersText;
             BodyText = rule.BodyText;
@@ -413,6 +447,8 @@ namespace XMAT.WebServiceCapture.Models
             }
             if (Status != 204 && Status != 304)
                 response.ContentHeaders["Content-Length"] = _body.Length.ToString(CultureInfo.InvariantCulture);
+            if (string.Equals(request.Method, "HEAD", StringComparison.OrdinalIgnoreCase))
+                response.BodyBytes = Array.Empty<byte>();
             return response;
         }
 
@@ -436,14 +472,25 @@ namespace XMAT.WebServiceCapture.Models
         private readonly AutoResponderRule[] _rules;
         public IReadOnlyList<AutoResponderRule> Rules { get; }
         internal bool LocalNotFound { get; }
-        internal AutoResponderRuleSet(AutoResponderRule[] rules, bool localNotFound = false)
+        internal AutoResponderFarxPreservation Farx { get; }
+        internal bool HasEnabledUnresolved => Farx?.HasEnabledUnresolved == true;
+        internal AutoResponderRuleSet(
+            AutoResponderRule[] rules,
+            bool localNotFound = false,
+            AutoResponderFarxPreservation farx = null)
         {
             _rules = rules;
             Rules = Array.AsReadOnly(rules);
             LocalNotFound = localNotFound;
+            Farx = farx;
         }
 
         internal bool Shares(AutoResponderRule[] rules) => ReferenceEquals(_rules, rules);
+
+        internal AutoResponderRuleSet WithFarxReviewed() =>
+            Farx == null || Farx.Reviewed
+                ? this
+                : new AutoResponderRuleSet(_rules, LocalNotFound, Farx.WithReviewed());
     }
 
     // Changes publish an immutable snapshot under _gate; Items and listeners update later on the owning context.
@@ -500,8 +547,13 @@ namespace XMAT.WebServiceCapture.Models
             string MatchMode = null,
             bool? Enabled = null,
             string RedirectPath = null,
-            string Action = null);
-        private sealed record RuleFile(int Version, RuleData[] Rules, string Unmatched = null);
+            string Action = null,
+            string MatchComparison = null);
+        private sealed record RuleFile(
+            int Version,
+            RuleData[] Rules,
+            string Unmatched = null,
+            AutoResponderFarxFileData Farx = null);
         private const int MaximumFileBytes = 4 * 1024 * 1024;
         private static readonly JsonSerializerOptions FileOptions = new()
         {
@@ -511,7 +563,11 @@ namespace XMAT.WebServiceCapture.Models
         };
 
         // Matching reads one consistent published snapshot.
-        private sealed record Snapshot(AutoResponderRule[] Rules, bool LocalNotFound, bool Enabled);
+        private sealed record Snapshot(
+            AutoResponderRule[] Rules,
+            bool LocalNotFound,
+            bool Enabled,
+            AutoResponderFarxPreservation Farx = null);
 
         private readonly object _gate = new();
         private readonly RuleCollection _items = new();
@@ -521,6 +577,7 @@ namespace XMAT.WebServiceCapture.Models
         private volatile Snapshot _matchSnapshot = new(Array.Empty<AutoResponderRule>(), false, true);
         // Guarded by _gate, as is everything below except _notifying.
         private AutoResponderRule[] _rules = Array.Empty<AutoResponderRule>();
+        private AutoResponderFarxPreservation _farx;
         private bool _localNotFound;
         private bool _enabled = true;
         // Imports advance _resetVersion so Items uses one Reset rather than intermediate edits.
@@ -584,13 +641,14 @@ namespace XMAT.WebServiceCapture.Models
         {
             Snapshot snapshot = _matchSnapshot;
             enabled = snapshot.Enabled;
-            return new AutoResponderRuleSet(snapshot.Rules, snapshot.LocalNotFound);
+            return new AutoResponderRuleSet(snapshot.Rules, snapshot.LocalNotFound, snapshot.Farx);
         }
 
         internal bool IsCurrent(AutoResponderRuleSet set)
         {
             Snapshot snapshot = _matchSnapshot;
-            return set != null && set.Shares(snapshot.Rules) && set.LocalNotFound == snapshot.LocalNotFound;
+            return set != null && set.Shares(snapshot.Rules) && set.LocalNotFound == snapshot.LocalNotFound &&
+                ReferenceEquals(set.Farx, snapshot.Farx);
         }
 
         public void Add(AutoResponderRule rule)
@@ -611,7 +669,9 @@ namespace XMAT.WebServiceCapture.Models
             if (added.Length == 0) return;
             lock (_gate)
             {
-                if (added.Length > MaximumRules - _rules.Length)
+                int opaque = _farx?.Entries.Count(entry =>
+                    entry.Disposition == AutoResponderFarxDisposition.Unsupported) ?? 0;
+                if (added.Length > MaximumRules - _rules.Length - opaque)
                     throw new ArgumentException("At most 128 rules are supported.", nameof(rules));
                 foreach (AutoResponderRule rule in _rules)
                     if (ids.Contains(rule.Id))
@@ -729,11 +789,11 @@ namespace XMAT.WebServiceCapture.Models
         public string Export()
         {
             AutoResponderRuleSet rules;
-            lock (_gate) rules = new AutoResponderRuleSet(_rules, _localNotFound);
+            lock (_gate) rules = new AutoResponderRuleSet(_rules, _localNotFound, _farx);
             return Serialize(rules) ?? throw new ArgumentException("The rule file exceeds 4 MiB.");
         }
 
-        // Version 3 output is bounded by the shared 4 MiB read limit.
+        // Version 4 output is bounded by the shared 4 MiB read limit.
         internal static string Serialize(AutoResponderRuleSet rules)
         {
             ArgumentNullException.ThrowIfNull(rules);
@@ -761,8 +821,8 @@ namespace XMAT.WebServiceCapture.Models
                 Append("\"");
             }
             Append(rules.LocalNotFound
-                ? "{\n  \"version\": 3,\n  \"unmatched\": \"local404\",\n  \"rules\": ["
-                : "{\n  \"version\": 3,\n  \"rules\": [");
+                ? "{\n  \"version\": 4,\n  \"unmatched\": \"local404\",\n  \"rules\": ["
+                : "{\n  \"version\": 4,\n  \"rules\": [");
             for (int i = 0; fits && i < rules.Rules.Count; i++)
             {
                 AutoResponderRule rule = rules.Rules[i];
@@ -776,11 +836,58 @@ namespace XMAT.WebServiceCapture.Models
                 Append(",\n      \"bodyIsBase64\": "); Append(rule.BodyIsBase64 ? "true" : "false");
                 Append(",\n      \"id\": "); AppendString(rule.Id.ToString("D"));
                 Append(",\n      \"matchMode\": "); AppendString(rule.MatchMode.ToString());
+                Append(",\n      \"matchComparison\": "); AppendString(rule.MatchComparison.ToString());
                 Append(",\n      \"enabled\": "); Append(rule.Enabled ? "true" : "false");
                 Append(",\n      \"action\": "); AppendString(rule.Action.ToString());
                 Append("\n    }");
             }
-            Append(rules.Rules.Count == 0 ? "]\n}" : "\n  ]\n}");
+            Append(rules.Rules.Count == 0 ? "]" : "\n  ]");
+            if (rules.Farx is AutoResponderFarxPreservation farx)
+            {
+                var ruleIds = rules.Rules.Select(rule => rule.Id).ToHashSet();
+                AutoResponderFarxSourceEntry[] farxEntries = farx.Entries.Where(entry =>
+                    entry.Disposition == AutoResponderFarxDisposition.Unsupported ||
+                    entry.RuleId is Guid ruleId && ruleIds.Contains(ruleId)).ToArray();
+                Append(",\n  \"farx\": {\n");
+                Append("    \"sourceEnabled\": "); Append(farx.SourceEnabled ? "true" : "false");
+                Append(",\n    \"acceptAllConnects\": "); Append(farx.AcceptAllConnects ? "true" : "false");
+                Append(",\n    \"fallthrough\": "); Append(farx.Fallthrough ? "true" : "false");
+                Append(",\n    \"useLatency\": "); Append(farx.UseLatency ? "true" : "false");
+                Append(",\n    \"reviewed\": "); Append(farx.Reviewed ? "true" : "false");
+                Append(",\n    \"fiddlerVersion\": "); AppendString(farx.FiddlerVersion);
+                Append(",\n    \"entries\": [");
+                for (int index = 0; fits && index < farxEntries.Length; index++)
+                {
+                    AutoResponderFarxSourceEntry entry = farxEntries[index];
+                    Append(index == 0 ? "\n      {\n" : ",\n      {\n");
+                    Append("        \"originalIndex\": ");
+                    Append(entry.OriginalIndex.ToString(CultureInfo.InvariantCulture));
+                    Append(",\n        \"disposition\": "); AppendString(entry.Disposition.ToString());
+                    Append(",\n        \"reasonCode\": "); AppendString(entry.ReasonCode);
+                    Append(",\n        \"ruleId\": ");
+                    if (entry.RuleId is Guid ruleId) AppendString(ruleId.ToString("D"));
+                    else Append("null");
+                    Append(",\n        \"fingerprint\": ");
+                    if (entry.Fingerprint != null) AppendString(entry.Fingerprint); else Append("null");
+                    Append(",\n        \"match\": "); AppendString(entry.Match);
+                    Append(",\n        \"action\": "); AppendString(entry.Action);
+                    Append(",\n        \"comment\": ");
+                    if (entry.Comment != null) AppendString(entry.Comment); else Append("null");
+                    Append(",\n        \"enabled\": ");
+                    if (entry.Enabled != null) AppendString(entry.Enabled); else Append("null");
+                    Append(",\n        \"latency\": ");
+                    if (entry.Latency != null) AppendString(entry.Latency); else Append("null");
+                    Append(",\n        \"headers\": ");
+                    if (entry.Headers != null) AppendString(entry.Headers); else Append("null");
+                    Append(",\n        \"body\": ");
+                    if (entry.Body != null) AppendString(entry.Body); else Append("null");
+                    Append(",\n        \"noteCode\": ");
+                    if (entry.NoteCode != null) AppendString(entry.NoteCode); else Append("null");
+                    Append("\n      }");
+                }
+                Append(farxEntries.Length == 0 ? "]\n  }" : "\n    ]\n  }");
+            }
+            Append("\n}");
             return fits ? json.ToString() : null;
         }
 
@@ -791,8 +898,10 @@ namespace XMAT.WebServiceCapture.Models
             RuleFile file;
             try { file = JsonSerializer.Deserialize<RuleFile>(json, FileOptions); }
             catch (JsonException ex) { throw new ArgumentException("The rule file is not valid JSON.", nameof(json), ex); }
-            if (file?.Version is not (1 or 2 or 3) || file.Rules == null || file.Rules.Length > MaximumRules)
+            if (file?.Version is not (1 or 2 or 3 or 4) || file.Rules == null || file.Rules.Length > MaximumRules)
                 throw new ArgumentException("The rule file has an unsupported version or too many rules.", nameof(json));
+            if ((file.Version < 4 && file.Farx != null) || (file.Version < 4 && file.Rules.Any(rule => rule?.MatchComparison != null)))
+                throw new ArgumentException("The rule file has fields from a newer version.", nameof(json));
             if ((file.Version == 1 && file.Unmatched != null) || file.Unmatched is not (null or "passthrough" or "local404"))
                 throw new ArgumentException("Unsupported unmatched request policy.", nameof(json));
             var rules = new List<AutoResponderRule>(file.Rules.Length);
@@ -802,6 +911,7 @@ namespace XMAT.WebServiceCapture.Models
                 if (entry == null) throw new ArgumentException("The rule file contains an empty rule.", nameof(json));
                 Guid id = Guid.NewGuid();
                 AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob;
+                AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native;
                 bool enabled = true;
                 if (file.Version >= 2 &&
                     (!Guid.TryParseExact(entry.Id, "D", out id) || id == Guid.Empty ||
@@ -809,11 +919,15 @@ namespace XMAT.WebServiceCapture.Models
                      !entry.Enabled.HasValue))
                     throw new ArgumentException("The rule file contains an invalid rule identity, match mode or enabled state.", nameof(json));
                 if (file.Version >= 2 && entry.Enabled is bool recordedEnabled) enabled = recordedEnabled;
+                if (file.Version >= 4 &&
+                    (!Enum.TryParse(entry.MatchComparison, ignoreCase: false, out comparison) ||
+                     !Enum.IsDefined(comparison)))
+                    throw new ArgumentException("The rule file contains an invalid match comparison.", nameof(json));
                 if (!ids.Add(id))
                     throw new ArgumentException("The rule file contains duplicate rule IDs.", nameof(json));
                 AutoResponderAction action = AutoResponderAction.Respond;
                 if ((file.Version < 3 && entry.Action != null) ||
-                    (file.Version == 3 &&
+                    (file.Version >= 3 &&
                      (!Enum.TryParse(entry.Action, ignoreCase: false, out action) || !Enum.IsDefined(action))))
                     throw new ArgumentException("The rule file contains an invalid response action.", nameof(json));
                 int status = entry.Status;
@@ -821,7 +935,7 @@ namespace XMAT.WebServiceCapture.Models
                 if (entry.RedirectPath is string path)
                 {
                     // This shorthand is client-side only: no proxy fetch, no substitution, no other origin.
-                    if (file.Version is not (2 or 3) || action != AutoResponderAction.Respond ||
+                    if (file.Version is not (2 or 3 or 4) || action != AutoResponderAction.Respond ||
                         status != 0 || !string.IsNullOrEmpty(headers) ||
                         !string.IsNullOrEmpty(entry.Body) || entry.BodyIsBase64 ||
                         path.Length is 0 or > 2048 || path[0] != '/' || path.StartsWith("//", StringComparison.Ordinal) ||
@@ -832,9 +946,12 @@ namespace XMAT.WebServiceCapture.Models
                     headers = "Location: " + path;
                 }
                 rules.Add(new AutoResponderRule(entry.Pattern, entry.Method, status, headers, entry.Body,
-                    entry.DelayMilliseconds, entry.BodyIsBase64, mode, enabled, id, action));
+                    entry.DelayMilliseconds, entry.BodyIsBase64, mode, enabled, id, action, comparison));
             }
-            return new AutoResponderRuleSet(rules.ToArray(), file.Unmatched == "local404");
+            AutoResponderFarxPreservation farx = file.Version == 4 && file.Farx != null
+                ? AutoResponderFarxPreservation.FromFileData(file.Farx, rules)
+                : null;
+            return new AutoResponderRuleSet(rules.ToArray(), file.Unmatched == "local404", farx);
         }
 
         public void ApplyImport(AutoResponderRuleSet staged) => ApplyImport(staged, turnOff: false);
@@ -855,6 +972,7 @@ namespace XMAT.WebServiceCapture.Models
             {
                 if (turnOff) _enabled = false;
                 _localNotFound = staged.LocalNotFound;
+                _farx = staged.Farx;
                 SetRules(rules, reset: true);
                 if (turnOff) _guardedImports.Add(guarded = _version);
             }
@@ -902,7 +1020,7 @@ namespace XMAT.WebServiceCapture.Models
 
         private void PublishMatchSnapshot()
         {
-            _matchSnapshot = new(_rules, _localNotFound, _enabled);
+            _matchSnapshot = new(_rules, _localNotFound, _enabled, _farx);
             _changePending = true;
         }
 

@@ -85,6 +85,16 @@ namespace XMAT.WebServiceCapture
         [TestSeam]
         internal Func<AutoResponderRuleSet, bool> FitsRuleFile { get; set; }
 
+        // Test seams.
+        [TestSeam]
+        internal Func<string, CancellationToken, OperationResult<AutoResponderFarxImportResult>> ReadFarxFile { get; set; }
+
+        [TestSeam]
+        internal Func<AutoResponderRuleSet, CancellationToken, AutoResponderFarxExportResult> PlanFarxExport { get; set; }
+
+        [TestSeam]
+        internal Func<string, string, bool> ConfirmFarxReview { get; set; }
+
         public AutoResponderView()
         {
             InitializeComponent();
@@ -264,7 +274,10 @@ namespace XMAT.WebServiceCapture
             }
         }
 
-        private AutoResponderRule ReadRule(Guid? id = null, bool enabled = true)
+        private AutoResponderRule ReadRule(
+            Guid? id = null,
+            bool enabled = true,
+            AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native)
         {
             AutoResponderAction action = SelectedAction;
             if (!int.TryParse(DelayBox.Text, NumberStyles.None, CultureInfo.InvariantCulture, out int delay))
@@ -282,7 +295,7 @@ namespace XMAT.WebServiceCapture
                 bodyIsBase64 = Base64Box.IsChecked == true;
             }
             return new AutoResponderRule(PatternBox.Text, MethodBox.Text.Trim(), status, headers, body, delay,
-                bodyIsBase64, SelectedMatchMode, enabled, id, action);
+                bodyIsBase64, SelectedMatchMode, enabled, id, action, comparison);
         }
 
         private void Add_Click(object sender, RoutedEventArgs e)
@@ -311,7 +324,10 @@ namespace XMAT.WebServiceCapture
 
             try
             {
-                AutoResponderRule updated = ReadRule(selected.Id, selected.Enabled);
+                AutoResponderRule updated = ReadRule(selected.Id, selected.Enabled,
+                    selected.MatchMode == SelectedMatchMode
+                        ? selected.MatchComparison
+                        : AutoResponderMatchComparison.Native);
                 KeepingSelection(() => rules.Replace(selected, updated));
                 NoticeText.Text = string.Empty;
             }
@@ -527,17 +543,53 @@ namespace XMAT.WebServiceCapture
             UpdateButtons();
             try
             {
-                byte[] content = await Task.Run(() =>
-                    AutoResponderRules.Serialize(frozen) is string json ? Encoding.UTF8.GetBytes(json) : null);
-                if (context.IsCancellationRequested) return;
-                if (content == null)
-                {
-                    Notice(Text("AUTORESPONDER_SAVE_TOO_LARGE"));
-                    return;
-                }
-
                 string path = (ChooseSaveFile ?? ChooseRuleFileToSave)();
                 if (string.IsNullOrEmpty(path) || context.IsCancellationRequested) return;
+                bool farx = Path.GetExtension(path).Equals(".farx", StringComparison.OrdinalIgnoreCase);
+                byte[] content;
+                if (farx)
+                {
+                    Func<AutoResponderRuleSet, CancellationToken, AutoResponderFarxExportResult> plan =
+                        PlanFarxExport ?? AutoResponderFarxOperation.Export;
+                    AutoResponderFarxExportResult export;
+                    try
+                    {
+                        export = await Task.Run(() => plan(frozen, context));
+                    }
+                    catch (OperationCanceledException) when (context.IsCancellationRequested)
+                    {
+                        return;
+                    }
+                    if (context.IsCancellationRequested) return;
+                    string review = FarxReviewText(export.Entries, frozen.HasEnabledUnresolved, exporting: true);
+                    if (!export.CanPublish || export.Content == null)
+                    {
+                        Notice(review + " " + Text(export.FailureCode == "farx.output-limit"
+                            ? "AUTORESPONDER_SAVE_TOO_LARGE"
+                            : "AUTORESPONDER_FARX_EXPORT_BLOCKED"));
+                        return;
+                    }
+                    bool reviewed = ConfirmFarx(review, Text("AUTORESPONDER_FARX_EXPORT_ACTION"));
+                    if (context.IsCancellationRequested) return;
+                    if (!reviewed)
+                    {
+                        Notice(Text("AUTORESPONDER_SAVE_CANCELLED"));
+                        return;
+                    }
+                    content = export.Content;
+                }
+                else
+                {
+                    content = await Task.Run(() =>
+                        AutoResponderRules.Serialize(frozen) is string json ? Encoding.UTF8.GetBytes(json) : null);
+                    if (context.IsCancellationRequested) return;
+                    if (content == null)
+                    {
+                        Notice(Text("AUTORESPONDER_SAVE_TOO_LARGE"));
+                        return;
+                    }
+                }
+
                 string name = UntrustedText.Show(Path.GetFileName(path), MaxShownFileNameChars);
                 bool consented = (ConfirmSave ?? AskToSave)(Text("AUTORESPONDER_SAVE_WARNING", name), Text("AUTORESPONDER_SAVE_ACTION"));
                 if (context.IsCancellationRequested) return;
@@ -577,7 +629,7 @@ namespace XMAT.WebServiceCapture
         {
             var dialog = new SaveFileDialog
             {
-                Filter = "JSON (*.json)|*.json",
+                Filter = "XMAT rules (*.json)|*.json|Fiddler AutoResponder (*.farx)|*.farx",
                 FileName = "xmat-rules.json",
                 DefaultExt = "json",
                 AddExtension = true,
@@ -611,14 +663,25 @@ namespace XMAT.WebServiceCapture
             string path = (ChooseLoadFile ?? ChooseRuleFile)();
             if (string.IsNullOrEmpty(path) || context.IsCancellationRequested || !IsEnabled) return;
 
-            Func<string, CancellationToken, OperationResult<AutoResponderRuleSet>> read =
-                ReadRuleFile ?? AutoResponderRuleFileReader.Read;
-            OperationResult<AutoResponderRuleSet> loaded;
+            bool farx = Path.GetExtension(path).Equals(".farx", StringComparison.OrdinalIgnoreCase);
+            OperationResult<AutoResponderRuleSet> loaded = null;
+            OperationResult<AutoResponderFarxImportResult> farxLoaded = null;
             _loading = true;
             UpdateButtons();
             try
             {
-                loaded = await Task.Run(() => read(path, context));
+                if (farx)
+                {
+                    Func<string, CancellationToken, OperationResult<AutoResponderFarxImportResult>> read =
+                        ReadFarxFile ?? AutoResponderFarxOperation.ImportFile;
+                    farxLoaded = await Task.Run(() => read(path, context));
+                }
+                else
+                {
+                    Func<string, CancellationToken, OperationResult<AutoResponderRuleSet>> read =
+                        ReadRuleFile ?? AutoResponderRuleFileReader.Read;
+                    loaded = await Task.Run(() => read(path, context));
+                }
             }
             finally
             {
@@ -627,31 +690,64 @@ namespace XMAT.WebServiceCapture
             }
 
             if (context.IsCancellationRequested || !IsEnabled) return;
-            if (!loaded.Succeeded)
+            if (farx && !farxLoaded.Succeeded || !farx && !loaded.Succeeded)
             {
-                Notice(Text(loaded.Diagnostics.Any(diagnostic => diagnostic.Code == "autoresponder.rules.invalid")
+                IReadOnlyList<OperationDiagnostic> diagnostics = farx
+                    ? farxLoaded.Diagnostics
+                    : loaded.Diagnostics;
+                Notice(Text(diagnostics.Any(diagnostic => diagnostic.Code is
+                    "autoresponder.rules.invalid" or "autoresponder.farx.invalid")
                     ? "AUTORESPONDER_LOAD_INVALID"
                     : "AUTORESPONDER_LOAD_UNREADABLE"));
                 return;
             }
 
-            AutoResponderRuleSet staged = loaded.Value;
+            AutoResponderRuleSet staged = farx ? farxLoaded.Value.Rules : loaded.Value;
+            IReadOnlyList<AutoResponderFarxEntryReport> farxEntries = farx
+                ? farxLoaded.Value.Entries
+                : staged.Farx is { Reviewed: false } preservation
+                    ? preservation.Entries.Select(entry =>
+                        new AutoResponderFarxEntryReport(
+                            entry.OriginalIndex, entry.Disposition, entry.ReasonCode, entry.NoteCode)).ToArray()
+                    : null;
             string question = (staged.Rules.Count == 0
                 ? Text("AUTORESPONDER_LOAD_QUESTION_NONE")
                 : Counted("AUTORESPONDER_LOAD_QUESTION", staged.Rules.Count)) +
                 (staged.LocalNotFound ? " " + Text("AUTORESPONDER_LOAD_404") : string.Empty);
-            if (!Confirm(question, Text("AUTORESPONDER_LOAD_ACTION")) || context.IsCancellationRequested || !IsEnabled)
+            if (farxEntries != null)
+            {
+                question = FarxReviewText(farxEntries, staged.HasEnabledUnresolved, exporting: false) +
+                    " " + question;
+                if (!ConfirmFarx(question, Text("AUTORESPONDER_FARX_IMPORT_ACTION")) ||
+                    context.IsCancellationRequested || !IsEnabled)
+                    return;
+                staged = staged.WithFarxReviewed();
+            }
+            else if (!Confirm(question, Text("AUTORESPONDER_LOAD_ACTION")) ||
+                     context.IsCancellationRequested || !IsEnabled)
                 return;
 
             rules.ApplyImportInactive(staged);
-            Notice(staged.Rules.Count == 0
-                ? Text("AUTORESPONDER_LOADED_NONE")
-                : Counted("AUTORESPONDER_LOADED", staged.Rules.Count));
+            Notice(farxEntries != null
+                ? Text("AUTORESPONDER_FARX_LOADED",
+                    Counted("AUTORESPONDER_FARX_LOADED_CONVERTED",
+                        farxEntries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Converted)),
+                    Counted("AUTORESPONDER_FARX_LOADED_APPROXIMATED",
+                        farxEntries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Approximated)),
+                    Counted("AUTORESPONDER_FARX_LOADED_UNSUPPORTED",
+                        farxEntries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Unsupported)))
+                : staged.Rules.Count == 0
+                    ? Text("AUTORESPONDER_LOADED_NONE")
+                    : Counted("AUTORESPONDER_LOADED", staged.Rules.Count));
         }
 
         private string ChooseRuleFile()
         {
-            var dialog = new OpenFileDialog { Filter = "JSON (*.json)|*.json" };
+            var dialog = new OpenFileDialog
+            {
+                Filter = "XMAT rules and Fiddler AutoResponder (*.json;*.farx)|*.json;*.farx|" +
+                    "XMAT rules (*.json)|*.json|Fiddler AutoResponder (*.farx)|*.farx"
+            };
             return dialog.ShowDialog(Window.GetWindow(this)) == true ? dialog.FileName : null;
         }
 
@@ -659,6 +755,35 @@ namespace XMAT.WebServiceCapture
             ConfirmDestructive?.Invoke(question, action) ??
             MessageWindow.Show(Window.GetWindow(this), question, Text("AUTORESPONDER_TITLE"), MessageBoxButton.OKCancel,
                 MessageBoxImage.Warning, MessageBoxResult.Cancel, new MessageLabels(action, IsDestructive: true)) == MessageBoxResult.OK;
+
+        private bool ConfirmFarx(string question, string action) =>
+            ConfirmFarxReview?.Invoke(question, action) ?? Confirm(question, action);
+
+        private static string FarxReviewText(
+            IReadOnlyList<AutoResponderFarxEntryReport> entries, bool indeterminate, bool exporting)
+        {
+            int converted = entries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Converted);
+            int approximated = entries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Approximated);
+            int unsupported = entries.Count(entry => entry.Disposition == AutoResponderFarxDisposition.Unsupported);
+            string text = Text(exporting ? "AUTORESPONDER_FARX_EXPORT_REVIEW" : "AUTORESPONDER_FARX_IMPORT_REVIEW",
+                Counted("AUTORESPONDER_FARX_CONVERTED", converted),
+                Counted(exporting
+                    ? "AUTORESPONDER_FARX_EXPORT_APPROXIMATED"
+                    : "AUTORESPONDER_FARX_IMPORT_APPROXIMATED", approximated),
+                Counted(exporting
+                    ? "AUTORESPONDER_FARX_EXPORT_UNSUPPORTED"
+                    : "AUTORESPONDER_FARX_IMPORT_UNSUPPORTED", unsupported));
+            var reasons = entries.Select(entry => entry.ReasonCode)
+                .Concat(entries.Where(entry => entry.NoteCode != null).Select(entry => entry.NoteCode))
+                .GroupBy(code => code, StringComparer.Ordinal)
+                .OrderBy(group => group.Key, StringComparer.Ordinal)
+                .ToArray();
+            string shownReasons = string.Join(", ", reasons.Select(group =>
+                $"{UntrustedText.Show(group.Key, 128)} ({group.Count().ToString(CultureInfo.CurrentCulture)})"));
+            if (reasons.Length != 0)
+                text += " " + Text("AUTORESPONDER_FARX_REASONS", shownReasons);
+            return indeterminate ? text + " " + Text("AUTORESPONDER_FARX_INDETERMINATE") : text;
+        }
 
         private async void Test_Click(object sender, RoutedEventArgs e) => await TestAsync();
 
@@ -719,8 +844,15 @@ namespace XMAT.WebServiceCapture
 
         internal static string TestOutcome(AutoResponderRuleSet rules, AutoResponderRulesResult result, bool enabled)
         {
-            string outcome = result.MatchedRuleIndex is int index && index >= 1 && index <= rules.Rules.Count
-                ? Text("AUTORESPONDER_TEST_MATCH", index, AutoResponderRuleDescriptionConverter.Describe(rules.Rules[index - 1]))
+            if (result.Verdict == "indeterminate")
+                return Text("AUTORESPONDER_TEST_INDETERMINATE");
+            AutoResponderRule matched = result.MatchedRuleIndex is int index &&
+                index >= 1 && index <= rules.Rules.Count
+                    ? rules.Rules[index - 1]
+                    : null;
+            string outcome = matched != null
+                ? Text("AUTORESPONDER_TEST_MATCH", result.MatchedRuleIndex,
+                    AutoResponderRuleDescriptionConverter.Describe(matched))
                 : Text(result.Action == "local404" ? "AUTORESPONDER_TEST_LOCAL_404" : "AUTORESPONDER_TEST_PASSTHROUGH");
             return enabled ? outcome : outcome + " " + Text("AUTORESPONDER_TEST_OFF");
         }

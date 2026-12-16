@@ -25,7 +25,7 @@ namespace XMAT.Cli
 
         private static readonly HashSet<string> Options = new(StringComparer.Ordinal)
         {
-            "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder",
+            "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder", "--rules",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
             "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response", "--break-origin-response",
         };
@@ -82,7 +82,11 @@ namespace XMAT.Cli
                 return Invalid("--listen takes an IP address, such as 127.0.0.1 or 0.0.0.0.");
             }
             arguments.Options.TryGetValue("--root-pfx", out string root);
-            arguments.Options.TryGetValue("--autoresponder", out string autoResponderFile);
+            if (arguments.Options.ContainsKey("--autoresponder") && arguments.Options.ContainsKey("--rules"))
+                return Invalid("Choose just one of --autoresponder or --rules.");
+            string autoResponderFile = arguments.Options.TryGetValue("--autoresponder", out string autoResponder)
+                ? autoResponder
+                : arguments.Options.GetValueOrDefault("--rules");
             arguments.Options.TryGetValue("--break-request", out string breakpointUrl);
             arguments.Options.TryGetValue("--break-mock-response", out string mockBreakpointUrl);
             arguments.Options.TryGetValue("--break-origin-response", out string originBreakpointUrl);
@@ -90,7 +94,7 @@ namespace XMAT.Cli
                 (originBreakpointUrl != null && (breakpointUrl ?? mockBreakpointUrl) != null))
                 return Invalid("Choose just one of --break-request, --break-mock-response or --break-origin-response.");
             if (mockBreakpointUrl != null && autoResponderFile == null)
-                return Invalid("--break-mock-response requires --autoresponder RULES_FILE.");
+                return Invalid("--break-mock-response requires --autoresponder or --rules.");
             if ((breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl) != null && !IPAddress.IsLoopback(address))
                 return Invalid("--break-request, --break-mock-response and --break-origin-response require a loopback --listen address.");
             arguments.Options.TryGetValue("--shape-profile", out string file);

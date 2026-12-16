@@ -156,12 +156,30 @@ namespace XMAT.Tests
                 Assert.Equal(AgentOperationState.Denied, host.Runtime.GetOperation(owner, declinedId).State);
                 Assert.Empty(host.Runtime.GetOwnedResources());
 
-                var changed = RequestConfirmation(client, SummaryTool, SummaryArguments(path, "changed"));
+                Dictionary<string, object> changedArguments = SummaryArguments(path, "changed");
+                var changed = RequestConfirmation(client, SummaryTool, changedArguments);
+                Guid changedInput = Assert.Single(host.GetInputFiles(), input =>
+                    input.Kind == CaptureInputKind.ReplaySummary &&
+                    input.FileName == "summary.json").Id;
                 WriteReplaySummary(directory, "summary.json", 4);
+                Assert.Equal("LimitExceeded", SummaryError(SummaryCall(
+                    client, SummaryTool, SummaryArguments(path, "changed-readmit"))));
+                Guid replacementInput = Assert.Single(host.GetInputFiles(), input =>
+                    input.Kind == CaptureInputKind.ReplaySummary &&
+                    input.FileName == "summary.json").Id;
+                Assert.NotEqual(changedInput, replacementInput);
                 ConfirmThroughClient(client, changed, accept: true);
                 var changedId = changed.GetProperty("id").GetGuid();
                 Finish(host.Runtime.WaitForCompletionAsync(owner, changedId));
-                Assert.Equal(AgentOperationState.SourceChanged, host.Runtime.GetOperation(owner, changedId).State);
+                AgentOperationSnapshot changedState = host.Runtime.GetOperation(owner, changedId);
+                Assert.Equal(AgentOperationState.SourceChanged, changedState.State);
+                Assert.False(changedState.HasResult);
+                Assert.Equal(AgentAccessError.ResultUnavailable,
+                    Assert.Throws<AgentAccessException>(() => host.Runtime.GetResult(owner, changedId)).Error);
+                int admittedAfterChange = host.GetInputFiles().Count;
+                Assert.Equal(changedId, Payload(SummaryCall(
+                    client, SummaryTool, changedArguments)).GetProperty("id").GetGuid());
+                Assert.Equal(admittedAfterChange, host.GetInputFiles().Count);
                 Assert.Empty(host.Runtime.GetOwnedResources());
 
                 foreach (var (name, content, code) in new[]
@@ -169,6 +187,7 @@ namespace XMAT.Tests
                     ("other.json", "{\"schema\":\"other/1\",\"note\":\"" + SummaryCanary + "\"}", ReplaySummaryReader.UnsupportedCode),
                     ("broken.json", "{\"schema\":\"xmat-replay/1\",\"command\":\"replay\",\"" + SummaryCanary + "\":",
                         ReplaySummaryReader.InvalidCode),
+                    ("rules.json", "{\"version\":4,\"rules\":[]}", ReplaySummaryReader.UnsupportedCode),
                 })
                 {
                     var file = Path.Join(directory, name);
@@ -179,6 +198,8 @@ namespace XMAT.Tests
                         ("InvalidRequest", code),
                         (refusal.GetProperty("error").GetString(), refusal.GetProperty("code").GetString()));
                 }
+                Assert.DoesNotContain(host.GetInputFiles(), input =>
+                    input.Kind is CaptureInputKind.AutoResponderRules or CaptureInputKind.AutoResponderFarx);
 
                 var (crowdedError, crowded) = Refused(
                     client, host, owner, WriteReplaySummary(directory, "crowded.json", ReplaySummaryReader.MaximumRows + 1), "crowded");

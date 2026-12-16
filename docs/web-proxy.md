@@ -286,7 +286,7 @@ the paused requests, it revokes the breakpoints: until the capture stops, traffi
 response, and at the origin-response stage the origin has still received each request.
 
 [`xmat capture`](cli.md) pauses the same traffic in a local terminal with `--break-request URL`,
-`--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE`, and the person at
+`--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE` (also `--rules`), and the person at
 the terminal types each decision. [Agent Access](agent-access.md) only observes: `xmat_get_breakpoints` reports the
 state and the pending pauses, and no tool resumes or aborts them.
 
@@ -300,7 +300,9 @@ a URL pattern (an absolute HTTP or HTTPS URL where `*` matches any sequence), an
 contains or does not contain, or a regular expression. Then enter a method or `*` and a delay in milliseconds,
 and choose **Add rule**. Rules are checked in list order and the first turned-on rule that matches wins.
 URL patterns and exact URLs ignore the case of the scheme and host, not of the path. Contains and does-not-contain
-rules compare text exactly (ordinal), and regular expressions are case-sensitive unless they use an inline option such
+rules created in XMAT compare text exactly (ordinal); FARX plain and `NOT:` imports are explicitly labeled
+case-insensitive and retain that comparison when edited without changing match mode. Regular expressions are
+case-sensitive unless they use an inline option such
 as `(?i)`; both see the URL with its scheme and host in lower case. Each rule's check box turns that rule on or off;
 clear **Enable AutoResponder rules** to forward every request normally without changing the rules.
 **Answer requests that no rule matches with a local 404** stops unmatched requests from reaching their servers
@@ -362,36 +364,142 @@ or active after restarting XMAT: use **Save rules** and **Load rules** to reuse 
 for every save. It saves the rules and the unmatched request policy as they were when you chose it, like a request
 file: privately, only on a local NTFS drive, and never in place of another file, so choose a new filename. Closing
 XMAT while it saves stops the save; a file that was already saved by then stays saved.
+Choose a `.farx` name to export for Fiddler Classic. Before the sensitive-data question, XMAT shows a conversion
+review with direct, compatibility-limit and preserved-unsupported counts. A native matcher that FARX cannot express
+without weakening blocks publication instead of disappearing. The FARX master switch is always off.
+Legacy-glob export uses the native matcher's own authority/default-port and missing-slash normalization to generate
+an equivalent bounded FARX regex; a result outside that proven subset is reported unsupported.
+Executable `Contains`, `Not` and `Exact` patterns with outer whitespace are not trimmed on export: publication is
+blocked. An ordinal exact pattern must already equal its canonical absolute URL.
 Saved rule files are not sanitized: they can contain credentials, cookies and other sensitive headers and bodies,
-so review them before sharing. XMAT has no sanitized rule-template export, and a sanitized SAZ export doesn't cover
+including preserved opaque source metadata, so review them before sharing. XMAT has no sanitized rule-template export, and a sanitized SAZ export doesn't cover
 rule files.
 Bodies are limited to 1 MiB, rule files to 4 MiB, and each set to 128 rules. **Load rules** reads a file from a
 local drive, not a network share or a link, and asks before it replaces the rules and the unmatched request policy.
+The picker also accepts Fiddler `.farx` files and shows one conversion review before replacement. Plain and `NOT:`
+rules keep Fiddler's case-insensitive comparison, while `EXACT:` remains literal and case-sensitive.
+An `EXACT:` literal that differs from its canonical HTTP URL stays opaque, because an enabled native conversion could
+never match that literal.
+FARX import trims outer whitespace, including CR/LF, from its parsing copy of the whole `Match` and records
+`farx.note.match-trimmed`, while preserving the original attribute. It then extracts `NOT:` without trimming that
+operand again, so leading operand spaces survive and outer trailing space does not. CR/LF left inside the trimmed
+copy makes that entry opaque and non-executable; other valid entries still import. A source-enabled opaque entry
+remains subject to unresolved-entry preview and activation gating. A native Not with trailing operand whitespace is
+not exportable.
+Embedded responses preserve body bytes and repeated-header order after connection framing is removed; HEAD sends no body.
+An isolated nonzero HEAD/304 representation length without the corresponding body stays opaque rather than becoming zero.
+Non-identity or malformed `Transfer-Encoding` stays opaque; XMAT never guesses that FARX body bytes are chunk-framed.
+Fixed redirects and status-only actions import as disabled approximations. File/URL actions, substitutions, non-final
+actions, non-identity content encodings and newer encoded rules remain disabled opaque records for later re-export,
+not executable placeholder rules. XMAT never opens a referenced action path or URL.
+An unreviewed native version 4 file carrying FARX preservation metadata gets the same review.
+Fiddler's `AcceptAllConnects` value is retained only as source metadata: XMAT never applies it, and FARX export writes it false.
+Rebuilding a converted rule keeps its comment and embedded-response description. A stored latency from
+`UseLatency=false` stays inactive; if another rule requires `UseLatency=true`, XMAT omits that stale latency and reports
+`farx.export.inactive-latency-lost` rather than activating it.
 It then turns **Enable AutoResponder rules** off, so loaded rules answer nothing until you review them and enable them;
 each rule keeps its own turned-on state. If you leave the tab or switch captures while **Load rules** reads the file,
 it stops without asking and changes nothing.
+Before review, a source-enabled approximation or unsupported entry makes previews indeterminate and prevents
+unattended CLI capture activation. Accepting the GUI conversion review marks that imported set reviewed; approximations
+stay disabled and opaque entries remain non-executable. Export consent is not conversion review.
 
 For headless foreground capture, pass the saved rules with
-`xmat capture --port PORT --duration-seconds SECONDS --out FILE.xmatcap --autoresponder RULES_FILE`.
+`xmat capture --port PORT --duration-seconds SECONDS --out FILE.xmatcap --autoresponder RULES_FILE`
+(or `--rules RULES_FILE`).
 The file is validated and staged before the listener starts. The CLI uses the shared matcher and records mock
 responses, but does not load GUI scripts or GUI policy state; TLS rules apply only when the explicit CA supplied
 with `--root-pfx` is trusted by the client and XMAT can intercept the connection.
 
-Rule files written by this version use format version 3, which adds each rule's `action` to version 2. They retain
-each rule's stable ID, match mode and enabled state. Version 1 and 2 files remain readable; version 1 files load as
-ordered legacy-glob rules. The match modes are `LegacyGlob` (the URL pattern), `Exact` (canonical absolute URL),
-`Contains` and `Not` (ordinal literal search in the absolute URL), and `Regex`
-(a bounded, non-backtracking regular expression over the absolute URL). Method
-matching is case-insensitive in every mode; URL path and query text remain
-case-sensitive. Regex patterns are limited to 512 characters and unsupported
-constructs are rejected. When the editor updates a rule, its ID and turned-on state are preserved.
+Rule files written by this version use format version 4. Every v4 rule requires `matchComparison`:
 
-In versions 2 and 3, omit `unmatched` (or use `"unmatched": "passthrough"`) for normal forwarding.
+- `LegacyGlob` and `Regex` allow only `Native`.
+- `Exact` allows `Native` (canonical absolute URL) or `Ordinal` (literal, case-sensitive FARX exact text).
+- `Contains` and `Not` allow `Native`, `Ordinal` or `OrdinalIgnoreCase`.
+
+Versions 1 through 3 remain readable and imply `Native`; version 1 loads as ordered legacy-glob rules. Method
+matching is case-insensitive in every mode. URL path and query text remain case-sensitive unless the rule explicitly
+uses `OrdinalIgnoreCase`. Regex patterns are limited to 512 characters and unsupported constructs are rejected.
+When the editor updates a rule, its ID and turned-on state are preserved.
+
+The optional `farx` object preserves source state and ordered FARX attributes without making opaque entries executable.
+`entries` use zero-based `originalIndex`; a converted or approximated entry names its native `ruleId` and a 64-digit
+semantic `fingerprint`, while an unsupported entry has both values null. Optional `noteCode` records a normalization
+without changing the entry's disposition or primary reason. `reviewed: false` means a source-enabled
+approximated or unsupported entry is unresolved: preview is indeterminate and unattended capture activation is
+blocked. Only accepting the GUI conversion review writes `reviewed: true`; export consent does not. Approximations
+remain disabled until individually enabled, and unsupported entries can never be enabled. XMAT generates the
+fingerprint; the all-zero value below is illustrative.
+
+```json
+{
+  "version": 4,
+  "unmatched": "passthrough",
+  "rules": [
+    {
+      "pattern": "example.test/api",
+      "method": "GET",
+      "status": 0,
+      "headers": "",
+      "body": "",
+      "delayMilliseconds": 0,
+      "bodyIsBase64": false,
+      "id": "11111111-1111-1111-1111-111111111111",
+      "matchMode": "Contains",
+      "matchComparison": "OrdinalIgnoreCase",
+      "enabled": true,
+      "action": "Drop"
+    }
+  ],
+  "farx": {
+    "sourceEnabled": true,
+    "acceptAllConnects": false,
+    "fallthrough": true,
+    "useLatency": false,
+    "reviewed": false,
+    "fiddlerVersion": "6.0.20262.10021",
+    "entries": [
+      {
+        "originalIndex": 0,
+        "disposition": "Converted",
+        "reasonCode": "farx.converted.drop",
+        "ruleId": "11111111-1111-1111-1111-111111111111",
+        "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000",
+        "match": "example.test/api",
+        "action": "*drop",
+        "comment": "imported rule",
+        "enabled": "true",
+        "latency": null,
+        "headers": null,
+        "body": null,
+        "noteCode": null
+      },
+      {
+        "originalIndex": 1,
+        "disposition": "Unsupported",
+        "reasonCode": "farx.unsupported.nonfinal-action",
+        "ruleId": null,
+        "fingerprint": null,
+        "match": "example.test/pause",
+        "action": "*bpu",
+        "comment": null,
+        "enabled": "true",
+        "latency": null,
+        "headers": null,
+        "body": null,
+        "noteCode": null
+      }
+    ]
+  }
+}
+```
+
+In versions 2 through 4, omit `unmatched` (or use `"unmatched": "passthrough"`) for normal forwarding.
 Choose `"unmatched": "local404"` to return an empty 404 for every eligible request with no matching enabled rule,
 even when the list is empty. The capture records `auto-responder-miss` rather than a rule ID.
 Disabling AutoResponder also disables this policy. It is not a network block list: opaque TLS and WebSockets are unaffected.
 
-To redirect a client, a version 2 or 3 rule can specify `"redirectPath": "/next"` instead of `status`, `headers` and `body`.
+To redirect a client, a version 2, 3 or 4 rule can specify `"redirectPath": "/next"` instead of `status`, `headers` and `body`.
 XMAT returns a 302 with that same-origin `Location`; it never fetches the destination. A client that follows it
 makes a separate request. Use a single leading slash, no fragment and no substitutions. Saving the rule expands
 the shorthand into its equivalent status and header. This path restriction applies to the shorthand, not to

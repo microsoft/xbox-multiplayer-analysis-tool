@@ -990,6 +990,7 @@ namespace XMAT.Cli
                 writer.WriteNull("matchedRuleIndex");
                 writer.WriteNull("responseStatus");
                 writer.WriteNull("action");
+                writer.WriteNull("verdict");
             }
             else
             {
@@ -997,6 +998,7 @@ namespace XMAT.Cli
                 WriteNullableNumber(writer, "matchedRuleIndex", report.Result.MatchedRuleIndex);
                 WriteNullableNumber(writer, "responseStatus", report.Result.ResponseStatus);
                 WriteNullableString(writer, "action", report.Result.Action);
+                WriteNullableString(writer, "verdict", report.Result.Verdict);
                 if (report.Result.Sessions is { } sessions)
                 {
                     writer.WriteStartArray("sessions");
@@ -1006,10 +1008,26 @@ namespace XMAT.Cli
                         WriteNullableNumber(writer, "matchedRuleIndex", session.MatchedRuleIndex);
                         WriteNullableNumber(writer, "responseStatus", session.ResponseStatus);
                         WriteNullableString(writer, "action", session.Action);
+                        WriteNullableString(writer, "verdict", session.Verdict);
                         writer.WriteEndObject();
                     }
                     writer.WriteEndArray();
                 }
+            }
+            if (report.Farx is { } farx)
+            {
+                writer.WriteStartObject("farx");
+                writer.WriteNumber("entryCount", farx.EntryCount);
+                writer.WriteNumber("converted", farx.Converted);
+                writer.WriteNumber("approximated", farx.Approximated);
+                writer.WriteNumber("unsupported", farx.Unsupported);
+                writer.WriteBoolean("indeterminate", farx.Indeterminate);
+                writer.WriteBoolean("published", farx.Published);
+                writer.WriteStartObject("reasons");
+                foreach (var reason in farx.Reasons.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    writer.WriteNumber(reason.Key, reason.Value);
+                writer.WriteEndObject();
+                writer.WriteEndObject();
             }
 
             writer.WriteEndObject();

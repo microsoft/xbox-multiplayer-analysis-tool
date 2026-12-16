@@ -112,13 +112,15 @@ namespace XMAT.AgentAccess
                 Destructive = !readOnly && name is not ("xmat_add_device" or "xmat_set_pending_proxy_port" or
                     "xmat_update_preferences" or "xmat_reveal_desktop_target" or "xmat_open_capture" or "xmat_load_capture" or
                     "xmat_cancel_operation" or "xmat_release_query_result" or "xmat_release_query_export" or
-                    "xmat_release_data_result" or "xmat_release_script_validation"),
+                    "xmat_release_data_result" or "xmat_release_script_validation" or
+                    "xmat_export_autoresponder_farx"),
                 Idempotent = readOnly || name is "xmat_set_capture_running" or "xmat_update_script" or "xmat_set_script_enabled" or
                     "xmat_acknowledge_trace_recovery" or "xmat_add_device" or "xmat_remove_device" or "xmat_set_pending_proxy_port" or
                     "xmat_set_device_proxy" or "xmat_apply_proxy_port" or "xmat_save_query_result" or "xmat_save_capture" or
                     "xmat_save_script" or "xmat_load_script" or "xmat_load_capture" or "xmat_import_saz" or "xmat_import_etl" or "xmat_clear_capture" or
                     "xmat_update_host_policy" or "xmat_update_preferences" or "xmat_export_diagnostics" or
                     "xmat_reveal_desktop_target" or "xmat_request_desktop_lifecycle" or "xmat_export_analysis_report" or
+                    "xmat_export_autoresponder_farx" or
                     "xmat_confirm_operation" or "xmat_stop_host" or "xmat_take_over_resource" or "xmat_retry_resource_cleanup" or "xmat_open_capture" or
                     "xmat_resolve_startup_recovery" or "xmat_cancel_operation" or "xmat_release_query_result" or
                     "xmat_release_query_export" or "xmat_release_data_result" or "xmat_release_script_validation",

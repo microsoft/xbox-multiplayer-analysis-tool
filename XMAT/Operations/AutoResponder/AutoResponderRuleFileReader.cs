@@ -80,14 +80,38 @@ namespace XMAT.Operations.AutoResponder
             }
         }
 
-        private static string ReadBoundedText(FileStream stream, CancellationToken cancellationToken)
+        internal static OperationResult<AutoResponderRuleSet> Read(
+            Stream stream, CancellationToken cancellationToken)
         {
-            if (stream.Length > MaximumFileBytes)
+            ArgumentNullException.ThrowIfNull(stream);
+            try
+            {
+                string json = ReadBoundedText(stream, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                var rules = new AutoResponderRules();
+                return OperationResult<AutoResponderRuleSet>.Success(rules.StageImport(json));
+            }
+            catch (OperationCanceledException)
+            {
+                return Failure(
+                    OperationOutcome.Cancelled,
+                    "autoresponder.cancelled",
+                    "AutoResponder validation was cancelled.");
+            }
+            catch (Exception exception) when (exception is InvalidRuleInputException or ArgumentException)
+            {
+                return InvalidFile();
+            }
+        }
+
+        private static string ReadBoundedText(Stream stream, CancellationToken cancellationToken)
+        {
+            if (stream.CanSeek && stream.Length > MaximumFileBytes)
             {
                 throw new InvalidRuleInputException("The rule file exceeds its size limit.");
             }
 
-            using var buffer = new MemoryStream((int)stream.Length);
+            using var buffer = new MemoryStream(stream.CanSeek ? checked((int)stream.Length) : 0);
             byte[] chunk = new byte[8192];
             int read;
             while ((read = stream.Read(chunk, 0, chunk.Length)) != 0)

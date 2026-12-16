@@ -1,0 +1,6 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<AutoResponder LastSave="2026-12-15T15:38:17.5236304-08:00" FiddlerVersion="6.0.20262.10021">
+  <State Enabled="false" AcceptAllConnects="false" Fallthrough="false" UseLatency="false">
+    <ResponseRule Match="{&quot;matches&quot;: [&quot;^^NA==*Y29udGFpbnM=*aHR0cDovL2V4YW1wbGUudGVzdC9lbmNvZGVk&quot;],&quot;matchCondition&quot;:1}" Action="[&quot;^^Ng==**cmVwbGFjZQ==*Zm9v*YmFy&quot;]" Comment="encoded sample" Enabled="false" />
+  </State>
+</AutoResponder>

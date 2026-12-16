@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -50,6 +51,13 @@ namespace XMAT.SharedInterfaces
             string text, CaptureLocalDestination destination, long maximumBytes,
             Func<CancellationToken, Task> beforePublish, CancellationToken cancellationToken = default) =>
             Task.FromException(new CaptureFileException(CaptureFileFailure.Unavailable));
+        Task ValidateAutoResponderFarxAsync(
+            CaptureLocalDestination destination, CancellationToken cancellationToken = default) =>
+            Task.FromException(new CaptureFileException(CaptureFileFailure.Unavailable));
+        Task<long> SaveAutoResponderFarxAsync(
+            Stream content, CaptureLocalDestination destination, long maximumBytes,
+            Func<CancellationToken, Task> beforePublish, CancellationToken cancellationToken = default) =>
+            Task.FromException<long>(new CaptureFileException(CaptureFileFailure.Unavailable));
         IReadOnlyList<ExportFolderDescriptor> GetFolders();
         Task ValidateAsync(QueryFileDestination destination, CancellationToken cancellationToken = default);
         Task ValidateCaptureAsync(CaptureFileDestination destination, CancellationToken cancellationToken = default);

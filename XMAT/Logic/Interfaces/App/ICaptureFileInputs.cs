@@ -10,8 +10,17 @@ using System.Threading.Tasks;
 
 namespace XMAT.SharedInterfaces
 {
-    // ReplaySummary is its own xmat-replay/1 input kind, never a capture.
-    public enum CaptureInputKind { ScriptSource, CaptureDatabase, FiddlerSaz, NetworkTraceEtl, ReplaySummary }
+    // ReplaySummary is its own xmat-replay/1 input kind; AutoResponder kinds use explicit validated admission.
+    public enum CaptureInputKind
+    {
+        ScriptSource,
+        CaptureDatabase,
+        FiddlerSaz,
+        NetworkTraceEtl,
+        ReplaySummary,
+        AutoResponderRules,
+        AutoResponderFarx,
+    }
     public sealed record InputFileDescriptor(
         Guid Id, CaptureInputKind Kind, string FileName, long Length, string Sha256);
     public sealed record ScriptFileInput(InputFileDescriptor File, string Source);
@@ -20,6 +29,10 @@ namespace XMAT.SharedInterfaces
     {
         Task<InputFileDescriptor> RegisterAsync(
             string path, long maximumBytes, CancellationToken cancellationToken = default);
+        Task<InputFileDescriptor> RegisterAutoResponderRuleFileAsync(
+            string path, CaptureInputKind expectedKind, long maximumBytes,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
         IReadOnlyList<InputFileDescriptor> GetInputs();
         string GetOriginalPath(Guid inputId) => null;
         Task ValidateAsync(Guid inputId, long maximumBytes, CancellationToken cancellationToken = default);
@@ -36,6 +49,12 @@ namespace XMAT.SharedInterfaces
         // Revalidate identity, length, and hash before exposing the held file, never its path.
         Task<T> ReadReplaySummaryAsync<T>(
             Guid inputId, long maximumBytes, Func<InputFileDescriptor, Stream, CancellationToken, Task<T>> read,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        Task<T> ReadAutoResponderRuleFileAsync<T>(
+            Guid inputId, CaptureInputKind expectedKind, long maximumBytes,
+            Func<InputFileDescriptor, Stream, CancellationToken, Task<T>> read,
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
     }

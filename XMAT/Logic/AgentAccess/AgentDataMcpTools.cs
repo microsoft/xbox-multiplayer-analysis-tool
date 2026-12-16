@@ -21,8 +21,16 @@ namespace XMAT.AgentAccess
         [
             AgentMcpTools.Tool((Func<CancellationToken, Task<CallToolResult>>)AnalyzersAsync,
                 "xmat_list_analyzers", "AGENT_TOOL_ANALYZERS", true),
-            AgentMcpTools.Tool((Func<AgentPreviewRule[], string, string, Guid?, int?, bool, CancellationToken, Task<CallToolResult>>)PreviewAutoResponderAsync,
-                "xmat_preview_autoresponder", "AGENT_TOOL_PREVIEW_AUTORESPONDER", true),
+            runtime.Policy == null
+                ? AgentMcpTools.Tool((Func<AgentPreviewRule[], Guid?, long?, string, string, string, Guid?, int?, bool, CancellationToken, Task<CallToolResult>>)PreviewAutoResponderAsync,
+                    "xmat_preview_autoresponder", "AGENT_TOOL_PREVIEW_AUTORESPONDER", true)
+                : AgentMcpTools.Tool((Func<AgentPreviewRule[], string, string, string, Guid?, int?, bool, CancellationToken, Task<CallToolResult>>)PreviewAutoResponderPathAsync,
+                    "xmat_preview_autoresponder", "AGENT_TOOL_PREVIEW_AUTORESPONDER", true),
+            runtime.Policy == null
+                ? AgentMcpTools.Tool((Func<Guid, long, string, Guid, string, string, CancellationToken, Task<CallToolResult>>)ExportAutoResponderFarxAsync,
+                    "xmat_export_autoresponder_farx", "AGENT_TOOL_EXPORT_AUTORESPONDER_FARX", false)
+                : AgentMcpTools.Tool((Func<string, string, string, CancellationToken, Task<CallToolResult>>)ExportAutoResponderFarxPathAsync,
+                    "xmat_export_autoresponder_farx", "AGENT_TOOL_EXPORT_AUTORESPONDER_FARX", false),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)SearchAsync,
                 "xmat_search_captures", "AGENT_TOOL_SEARCH", true),
             AgentMcpTools.Tool((Func<Guid, CaptureDataKind, string, AgentCaptureDataFilter, int?, long?, Task<CallToolResult>>)AnalyzeAsync,
@@ -59,10 +67,53 @@ namespace XMAT.AgentAccess
         private Task<CallToolResult> AnalyzersAsync(CancellationToken cancellationToken = default) =>
             wrap(() => application.ListAnalyzersAsync(session, cancellationToken));
 
-        private Task<CallToolResult> PreviewAutoResponderAsync(AgentPreviewRule[] rules, string url = null, string method = null,
-            Guid? resultId = null, int? rowOffset = null, bool localNotFound = false, CancellationToken cancellationToken = default) =>
-            wrap(() => Task.FromResult(application.PreviewAutoResponder(session, rules, url, method, resultId, rowOffset,
-                localNotFound, cancellationToken)));
+        private Task<CallToolResult> PreviewAutoResponderAsync(
+            AgentPreviewRule[] rules = null,
+            Guid? farxInputId = null,
+            long? farxInputLength = null,
+            string farxInputSha256 = null,
+            string url = null,
+            string method = null,
+            Guid? resultId = null,
+            int? rowOffset = null,
+            bool localNotFound = false,
+            CancellationToken cancellationToken = default) =>
+            wrap(() => application.PreviewAutoResponderAsync(session, rules, farxInputId, farxInputLength,
+                farxInputSha256, url, method, resultId, rowOffset, localNotFound, cancellationToken));
+
+        private Task<CallToolResult> PreviewAutoResponderPathAsync(
+            AgentPreviewRule[] rules = null,
+            string farxPath = null,
+            string url = null,
+            string method = null,
+            Guid? resultId = null,
+            int? rowOffset = null,
+            bool localNotFound = false,
+            CancellationToken cancellationToken = default) =>
+            wrap(() => application.PreviewAutoResponderPathAsync(
+                session, rules, farxPath, url, method, resultId, rowOffset,
+                localNotFound, cancellationToken));
+
+        private Task<CallToolResult> ExportAutoResponderFarxAsync(
+            Guid inputId,
+            long inputLength,
+            string inputSha256,
+            Guid folderId,
+            string fileName,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            wrap(async () => AgentJson.Encode(runtime.GetOperation(session,
+                await application.ExportAutoResponderFarxAsync(session, inputId, inputLength, inputSha256,
+                    folderId, fileName, idempotencyKey, cancellationToken))));
+
+        private Task<CallToolResult> ExportAutoResponderFarxPathAsync(
+            string inputPath,
+            string outputPath,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            wrap(async () => AgentJson.Encode(runtime.GetOperation(session,
+                await application.ExportAutoResponderFarxPathAsync(
+                    session, inputPath, outputPath, idempotencyKey, cancellationToken))));
 
         private Task<CallToolResult> SearchAsync(
             Guid sourceId, CaptureDataKind kind, string idempotencyKey, AgentCaptureDataFilter filter = null,

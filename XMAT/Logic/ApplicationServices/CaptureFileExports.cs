@@ -98,6 +98,23 @@ namespace XMAT.ApplicationServices
             }, cancellationToken);
         }
 
+        public async Task ValidateAutoResponderFarxAsync(
+            CaptureLocalDestination destination, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            if (destination.Overwrite != null)
+                throw new CaptureFileException(CaptureFileFailure.DestinationExists);
+            var protectedFiles = protectedPaths == null ? [] : await protectedPaths();
+            await Task.Run(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var directory = OpenFolder(destination.FolderId);
+                ValidatePath(directory, destination.FileName, ".farx", protectedFiles);
+                await CaptureFilePublication.ValidateAsync(
+                    directory, destination.FileName, expected: null, cancellationToken: cancellationToken);
+            }, cancellationToken);
+        }
+
         public async Task ValidateReportAsync(CaptureReportDestination destination, CancellationToken cancellationToken = default)
         {
             ArgumentNullException.ThrowIfNull(destination);
@@ -152,6 +169,23 @@ namespace XMAT.ApplicationServices
             await WriteNewFileAsync(destination.FolderId, destination.FileName, ".sql", maximumBytes,
                 (file, token) => ScriptFiles.WriteAsync(text, file, maximumBytes, token),
                 beforePublish, destination.Overwrite, cancellationToken);
+
+        public Task<long> SaveAutoResponderFarxAsync(
+            Stream content, CaptureLocalDestination destination, long maximumBytes,
+            Func<CancellationToken, Task> beforePublish, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(content);
+            ArgumentNullException.ThrowIfNull(destination);
+            if (destination.Overwrite != null)
+                throw new CaptureFileException(CaptureFileFailure.DestinationExists);
+            return WriteNewFileAsync(destination.FolderId, destination.FileName, ".farx", maximumBytes,
+                async (file, token) =>
+                {
+                    if (content.CanSeek) content.Position = 0;
+                    await content.CopyToAsync(file, token);
+                },
+                beforePublish, overwrite: null, cancellationToken: cancellationToken);
+        }
 
         public async Task<long> SaveCaptureAsync(
             ICaptureArchive archive, CaptureFileDestination destination, long maximumBytes,

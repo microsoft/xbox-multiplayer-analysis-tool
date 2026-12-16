@@ -5,6 +5,7 @@
 using System.Text;
 using System.Text.Json;
 using System.IO.Compression;
+using System.Xml;
 using XMAT.Cli;
 using XMAT.Operations.Capabilities;
 using XMAT.Tests.Proxy;
@@ -270,9 +271,10 @@ namespace XMAT.Tests.Cli
             Assert.DoesNotContain(url, parsed.Error.Message, StringComparison.Ordinal);
         }
 
-        // * matches any method in a rule, but a request has a method of its own: a test of * describes no request.
+        // * describes no request, and CONNECT is outside AutoResponder's intercepted HTTP scope.
         [Theory]
         [InlineData("*")]
+        [InlineData("CONNECT")]
         [InlineData("G ET")]
         public void Parse_TestRejectsMethodsThatNoRequestHas(string method)
         {
@@ -281,6 +283,201 @@ namespace XMAT.Tests.Cli
 
             Assert.False(parsed.Succeeded);
             Assert.Equal("cli.usage.invalid-value", parsed.Error.Code);
+        }
+
+        [Fact]
+        public async Task FarxImportAndExport_PreviewThenPublishWithoutExposingRules()
+        {
+            using var directory = new CliTestDirectory();
+            string input = Path.Join(directory.Root, "input.farx");
+            CopyFixture("fiddler-export.farx", input);
+            string inputHash = CliAssert.Sha256(input);
+            string jsonPath = Path.Join(directory.Root, "rules.json");
+            string farxPath = Path.Join(directory.Root, "roundtrip.farx");
+
+            var importPreview = await Run("autoresponder", "import", input);
+            Assert.Equal(CliExitCodes.Success, importPreview.ExitCode);
+            using (JsonDocument json = JsonDocument.Parse(importPreview.Output))
+            {
+                JsonElement responder = json.RootElement.GetProperty("autoResponder");
+                Assert.Equal("preview-import-farx", responder.GetProperty("operation").GetString());
+                JsonElement farx = responder.GetProperty("farx");
+                Assert.Equal(20, farx.GetProperty("entryCount").GetInt32());
+                Assert.Equal(6, farx.GetProperty("converted").GetInt32());
+                Assert.Equal(2, farx.GetProperty("approximated").GetInt32());
+                Assert.Equal(12, farx.GetProperty("unsupported").GetInt32());
+                Assert.True(farx.GetProperty("indeterminate").GetBoolean());
+                Assert.False(farx.GetProperty("published").GetBoolean());
+            }
+            Assert.Equal(new[] { "input.farx" }, directory.Entries());
+
+            var imported = await Run(
+                "autoresponder", "import", input, "--out", jsonPath, "--include-sensitive");
+            Assert.Equal(CliExitCodes.Success, imported.ExitCode);
+            Assert.True(File.Exists(jsonPath));
+            Assert.Contains("\"version\": 4", File.ReadAllText(jsonPath), StringComparison.Ordinal);
+            var indeterminate = await Run(
+                "autoresponder", "test", jsonPath,
+                "--url", "http://example.test/embedded-json", "--method", "GET");
+            Assert.Equal(CliExitCodes.Success, indeterminate.ExitCode);
+            using (JsonDocument json = JsonDocument.Parse(indeterminate.Output))
+                Assert.Equal("indeterminate",
+                    json.RootElement.GetProperty("autoResponder").GetProperty("verdict").GetString());
+            string capturePath = Path.Join(directory.Root, "blocked.xmatcap");
+            var blocked = await Run(
+                "capture", "--port", "53191", "--duration-seconds", "1", "--out", capturePath,
+                "--autoresponder", jsonPath);
+            Assert.Equal(CliExitCodes.InvalidInput, blocked.ExitCode);
+            Assert.False(File.Exists(capturePath));
+
+            var exportPreview = await Run("autoresponder", "export", "--rules", jsonPath);
+            Assert.Equal(CliExitCodes.Success, exportPreview.ExitCode);
+            Assert.False(File.Exists(farxPath));
+            var exported = await Run(
+                "autoresponder", "export", jsonPath, "--out", farxPath, "--include-sensitive");
+            Assert.Equal(CliExitCodes.Success, exported.ExitCode);
+            var document = new XmlDocument();
+            document.Load(farxPath);
+            Assert.Equal("false", document.SelectSingleNode("/AutoResponder/State")?.Attributes?["Enabled"]?.Value);
+            Assert.Equal(CliExitCodes.Conflict,
+                (await Run("autoresponder", "export", jsonPath, "--out", farxPath,
+                    "--include-sensitive")).ExitCode);
+            Assert.DoesNotContain("example.test", importPreview.Output + importPreview.Error +
+                imported.Output + imported.Error + indeterminate.Output + indeterminate.Error +
+                blocked.Output + blocked.Error + exportPreview.Output + exportPreview.Error +
+                exported.Output + exported.Error, StringComparison.Ordinal);
+            Assert.Equal(inputHash, CliAssert.Sha256(input));
+        }
+
+        [Fact]
+        public async Task FarxImport_RealCliChildReportsTheSharedConversion()
+        {
+            using var directory = new CliTestDirectory();
+            CopyFixture("fiddler-export.farx", Path.Join(directory.Root, "input.farx"));
+
+            var run = await XmatProcess.RunAsync(
+                directory.Root, "autoresponder", "import", "input.farx");
+
+            CliAssert.ExitCode(CliExitCodes.Success, run);
+            JsonElement farx = run.Json().GetProperty("autoResponder").GetProperty("farx");
+            Assert.Equal((20, 6, 2, 12),
+                (farx.GetProperty("entryCount").GetInt32(),
+                 farx.GetProperty("converted").GetInt32(),
+                 farx.GetProperty("approximated").GetInt32(),
+                 farx.GetProperty("unsupported").GetInt32()));
+            Assert.DoesNotContain("example.test", run.Stdout + run.Stderr, StringComparison.Ordinal);
+            Assert.Equal(new[] { "input.farx" }, directory.Entries());
+        }
+
+        [Fact]
+        public void Parse_RulesAliasRejectsDuplicateSelectors()
+        {
+            Assert.True(CliCommandLine.Parse(
+                new[] { "autoresponder", "validate", "--rules", "rules.json" }).Succeeded);
+            Assert.False(CliCommandLine.Parse(
+                new[] { "autoresponder", "test", "rules.json", "--rules", "other.json",
+                    "--url", "http://127.0.0.1/" }).Succeeded);
+            Assert.False(CliCommandLine.Parse(
+                new[] { "capture", "--port", "1", "--duration-seconds", "1", "--out", "a.xmatcap",
+                    "--autoresponder", "a.json", "--rules", "b.json" }).Succeeded);
+        }
+
+        [Fact]
+        public async Task FarxExport_PreviewsUnrepresentableNativeMatcherButBlocksPublication()
+        {
+            using var directory = new CliTestDirectory();
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(
+                "CaseSensitive", "*", 0, "", "", 0,
+                matchMode: AutoResponderMatchMode.Not, action: AutoResponderAction.Drop));
+            string input = Path.Join(directory.Root, "rules.json");
+            string output = Path.Join(directory.Root, "rules.farx");
+            File.WriteAllText(input, rules.Export());
+
+            var preview = await Run("autoresponder", "export", input);
+            Assert.Equal(CliExitCodes.Success, preview.ExitCode);
+            using (JsonDocument json = JsonDocument.Parse(preview.Output))
+            {
+                JsonElement farx = json.RootElement.GetProperty("autoResponder").GetProperty("farx");
+                Assert.Equal(1, farx.GetProperty("unsupported").GetInt32());
+                Assert.Equal(1,
+                    farx.GetProperty("reasons").GetProperty("farx.export.case-sensitive-negative").GetInt32());
+            }
+
+            var publish = await Run(
+                "autoresponder", "export", input, "--out", output, "--include-sensitive");
+            Assert.Equal(CliExitCodes.InvalidInput, publish.ExitCode);
+            Assert.False(File.Exists(output));
+        }
+
+        [Theory]
+        [InlineData(AutoResponderMatchMode.Contains, " *")]
+        [InlineData(AutoResponderMatchMode.Contains, " NOT:x")]
+        [InlineData(AutoResponderMatchMode.Contains, "api ")]
+        [InlineData(AutoResponderMatchMode.Contains, "NOT:x")]
+        [InlineData(AutoResponderMatchMode.Contains, "*")]
+        [InlineData(AutoResponderMatchMode.Contains, "regex:^x")]
+        [InlineData(AutoResponderMatchMode.Contains, "EXACT:http://example.test/")]
+        [InlineData(AutoResponderMatchMode.Contains, "METHOD:GET x")]
+        [InlineData(AutoResponderMatchMode.Contains, "{\"matches\":[]}")]
+        [InlineData(AutoResponderMatchMode.Not, "x ")]
+        [InlineData(AutoResponderMatchMode.Exact, "http://EXAMPLE.test:80/path")]
+        public async Task FarxExportChildProcess_UnsupportedMatcherWritesNothing(
+            AutoResponderMatchMode mode, string pattern)
+        {
+            using var directory = new CliTestDirectory();
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(
+                pattern, "*", 0, "", "", 0, matchMode: mode,
+                action: AutoResponderAction.Drop,
+                matchComparison: mode == AutoResponderMatchMode.Exact
+                    ? AutoResponderMatchComparison.Ordinal
+                    : AutoResponderMatchComparison.OrdinalIgnoreCase));
+            string input = Path.Join(directory.Root, "rules.json");
+            string output = Path.Join(directory.Root, "rules.farx");
+            File.WriteAllText(input, rules.Export());
+
+            XmatRun preview = await XmatProcess.RunAsync(
+                directory.Root, "autoresponder", "export", "rules.json");
+            CliAssert.ExitCode(CliExitCodes.Success, preview);
+            JsonElement farx = preview.Json().GetProperty("autoResponder").GetProperty("farx");
+            Assert.Equal(1, farx.GetProperty("unsupported").GetInt32());
+            Assert.Equal(1,
+                farx.GetProperty("reasons").GetProperty("farx.export.match-not-equivalent").GetInt32());
+
+            XmatRun publish = await XmatProcess.RunAsync(
+                directory.Root, "autoresponder", "export", "rules.json",
+                "--out", "rules.farx", "--include-sensitive");
+            CliAssert.ExitCode(CliExitCodes.InvalidInput, publish);
+            Assert.False(File.Exists(output));
+        }
+
+        [Fact]
+        public async Task SourceEnabledApproximation_BlocksUnattendedCaptureUntilReview()
+        {
+            using var directory = new CliTestDirectory();
+            string farx = Path.Join(directory.Root, "approximation.farx");
+            string rules = Path.Join(directory.Root, "rules.json");
+            File.WriteAllText(farx,
+                "<AutoResponder><State Enabled=\"true\" AcceptAllConnects=\"false\" " +
+                "Fallthrough=\"true\" UseLatency=\"false\">" +
+                "<ResponseRule Match=\"example.test/status\" Action=\"*404\" Enabled=\"true\" />" +
+                "</State></AutoResponder>");
+            Assert.Equal(CliExitCodes.Success, (await Run(
+                "autoresponder", "import", farx, "--out", rules, "--include-sensitive")).ExitCode);
+
+            var preview = await Run(
+                "autoresponder", "test", rules, "--url", "http://example.test/status");
+            using (JsonDocument json = JsonDocument.Parse(preview.Output))
+                Assert.Equal("indeterminate",
+                    json.RootElement.GetProperty("autoResponder").GetProperty("verdict").GetString());
+
+            string capture = Path.Join(directory.Root, "blocked.xmatcap");
+            var blocked = await Run(
+                "capture", "--port", "53192", "--duration-seconds", "1", "--out", capture,
+                "--autoresponder", rules);
+            Assert.Equal(CliExitCodes.InvalidInput, blocked.ExitCode);
+            Assert.False(File.Exists(capture));
         }
 
         [Fact]
@@ -300,6 +497,28 @@ namespace XMAT.Tests.Cli
                     "autoresponder validate RULES_FILE",
                     "autoresponder test RULES_FILE --url URL [--method METHOD]",
                     "autoresponder test RULES_FILE --saz INPUT.saz",
+                    "autoresponder validate --rules RULES_FILE",
+                    "autoresponder test --rules RULES_FILE --url URL [--method METHOD]",
+                    "autoresponder test --rules RULES_FILE --saz INPUT.saz",
+                },
+                capability.CliRoutes);
+        }
+
+        [Fact]
+        public void FarxCapability_AdvertisesSharedImportAndExport()
+        {
+            Capability capability = Assert.Single(
+                CapabilityRegistry.All,
+                item => item.Id == "autoresponder.rules.farx");
+
+            Assert.Equal(CapabilityStatus.Supported, capability.Status);
+            Assert.Equal("XMAT.Operations.AutoResponder.AutoResponderFarxOperation", capability.Operation);
+            Assert.Equal(
+                new[]
+                {
+                    "autoresponder import INPUT.farx [--out FILE.json --include-sensitive]",
+                    "autoresponder export RULES_FILE [--out FILE.farx --include-sensitive]",
+                    "autoresponder export --rules RULES_FILE [--out FILE.farx --include-sensitive]",
                 },
                 capability.CliRoutes);
         }
@@ -318,6 +537,17 @@ namespace XMAT.Tests.Cli
             Assert.Contains(
                 "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE",
                 capability.CliRoutes);
+            Assert.Contains(
+                "capture --port N --duration-seconds N --out FILE --rules RULES_FILE",
+                capability.CliRoutes);
+        }
+
+        private static void CopyFixture(string name, string destination)
+        {
+            using Stream source = typeof(CliAutoResponderTests).Assembly.GetManifestResourceStream(
+                $"XMAT.Tests.Fixtures.Farx.{name}") ?? throw new InvalidOperationException(name);
+            using FileStream output = File.Create(destination);
+            source.CopyTo(output);
         }
 
         private static async Task<(int ExitCode, string Output, string Error)> Run(params string[] args)

@@ -15,9 +15,10 @@ namespace XMAT.Operations.AutoResponder
     internal sealed record AutoResponderRulesRequest(string FilePath, Uri TestUrl = null, string Method = null, string SazPath = null,
         AutoResponderRuleSet Rules = null);
 
-    internal sealed record AutoResponderMatchResult(int? MatchedRuleIndex, int? ResponseStatus, string Action = null);
+    internal sealed record AutoResponderMatchResult(
+        int? MatchedRuleIndex, int? ResponseStatus, string Action = null, string Verdict = null);
     internal sealed record AutoResponderRulesResult(int RuleCount, int? MatchedRuleIndex, int? ResponseStatus,
-        IReadOnlyList<AutoResponderMatchResult> Sessions = null, string Action = null);
+        IReadOnlyList<AutoResponderMatchResult> Sessions = null, string Action = null, string Verdict = null);
 
     // Offline only: never enables rules or sends requests.
     internal sealed class AutoResponderRulesOperation :
@@ -75,7 +76,10 @@ namespace XMAT.Operations.AutoResponder
                 rules.ApplyImport(staged);
                 cancellationToken.ThrowIfCancellationRequested();
 
-                AutoResponderMatchResult Match(string method, Uri url) => Describe(rules.Evaluate(method, url));
+                AutoResponderMatchResult Match(string method, Uri url) =>
+                    staged.HasEnabledUnresolved
+                        ? new(null, null, null, "indeterminate")
+                        : Describe(rules.Evaluate(method, url));
 
                 if (request.SazPath != null)
                 {
@@ -99,7 +103,8 @@ namespace XMAT.Operations.AutoResponder
                 var match = request.TestUrl == null ? null : Match(request.Method, request.TestUrl);
                 return OperationResult<AutoResponderRulesResult>.Success(
                     new AutoResponderRulesResult(
-                        staged.Rules.Count, match?.MatchedRuleIndex, match?.ResponseStatus, Action: match?.Action));
+                        staged.Rules.Count, match?.MatchedRuleIndex, match?.ResponseStatus,
+                        Action: match?.Action, Verdict: match?.Verdict));
             }
             catch (OperationCanceledException)
             {
@@ -129,14 +134,21 @@ namespace XMAT.Operations.AutoResponder
         // Shared first-match preview evaluates as if AutoResponder were enabled.
         internal static AutoResponderMatchResult Test(AutoResponderRuleSet rules, string method, Uri url)
         {
+            if (rules.HasEnabledUnresolved)
+                return new(null, null, null, "indeterminate");
             var evaluator = new AutoResponderRules();
             evaluator.ApplyImport(rules);
             return Describe(evaluator.Evaluate(method, url));
         }
 
-        internal static AutoResponderMatchResult Describe(AutoResponderDecision decision) =>
-            new(decision.MatchedRuleIndex, decision.Status,
-                decision.Rule?.Action.ToString().ToLowerInvariant() ?? (decision.LocalMiss ? "local404" : "passthrough"));
+        internal static AutoResponderMatchResult Describe(AutoResponderDecision decision)
+        {
+            int? index = decision.MatchedRuleIndex;
+            string action = decision.Rule?.Action.ToString().ToLowerInvariant() ??
+                (decision.LocalMiss ? "local404" : "passthrough");
+            return new(index, decision.Status, action,
+                index != null ? "matched" : "unmatched");
+        }
 
         private static bool IsValidTestTarget(Uri url, string method) =>
             url.IsAbsoluteUri &&
@@ -147,7 +159,9 @@ namespace XMAT.Operations.AutoResponder
             !url.OriginalString.Contains('#') &&
             IsValidTestMethod(method);
 
-        internal static bool IsValidTestMethod(string method) => RequestReplayDraft.IsValidMethod(method) && method != "*";
+        internal static bool IsValidTestMethod(string method) =>
+            RequestReplayDraft.IsValidMethod(method) && method != "*" &&
+            !method.Equals("CONNECT", StringComparison.OrdinalIgnoreCase);
 
         private static OperationResult<AutoResponderRulesResult> Failure(
             OperationOutcome outcome,

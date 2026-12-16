@@ -46,6 +46,9 @@
   <ItemGroup>
     <EmbeddedResource Include="..\XMAT\App.xaml" LogicalName="XMAT.Tests.App.xaml" />
     <EmbeddedResource Include="..\XMAT\Windows\MainWindow.xaml" LogicalName="XMAT.Tests.MainWindow.xaml" />
+    <EmbeddedResource Include="Fixtures\Farx\*.farx"
+                      LogicalName="XMAT.Tests.Fixtures.Farx.%(Filename)%(Extension)"
+                      WithCulture="false" />
   </ItemGroup>
 
   <Import Project="..\XMAT.AgentBridge\AgentBridge.targets" />
