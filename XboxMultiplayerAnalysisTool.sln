@@ -15,6 +15,8 @@ Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "XMAT.DesignSystem", "XMAT.D
 EndProject
 Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "XMAT.Tests.Echo", "XMAT.Tests.Echo\XMAT.Tests.Echo.csproj", "{19A562AB-93D1-41CE-BE78-40D4B626B8D4}"
 EndProject
+Project("{9A19103F-16F7-4668-BE54-9A1E7A4F7556}") = "ICSharpCode.AvalonEdit", "ThirdParty\AvalonEdit\ICSharpCode.AvalonEdit\ICSharpCode.AvalonEdit.csproj", "{7E0C4D2A-5B1F-4A8E-9C3D-6F2B8A1E4D57}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|x64 = Debug|x64
@@ -45,6 +47,10 @@ Global
 		{19A562AB-93D1-41CE-BE78-40D4B626B8D4}.Debug|x64.Build.0 = Debug|x64
 		{19A562AB-93D1-41CE-BE78-40D4B626B8D4}.Release|x64.ActiveCfg = Release|x64
 		{19A562AB-93D1-41CE-BE78-40D4B626B8D4}.Release|x64.Build.0 = Release|x64
+		{7E0C4D2A-5B1F-4A8E-9C3D-6F2B8A1E4D57}.Debug|x64.ActiveCfg = Debug|x64
+		{7E0C4D2A-5B1F-4A8E-9C3D-6F2B8A1E4D57}.Debug|x64.Build.0 = Debug|x64
+		{7E0C4D2A-5B1F-4A8E-9C3D-6F2B8A1E4D57}.Release|x64.ActiveCfg = Release|x64
+		{7E0C4D2A-5B1F-4A8E-9C3D-6F2B8A1E4D57}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

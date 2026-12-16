@@ -111,7 +111,7 @@ changes since the last save.
 The editor has no IntelliSense or completion.
 Not all .NET namespaces and objects are available.
 
-The editor uses AvalonEdit 6.3.1.120, which is MIT-licensed; its notice is included
+The editor uses AvalonEdit 6.3.2, built from source for .NET 10. It is MIT-licensed; its notice is included
 with the application.
 
 For collecting logs when compilation or execution fails, see
