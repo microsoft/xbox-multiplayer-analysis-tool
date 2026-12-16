@@ -81,28 +81,35 @@ namespace XMAT.WebServiceCapture.Proxy
         private Task _stopTask;
         private int _pendingStarts;
 
-        // Test seam: cancellation token of the current run, so tests can wait for a stop's cancellation.
+        // Cancellation token of the current run; tests also wait on it for a stop's cancellation.
         internal CancellationToken RunCancellationToken => _cts?.Token ?? CancellationToken.None;
 
         // Test seam: called with the phase name after each startup step so tests can inject failures.
+        [TestSeam]
         internal Action<string> StartupFaultInjection { get; set; }
 
+        [TestSeam]
         internal Func<string, X509Certificate2> InterceptedCertificateOverride { get; set; }
 
+        [TestSeam]
         internal Func<HttpMessageHandler> UpstreamHandlerFactory { get; set; }
 
         // Test seam: called during teardown, after the hosts are stopped.
+        [TestSeam]
         internal Action ShutdownFaultInjection { get; set; }
 
         // Test seam: called at the end of teardown, just before the log is closed.
+        [TestSeam]
         internal Action LogCloseFaultInjection { get; set; }
 
         // Test seam: pause after a live policy rejection, before committing the abort.
+        [TestSeam]
         internal Func<Task> BeforeSslConnectionRecheckAbortAsync { get; set; }
 
         private bool _logOpen;
 
         // Test seam.
+        [TestSeam]
         internal TimeSpan StopDeadline { get; set; } = ProxyShutdownPolicy.Deadline;
 
         // Accepted connections that were still open when the deadline expired on the last stop.

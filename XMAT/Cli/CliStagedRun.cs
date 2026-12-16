@@ -44,6 +44,7 @@ namespace XMAT.Cli
 
         // Test seam, null in production: a bound for the finalization that is only used when it is shorter. AsyncLocal, so
         // it reaches only the run of the test that sets it.
+        [TestSeam]
         internal static readonly AsyncLocal<TimeSpan?> FinalizationBoundSeam = new();
 
         // The finalization's bound for this run: FinalizationBound, or the seam's when that is shorter and not negative, so

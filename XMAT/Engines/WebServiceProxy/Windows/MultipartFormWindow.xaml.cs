@@ -98,14 +98,19 @@ namespace XMAT.WebServiceCapture
         // off the UI thread, by default MultipartForm.Build with RandomBytes and Progress; the random bytes of the form's
         // boundary, by default MultipartForm.Build's own; and Progress, given to each measurement and build that the window
         // runs, which calls it after every unit of its work.
+        [TestSeam]
         internal Func<string> ChooseFile { get; set; }
 
+        [TestSeam]
         internal Func<string, long, CancellationToken, Task<ReplayBodyRead>> ReadFile { get; set; }
 
+        [TestSeam]
         internal Func<IReadOnlyList<MultipartPart>, CancellationToken, MultipartFormBody> BuildBody { get; set; }
 
+        [TestSeam]
         internal Func<byte[]> RandomBytes { get; set; }
 
+        [TestSeam]
         internal MultipartProgress Progress { get; set; }
 
         // Whether a pick or Use form is in progress.

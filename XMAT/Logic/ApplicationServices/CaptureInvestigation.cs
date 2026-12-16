@@ -46,6 +46,7 @@ namespace XMAT.ApplicationServices
         }
 
         // Test seam.
+        [TestSeam]
         internal Func<CancellationToken, Task> SnapshotAcquired { get; set; }
 
         private static readonly string[] WebMetadataFields =

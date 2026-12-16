@@ -88,14 +88,18 @@ namespace XMAT
 
         // Test seams: how the new look's window shows, by default with its sound and modally, and the Windows message box,
         // by default MessageBox.Show with the same parameters.
+        [TestSeam]
         internal static Func<MessageWindow, MessageBoxResult> ShowModal { get; set; }
 
+        [TestSeam]
         internal static Func<Window, string, string, MessageBoxButton, MessageBoxImage, MessageBoxResult, MessageBoxResult>
             ShowInWindows { get; set; }
 
         // Test seam: where Ctrl+C puts the message, by default the clipboard.
+        [TestSeam]
         internal Action<string> CopyText { get; set; }
 
+        [TestSeam]
         internal ConfirmPanel Panel { get; }
 
         // The message the window shows: the caller's text, or the summary of a text that includes its details.

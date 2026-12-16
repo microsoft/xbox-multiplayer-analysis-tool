@@ -21,8 +21,10 @@ namespace XMAT.WebServiceCapture
         private readonly HashSet<TextComposition> _replayKeyCompositions = new();
 
         // Test seam.
+        [TestSeam]
         internal Func<ModifierKeys> ReadModifiers { get; set; } = () => Keyboard.Modifiers;
 
+        [TestSeam]
         internal ContextMenu ReissueCountsMenu { get; private set; }
 
         private void InitializeReplayKeys()

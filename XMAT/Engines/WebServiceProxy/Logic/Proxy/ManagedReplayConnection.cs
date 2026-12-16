@@ -702,6 +702,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private long _lastId;
 
         // Test seam.
+        [TestSeam]
         internal TimeSpan ClientCloseGrace { get; set; } = TimeSpan.FromSeconds(2);
 
         internal int ActiveCount

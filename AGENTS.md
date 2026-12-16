@@ -22,7 +22,8 @@ Preserve these invariants:
 - Shaping is an explicit-proxy feature. It shapes the client-to-XMAT leg, not
   UDP, the XMAT-to-origin leg, or a device's network link.
 - `NetworkShapingController` is the live source of policy and change history.
-  GUI and CLI updates must use the shared `SetNetworkShapingOperation`.
+  GUI and CLI updates must use the shared `SetNetworkShapingOperation`
+  (`DocumentedRuleTests` checks that it is the only caller of `Apply`).
 - Keep shared directional budgets, bounded buffering, cancellation cleanup, and
   live profile changes for open connections.
 - Recorded metadata is anonymous and descriptive only. Reading or importing a

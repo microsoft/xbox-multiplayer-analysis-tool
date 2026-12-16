@@ -26,6 +26,8 @@ namespace XMAT.Tests.HeadlessParity
         IReadOnlyList<string> Members,
         IReadOnlyDictionary<string, string> Paths);
 
+    internal sealed record MemberUse(string CallerType, string Caller, string Callee);
+
     // Inventories calls from non-UI code to APIs that only work inside the WPF application: message boxes (MessageBox and
     // XMAT's MessageWindow), modal dialogs, Application.Current, the Dispatcher, CommandManager and
     // PublicUtilities.SafeInvoke. Reads IL with System.Reflection.Metadata only and never loads the scanned assembly.
@@ -116,6 +118,15 @@ namespace XMAT.Tests.HeadlessParity
             using FileStream stream = File.OpenRead(assemblyPath);
             using var image = new PEReader(stream);
             return new ForbiddenCallScanner(image).ScanMembersUsedBy(typeNames, membersByType);
+        }
+
+        // Every method or field use in the assembly's IL, attributed like MembersUsedBy to the user-written member whose
+        // code it is: the caller's type, "Type::Member" of the caller and "Type::Member" of what it uses.
+        internal static IReadOnlyList<MemberUse> MemberUses(string assemblyPath)
+        {
+            using FileStream stream = File.OpenRead(assemblyPath);
+            using var image = new PEReader(stream);
+            return new ForbiddenCallScanner(image).ScanMemberUses();
         }
 
         // Every member used by the in-assembly call closure from entryMembers ("Type::Member"). The closure includes
@@ -291,6 +302,34 @@ namespace XMAT.Tests.HeadlessParity
             }
 
             return members.ToList();
+        }
+
+        private List<MemberUse> ScanMemberUses()
+        {
+            var uses = new List<MemberUse>();
+            foreach (TypeDefinitionHandle typeHandle in _metadata.TypeDefinitions)
+            {
+                TypeDefinition type = _metadata.GetTypeDefinition(typeHandle);
+                foreach (MethodDefinition method in type.GetMethods().Select(_metadata.GetMethodDefinition))
+                {
+                    if (method.RelativeVirtualAddress == 0)
+                    {
+                        continue;
+                    }
+
+                    (TypeDefinitionHandle userType, string userMethod) = DeclaringMember(typeHandle, method);
+                    string callerType = TypeName(userType);
+                    foreach ((OpCode instruction, EntityHandle operand) in MemberOperands(method))
+                    {
+                        (string memberType, string member) = instruction.OperandType == OperandType.InlineField
+                            ? DescribeField(operand)
+                            : DescribeMethodMember(operand);
+                        uses.Add(new MemberUse(callerType, callerType + "::" + userMethod, memberType + "::" + member));
+                    }
+                }
+            }
+
+            return uses;
         }
 
         private ReachableMemberClosure ScanMembersReachableFrom(
