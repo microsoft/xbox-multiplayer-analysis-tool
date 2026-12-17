@@ -66,6 +66,8 @@ namespace XMAT.Operations.Captures
         {
             proxy.ReceivedSslConnectionRequest += (_, args) =>
                 args.AcceptConnection &= RecordRequest(args.Request, args.Timestamp, args.ConnectionID, args.ClientIP);
+            proxy.CleartextConnectEstablished += (_, args) =>
+                RecordCleartextConnect(args.Request);
             // As in the GUI, web requests are attributed to the capture device so analysis counts them as one console.
             proxy.ReceivedWebRequest += (_, args) =>
                 args.AcceptRequest &= RecordRequest(args.Request, args.Timestamp, args.ConnectionID, DeviceName);
@@ -138,6 +140,29 @@ namespace XMAT.Operations.Captures
             command.Parameters.AddWithValue("$id", request.RequestNumber);
             if (command.ExecuteNonQuery() != 1)
                 throw new InvalidOperationException("The ended request's row is missing.");
+        });
+
+        private bool RecordCleartextConnect(
+            ClientRequest request) => Guard(() =>
+        {
+            using var command =
+                _connection.CreateCommand();
+            command.CommandText =
+                $"UPDATE {WebServiceCaptureMethod.TableName} SET " +
+                $"\"{WebServiceCaptureMethod.FieldKey_RequestScheme}\"=$scheme " +
+                $"WHERE id=$id AND " +
+                $"\"{WebServiceCaptureMethod.FieldKey_RequestMethod}\"='CONNECT'";
+            command.Parameters.AddWithValue(
+                "$scheme",
+                Uri.UriSchemeHttp);
+            command.Parameters.AddWithValue(
+                "$id",
+                request.RequestNumber);
+            if (command.ExecuteNonQuery() != 1)
+            {
+                throw new InvalidOperationException(
+                    "The cleartext CONNECT request's row is missing.");
+            }
         });
 
         private bool RecordRequest(ClientRequest request, DateTime timestamp, int connection, string clientIp) => Guard(() =>

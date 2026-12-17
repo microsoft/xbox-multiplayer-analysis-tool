@@ -8,6 +8,7 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Sockets;
 using System.Net.WebSockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -195,7 +196,7 @@ namespace XMAT.Tests
         {
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
-            registry.Register(53000, new InterceptedTunnelContext(1000, new ClientRequest()));
+            registry.Register(0, IPAddress.Loopback, 53000, new InterceptedTunnelContext(1000, new ClientRequest()));
             var upstreamHandler = new RecordingHandler
             {
                 Response = new HttpResponseMessage(HttpStatusCode.OK)
@@ -213,6 +214,7 @@ namespace XMAT.Tests
             using var client = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(proxy, client, registry);
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
             context.Request.Scheme = "https";
             context.Request.Method = "GET";
@@ -239,10 +241,297 @@ namespace XMAT.Tests
             var first = new InterceptedTunnelContext(1000, new ClientRequest());
             var second = new InterceptedTunnelContext(1001, new ClientRequest());
 
-            Assert.True(registry.TryRegister(53000, first));
-            Assert.False(registry.TryRegister(53000, second));
-            Assert.True(registry.TryGet(53000, out var registered));
+            Assert.True(registry.TryRegister(0, IPAddress.Loopback, 53000, first));
+            Assert.False(registry.TryRegister(0, IPAddress.Loopback, 53000, second));
+            Assert.True(registry.TryGet(0, IPAddress.Loopback, 53000, out var registered));
             Assert.Same(first, registered);
+        }
+
+        [Fact]
+        public void TunnelRegistrySeparatesListenersWithTheSameRelayPort()
+        {
+            var registry = new InterceptedTunnelRegistry();
+            var tls = new InterceptedTunnelContext(1000, new ClientRequest());
+            var plain = new InterceptedTunnelContext(1001, new ClientRequest());
+
+            registry.Register(51000, IPAddress.Loopback, 53000, tls);
+            registry.Register(51001, IPAddress.Loopback, 53000, plain);
+
+            Assert.True(registry.TryGet(51000, IPAddress.Loopback, 53000, out InterceptedTunnelContext foundTls));
+            Assert.Same(tls, foundTls);
+            Assert.True(registry.TryGet(51001, IPAddress.Loopback, 53000, out InterceptedTunnelContext foundPlain));
+            Assert.Same(plain, foundPlain);
+
+            registry.Remove(51000, IPAddress.Loopback, 53000);
+            Assert.False(registry.TryGet(51000, IPAddress.Loopback, 53000, out _));
+            Assert.True(registry.TryGet(51001, IPAddress.Loopback, 53000, out _));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void TunnelRegistryCanonicalizesMappedIpv4RelayAddresses(
+            bool registerMapped)
+        {
+            var registry =
+                new InterceptedTunnelRegistry();
+            var tunnel =
+                new InterceptedTunnelContext(
+                    1000,
+                    new ClientRequest());
+            IPAddress mapped =
+                IPAddress.Loopback.MapToIPv6();
+            IPAddress registeredAddress =
+                registerMapped
+                    ? mapped
+                    : IPAddress.Loopback;
+            IPAddress lookupAddress =
+                registerMapped
+                    ? IPAddress.Loopback
+                    : mapped;
+
+            registry.Register(
+                51000,
+                registeredAddress,
+                53000,
+                tunnel);
+
+            Assert.True(
+                registry.TryGet(
+                    51000,
+                    lookupAddress,
+                    53000,
+                    out InterceptedTunnelContext found));
+            Assert.Same(
+                tunnel,
+                found);
+            Assert.False(
+                registry.TryGet(
+                    51000,
+                    IPAddress.Parse("127.0.0.2"),
+                    53000,
+                    out _));
+            Assert.False(
+                registry.TryGet(
+                    51000,
+                    IPAddress.IPv6Loopback,
+                    53000,
+                    out _));
+
+            registry.Remove(
+                51000,
+                lookupAddress,
+                53000);
+            Assert.False(
+                registry.TryGet(
+                    51000,
+                    registeredAddress,
+                    53000,
+                    out _));
+        }
+
+        [Fact]
+        public async Task PrivateListenerRejectsRegistrationForDifferentRelayAddress()
+        {
+            using var certificate =
+                CreateCertificate();
+            var proxy =
+                new WebServiceProxy
+                {
+                    InterceptedCertificateOverride =
+                        _ => certificate,
+                };
+            proxy.Reset();
+            InterceptedTunnelRegistry registry =
+                InterceptedTunnels(proxy);
+            int policyCalls = 0;
+            proxy.WebRequestPolicyAsync =
+                (_, _) =>
+                {
+                    Interlocked.Increment(
+                        ref policyCalls);
+                    return Task.FromResult(true);
+                };
+            var upstream =
+                new RecordingHandler();
+            using var upstreamClient =
+                new HttpClient(upstream);
+            var application =
+                new InterceptedProxyApplication(
+                    proxy,
+                    upstreamClient,
+                    registry);
+            await using InterceptedHttpHost host =
+                CreateInterceptedHost(
+                    proxy,
+                    application.InvokeAsync);
+            await host.StartAsync(
+                CancellationToken.None);
+            using var timeout =
+                new CancellationTokenSource(
+                    TimeSpan.FromSeconds(10));
+            using var client =
+                new TcpClient(
+                    AddressFamily.InterNetwork);
+            client.Client.Bind(
+                new IPEndPoint(
+                    IPAddress.Parse("127.0.0.2"),
+                    0));
+            int relayPort =
+                ((IPEndPoint)client.Client.LocalEndPoint)
+                    .Port;
+            var context =
+                new InterceptedTunnelContext(
+                    1000,
+                    new ClientRequest
+                    {
+                        Method = "CONNECT",
+                        Host = "registered.example",
+                        Port = 443,
+                        Path = "registered.example:443",
+                    });
+            RegisterTunnel(
+                registry,
+                host.PlainPort,
+                IPAddress.Loopback,
+                relayPort,
+                context);
+            try
+            {
+                await client.ConnectAsync(
+                    IPAddress.Loopback,
+                    host.PlainPort,
+                    timeout.Token);
+                using NetworkStream stream =
+                    client.GetStream();
+                await stream.WriteAsync(
+                    "GET /address-mismatch HTTP/1.1\r\n"u8
+                        .ToArray(),
+                    timeout.Token);
+                await stream.WriteAsync(
+                    "Host: registered.example\r\n"u8
+                        .ToArray(),
+                    timeout.Token);
+                await stream.WriteAsync(
+                    "Connection: close\r\n\r\n"u8
+                        .ToArray(),
+                    timeout.Token);
+                await stream.FlushAsync(
+                    timeout.Token);
+                using var reader =
+                    new StreamReader(
+                        stream,
+                        Encoding.ASCII);
+                string response =
+                    await reader.ReadToEndAsync(
+                        timeout.Token);
+
+                Assert.Contains(
+                    "HTTP/1.1 502",
+                    response,
+                    StringComparison.Ordinal);
+                Assert.Equal(
+                    0,
+                    policyCalls);
+                Assert.Null(
+                    upstream.Request);
+            }
+            finally
+            {
+                RemoveTunnel(
+                    registry,
+                    host.PlainPort,
+                    IPAddress.Loopback,
+                    relayPort);
+            }
+        }
+
+        [Fact]
+        public void CertificateSelectionRejectsRegistrationForDifferentRelayAddress()
+        {
+            using var certificate =
+                CreateCertificate();
+            string selectedHost =
+                null;
+            var proxy =
+                new WebServiceProxy
+                {
+                    InterceptedCertificateOverride =
+                        host =>
+                        {
+                            selectedHost =
+                                host;
+                            return certificate;
+                        },
+                };
+            proxy.Reset();
+            InterceptedTunnelRegistry registry =
+                InterceptedTunnels(proxy);
+            var connectRequest =
+                new ClientRequest
+                {
+                    Method = "CONNECT",
+                    Host = "registered.example",
+                    Port = 443,
+                    Path = "registered.example:443",
+                };
+            int completed = 0;
+            proxy.CompletedSslConnectionRequest +=
+                (_, _) =>
+                    Interlocked.Increment(
+                        ref completed);
+            const int ListenerPort = 51000;
+            const int RelayPort = 53000;
+            RegisterTunnel(
+                registry,
+                ListenerPort,
+                IPAddress.Loopback,
+                RelayPort,
+                new InterceptedTunnelContext(
+                    1000,
+                    connectRequest));
+            try
+            {
+                X509Certificate2 selected =
+                    InvokeCertificateSelector(
+                        proxy,
+                        ListenerPort,
+                        IPAddress.Parse("127.0.0.2"),
+                        RelayPort,
+                        hostName: null);
+
+                Assert.Same(
+                    certificate,
+                    selected);
+                Assert.Equal(
+                    "localhost",
+                    selectedHost);
+                Assert.Equal(
+                    0,
+                    completed);
+            }
+            finally
+            {
+                RemoveTunnel(
+                    registry,
+                    ListenerPort,
+                    IPAddress.Loopback,
+                    RelayPort);
+            }
+        }
+
+        [Theory]
+        [InlineData(0x16, true)]
+        [InlineData(0x80, false)]
+        [InlineData(0x50, false)]
+        public void ProtocolSelectionUsesOnlyTheTlsHandshakeRecordType(
+            byte firstByte,
+            bool expectsTls)
+        {
+            Assert.Equal(
+                expectsTls,
+                ForwardProxyConnectionHandler.SelectInterceptedTunnelProtocol(firstByte) ==
+                    InterceptedTunnelProtocol.Tls);
         }
 
         [Fact]
@@ -262,7 +551,9 @@ namespace XMAT.Tests
                 Port = 443
             };
             registry.Register(
-                remotePort: 53000,
+                listenerPort: 0,
+                relayAddress: IPAddress.Loopback,
+                relayPort: 53000,
                 new InterceptedTunnelContext(1000, connectRequest));
 
             ClientRequest capturedRequest = null;
@@ -283,6 +574,7 @@ namespace XMAT.Tests
             var application = new InterceptedProxyApplication(proxy, httpClient, registry);
 
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
             context.Request.Protocol = "HTTP/2";
             context.Request.Scheme = "https";
@@ -324,7 +616,7 @@ namespace XMAT.Tests
         {
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
-            registry.Register(53000, new InterceptedTunnelContext(1000, new ClientRequest()));
+            registry.Register(0, IPAddress.Loopback, 53000, new InterceptedTunnelContext(1000, new ClientRequest()));
             ServerResponse capturedResponse = null;
             proxy.ReceivedWebResponse += (_, args) => capturedResponse = args.Response;
             var upstreamHandler = new RecordingHandler
@@ -338,6 +630,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(proxy, httpClient, registry);
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
             context.Request.Protocol = "HTTP/2";
             context.Request.Scheme = "https";
@@ -381,7 +674,7 @@ namespace XMAT.Tests
                     Port = 443,
                 };
             var tunnel = new InterceptedTunnelContext(1000, connectRequest, process);
-            registry.Register(53000, tunnel);
+            registry.Register(0, IPAddress.Loopback, 53000, tunnel);
             var requestContexts = new List<ClientProcessContext>();
             var responseContexts = new List<ClientProcessContext>();
             proxy.ReceivedWebRequest += (_, args) => requestContexts.Add(args.ProcessContext);
@@ -392,6 +685,7 @@ namespace XMAT.Tests
             foreach (int streamId in new[] { 1, 3, 5 })
             {
                 var context = new DefaultHttpContext();
+                context.Connection.RemoteIpAddress = IPAddress.Loopback;
                 context.Connection.RemotePort = 53000;
                 context.Request.Protocol = "HTTP/2";
                 context.Request.Scheme = "https";
@@ -437,6 +731,7 @@ namespace XMAT.Tests
                 httpClient,
                 new InterceptedTunnelRegistry());
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53001;
 
             await application.InvokeAsync(context);
@@ -465,6 +760,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             proxy.ReceivedWebResponse += (_, args) =>
@@ -488,6 +785,7 @@ namespace XMAT.Tests
                 httpClient,
                 registry);
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
             context.Request.Protocol = "HTTP/2";
             context.Request.Scheme = "https";
@@ -515,6 +813,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             ServerResponse capturedResponse = null;
@@ -556,6 +856,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var stopping = new CancellationTokenSource();
@@ -594,6 +896,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             var policyStarted = new TaskCompletionSource(
@@ -645,6 +949,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var stopping = new CancellationTokenSource();
@@ -675,6 +981,8 @@ namespace XMAT.Tests
             var proxy = new WebServiceProxy();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53000,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var httpClient = new HttpClient(
@@ -694,12 +1002,15 @@ namespace XMAT.Tests
             proxy.Reset();
             var registry = new InterceptedTunnelRegistry();
             registry.Register(
+                0,
+                IPAddress.Loopback,
                 53002,
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var httpClient = new HttpClient(
                 new ThrowingHandler(new HttpRequestException("upstream unavailable")));
             var application = new InterceptedProxyApplication(proxy, httpClient, registry);
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53002;
             context.Request.Protocol = "HTTP/2";
             context.Request.Scheme = "https";
@@ -718,7 +1029,7 @@ namespace XMAT.Tests
             using var certificate = CreateCertificate();
             string observedProtocol = null;
             await using var host = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 async context =>
                 {
                     observedProtocol = context.Request.Protocol;
@@ -752,7 +1063,7 @@ namespace XMAT.Tests
             using var certificate = CreateCertificate();
             string observedProtocol = null;
             await using var host = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 async context =>
                 {
                     observedProtocol = context.Request.Protocol;
@@ -803,10 +1114,12 @@ namespace XMAT.Tests
             var requestCompleted = new TaskCompletionSource<Exception>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             await using var host = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 async context =>
                 {
                     registry.TryRegister(
+                        context.Connection.LocalPort,
+                        context.Connection.RemoteIpAddress,
                         context.Connection.RemotePort,
                         new InterceptedTunnelContext(1000, new ClientRequest()));
                     try
@@ -860,11 +1173,13 @@ namespace XMAT.Tests
             var application = new InterceptedProxyApplication(proxy, httpClient, registry);
             string receivedTransferEncoding = null;
             await using var host = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 context =>
                 {
                     receivedTransferEncoding = context.Request.Headers.TransferEncoding.ToString();
                     registry.TryRegister(
+                        context.Connection.LocalPort,
+                        context.Connection.RemoteIpAddress,
                         context.Connection.RemotePort,
                         new InterceptedTunnelContext(1000, new ClientRequest()));
                     return application.InvokeAsync(context);
@@ -912,7 +1227,7 @@ namespace XMAT.Tests
         {
             using var certificate = CreateCertificate();
             await using var origin = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 context => context.Response.WriteAsync("origin-response"));
             await origin.StartAsync(CancellationToken.None);
 
@@ -933,7 +1248,7 @@ namespace XMAT.Tests
                 upstreamClient,
                 tunnels);
             await using var intercepted = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 application.InvokeAsync);
             await intercepted.StartAsync(CancellationToken.None);
 
@@ -1333,7 +1648,7 @@ namespace XMAT.Tests
                 upstreamClient,
                 tunnels);
             await using var intercepted = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 application.InvokeAsync);
             await intercepted.StartAsync(CancellationToken.None);
 
@@ -1695,11 +2010,17 @@ namespace XMAT.Tests
             var application = new InterceptedProxyApplication(proxy, upstreamClient, registry);
             (string Path, bool Upgrade) observed = default;
             await using var intercepted = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 context =>
                 {
                     observed = (context.Request.Path.Value, context.WebSockets.IsWebSocketRequest);
-                    registry.Register(context.Connection.RemotePort, new InterceptedTunnelContext(1000, new ClientRequest()));
+                    registry.Register(
+                        context.Connection.LocalPort,
+                        context.Connection.RemoteIpAddress,
+                        context.Connection.RemotePort,
+                        new InterceptedTunnelContext(
+                            1000,
+                            new ClientRequest()));
                     return application.InvokeAsync(context);
                 });
             await intercepted.StartAsync(CancellationToken.None);
@@ -1740,7 +2061,7 @@ namespace XMAT.Tests
         {
             using var certificate = CreateCertificate();
             await using var origin = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 context =>
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
@@ -1790,7 +2111,7 @@ namespace XMAT.Tests
             WebSocketOpenedEventArgs opened = null;
             using var certificate = CreateCertificate();
             await using var origin = new InterceptedHttpHost(
-                (_, _) => certificate,
+                (_, _, _, _) => certificate,
                 async context =>
                 {
                     using WebSocket socket = await context.WebSockets.AcceptWebSocketAsync();
@@ -2191,7 +2512,7 @@ namespace XMAT.Tests
                     registry);
                 var interceptedPort = 0;
                 await using var intercepted = new InterceptedHttpHost(
-                    (_, _) => certificate,
+                    (_, _, _, _) => certificate,
                     context =>
                     {
                         interceptedPort = context.Connection.RemotePort;
@@ -2235,7 +2556,12 @@ namespace XMAT.Tests
                     {
                         using var response = await requestTask.WaitAsync(TimeSpan.FromSeconds(5));
                     });
-                    Assert.False(registry.TryGet(interceptedPort, out _));
+                    Assert.False(
+                        registry.TryGet(
+                            intercepted.Port,
+                            IPAddress.Loopback,
+                            interceptedPort,
+                            out _));
                 }
                 finally
                 {
@@ -2250,6 +2576,7 @@ namespace XMAT.Tests
         private static DefaultHttpContext CreateRequestContext()
         {
             var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
             context.Request.Protocol = "HTTP/2";
             context.Request.Scheme = "https";
@@ -2353,7 +2680,7 @@ namespace XMAT.Tests
                 Timeout = upstreamTimeout ?? TimeSpan.FromSeconds(20)
             };
             var application = new InterceptedProxyApplication(proxy, upstream, tunnels);
-            await using var intercepted = new InterceptedHttpHost((_, _) => certificate, application.InvokeAsync);
+            await using var intercepted = new InterceptedHttpHost((_, _, _, _) => certificate, application.InvokeAsync);
             using var forward = CreateForwardProxyHost(proxy, upstream, intercepted, tunnels, new Logger());
             try
             {
@@ -2380,6 +2707,156 @@ namespace XMAT.Tests
                 await forward.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
                 await origin.StopAsync().WaitAsync(TimeSpan.FromSeconds(10));
             }
+        }
+
+        private static InterceptedTunnelRegistry InterceptedTunnels(
+            WebServiceProxy proxy)
+        {
+            FieldInfo field =
+                typeof(WebServiceProxy).GetField(
+                    "_interceptedTunnels",
+                    BindingFlags.Instance |
+                    BindingFlags.NonPublic);
+            return Assert.IsType<InterceptedTunnelRegistry>(
+                field.GetValue(proxy));
+        }
+
+        private static void RegisterTunnel(
+            InterceptedTunnelRegistry registry,
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
+            InterceptedTunnelContext context)
+        {
+            MethodInfo method =
+                typeof(InterceptedTunnelRegistry)
+                    .GetMethods(
+                        BindingFlags.Instance |
+                        BindingFlags.NonPublic)
+                    .Single(candidate =>
+                        candidate.Name ==
+                            "Register");
+            object[] arguments =
+                method.GetParameters().Length == 3
+                    ? new object[]
+                    {
+                        listenerPort,
+                        relayPort,
+                        context,
+                    }
+                    : new object[]
+                    {
+                        listenerPort,
+                        relayAddress,
+                        relayPort,
+                        context,
+                    };
+            method.Invoke(
+                registry,
+                arguments);
+        }
+
+        private static void RemoveTunnel(
+            InterceptedTunnelRegistry registry,
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort)
+        {
+            MethodInfo method =
+                typeof(InterceptedTunnelRegistry)
+                    .GetMethods(
+                        BindingFlags.Instance |
+                        BindingFlags.NonPublic)
+                    .Single(candidate =>
+                        candidate.Name ==
+                            "Remove");
+            object[] arguments =
+                method.GetParameters().Length == 2
+                    ? new object[]
+                    {
+                        listenerPort,
+                        relayPort,
+                    }
+                    : new object[]
+                    {
+                        listenerPort,
+                        relayAddress,
+                        relayPort,
+                    };
+            method.Invoke(
+                registry,
+                arguments);
+        }
+
+        private static X509Certificate2 InvokeCertificateSelector(
+            WebServiceProxy proxy,
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
+            string hostName)
+        {
+            MethodInfo method =
+                typeof(WebServiceProxy).GetMethod(
+                    "SelectInterceptedCertificate",
+                    BindingFlags.Instance |
+                    BindingFlags.NonPublic);
+            object[] arguments =
+                method.GetParameters().Length == 3
+                    ? new object[]
+                    {
+                        listenerPort,
+                        relayPort,
+                        hostName,
+                    }
+                    : new object[]
+                    {
+                        listenerPort,
+                        relayAddress,
+                        relayPort,
+                        hostName,
+                    };
+            return Assert.IsType<X509Certificate2>(
+                method.Invoke(
+                    proxy,
+                    arguments));
+        }
+
+        private static InterceptedHttpHost CreateInterceptedHost(
+            WebServiceProxy proxy,
+            RequestDelegate application)
+        {
+            MethodInfo selector =
+                typeof(WebServiceProxy).GetMethod(
+                    "SelectInterceptedCertificate",
+                    BindingFlags.Instance |
+                    BindingFlags.NonPublic);
+            ConstructorInfo constructor =
+                typeof(InterceptedHttpHost)
+                    .GetConstructors(
+                        BindingFlags.Instance |
+                        BindingFlags.NonPublic)
+                    .Single(candidate =>
+                        candidate.GetParameters()[0]
+                            .ParameterType
+                            .GetMethod("Invoke")
+                            .GetParameters()
+                            .Length ==
+                        selector.GetParameters()
+                            .Length);
+            Type selectorType =
+                constructor.GetParameters()[0]
+                    .ParameterType;
+            Delegate boundSelector =
+                selector.CreateDelegate(
+                    selectorType,
+                    proxy);
+            return Assert.IsType<InterceptedHttpHost>(
+                constructor.Invoke(
+                    new object[]
+                    {
+                        boundSelector,
+                        application,
+                    }));
         }
 
         private sealed class RecordingHandler : HttpMessageHandler

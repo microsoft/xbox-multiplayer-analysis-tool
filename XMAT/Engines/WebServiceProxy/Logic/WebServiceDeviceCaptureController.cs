@@ -920,6 +920,8 @@ namespace XMAT.WebServiceCapture
             {
                 streamingProxy.AutoResponder = AutoResponder;
                 streamingProxy.WebResponseProgressAsync = WebProxy_WebResponseProgressAsync;
+                streamingProxy.CleartextConnectEstablished +=
+                    WebProxy_CleartextConnectEstablished;
                 streamingProxy.RequestIntervention += (_, intervention) =>
                 {
                     if (!_captureCallbacks.TryBegin(out var lease))
@@ -2922,6 +2924,59 @@ namespace XMAT.WebServiceCapture
             if (updatedRecord != null)
             {
                 _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
+            }
+        }
+
+        private void WebProxy_CleartextConnectEstablished(
+            object sender,
+            CleartextConnectEstablishedEventArgs establishedEvent)
+        {
+            if (!_captureCallbacks.TryBegin(
+                    out var callbackLease))
+            {
+                return;
+            }
+
+            using var callbackLeaseScope =
+                callbackLease;
+            IDataRecord record =
+                FindCaptureRecord(
+                    establishedEvent.ProcessContext,
+                    establishedEvent.Request,
+                    out CaptureRowKey key);
+            if (record == null)
+            {
+                return;
+            }
+
+            void Update()
+            {
+                _dataTable.UpdateRow(
+                    record.RowId,
+                    new FieldValue<string>(
+                        WebServiceCaptureMethod
+                            .FieldKey_RequestScheme,
+                        Uri.UriSchemeHttp));
+            }
+
+            if (!TryUpdateCaptureRecord(
+                    establishedEvent.ProcessContext,
+                    key,
+                    Update))
+            {
+                return;
+            }
+
+            IDataRecord updatedRecord =
+                DataRecordFromRow(
+                    record.RowId);
+            if (updatedRecord != null)
+            {
+                _uiUpdateQueue.TryEnqueue(
+                    () =>
+                        HandleRowUpdated(
+                            updatedRecord,
+                            key));
             }
         }
 

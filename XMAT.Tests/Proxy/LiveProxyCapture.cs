@@ -126,6 +126,10 @@ namespace XMAT.Tests.Proxy
             .Where(record => record.Str(WebServiceCaptureMethod.FieldKey_RequestPath).EndsWith(path, StringComparison.Ordinal))
             .ToList();
 
+        internal IReadOnlyList<IDataRecord> RowsForMethod(string method) => _table.Dataset.DataRecords
+            .Where(record => record.Str(WebServiceCaptureMethod.FieldKey_RequestMethod) == method)
+            .ToList();
+
         // Best effort: a failed test still stops its proxy, and the cleanup never hides the test's own failure: a stop that
         // fails is only traced. The database is disposed last, whatever happened.
         public async ValueTask DisposeAsync()

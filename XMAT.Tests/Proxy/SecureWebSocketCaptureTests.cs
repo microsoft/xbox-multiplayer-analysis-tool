@@ -27,6 +27,10 @@ namespace XMAT.Tests.Proxy
             }, useTls: true, useWebSockets: true);
             using var certificate = ProxyTestHarness.CreateCertificate();
             await using LiveProxyCapture capture = await LiveProxyCapture.StartAsync(certificate);
+            var tlsCompleted = new TaskCompletionSource(
+                TaskCreationOptions.RunContinuationsAsynchronously);
+            capture.Proxy.CompletedSslConnectionRequest +=
+                (_, _) => tlsCompleted.TrySetResult();
             var displayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             CaptureUiApplicationFixture.RunOnApplication(_ =>
             {
@@ -41,6 +45,7 @@ namespace XMAT.Tests.Proxy
             client.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
 
             await client.ConnectAsync(new Uri($"wss://127.0.0.1:{origin.Port}/socket"), timeout.Token);
+            await tlsCompleted.Task.WaitAsync(timeout.Token);
             await client.SendAsync(payload, WebSocketMessageType.Text, true, timeout.Token);
             var echo = new byte[64];
             WebSocketReceiveResult received = await client.ReceiveAsync(echo, timeout.Token);

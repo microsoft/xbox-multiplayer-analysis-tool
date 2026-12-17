@@ -16,7 +16,7 @@ on the right side of the main window.
 
 | Event | When it runs |
 |---|---|
-| **SSL Connection Request** | When a client makes an HTTPS CONNECT request to a server |
+| **SSL Connection Request** | When a client makes a CONNECT request, before XMAT sends its response. This legacy event name does not mean the tunneled protocol has already been identified as TLS. |
 | **Web Request** | After the client sends a request, before XMAT forwards it to the server |
 | **Web Response** | After the server sends a response, before XMAT forwards it to the client; also for XMAT's CONNECT reply |
 
@@ -26,7 +26,7 @@ Each event starts with a commented sample that does nothing until you remove the
 **Scope warning:** an enabled script runs for every host passing through that capture
 unless it checks `Params.Request.Host`. A Web Response script should skip `CONNECT`
 requests unless changing tunnel behavior is intentional; delaying that reply delays
-every HTTPS tunnel.
+every CONNECT tunnel, including clients that place cleartext HTTP or `ws://` inside it.
 
 **Streamed responses:** event streams, audio and video (while **Automatically stream
 audio, video and event streams** is on), every response with a body (while **Stream all
