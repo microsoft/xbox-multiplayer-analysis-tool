@@ -24,6 +24,12 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
+    internal enum InterceptedTunnelProtocol
+    {
+        Http1,
+        Tls,
+    }
+
     internal class ForwardProxyConnectionHandler : ConnectionHandler
     {
         private readonly HttpClient _httpClient;
@@ -125,6 +131,8 @@ namespace XMAT.WebServiceCapture.Proxy
                 : CancellationTokenSource.CreateLinkedTokenSource(connection.ConnectionClosed, _applicationStopping, _breakpointRunStopping);
             var cancellationToken = connectionCancellation.Token;
             var connectionID = _proxy.GetNextConnectionID();
+            var clientEndPoint =
+                connection.RemoteEndPoint as IPEndPoint;
             var remoteEndPoint = managed != null
                 ? "managed replay"
                 : connection.RemoteEndPoint?.ToString() ?? "unknown";
@@ -133,7 +141,7 @@ namespace XMAT.WebServiceCapture.Proxy
             var processContext = new ClientProcessContext(
                 _proxy.RunId,
                 connectionID,
-                connection.RemoteEndPoint as IPEndPoint,
+                clientEndPoint,
                 connection.LocalEndPoint as IPEndPoint,
                 processClock.UtcNow,
                 processClock.Timestamp);
@@ -164,7 +172,6 @@ namespace XMAT.WebServiceCapture.Proxy
 
             _logger.Log(connectionID, LogLevel.INFO, $"Accepting connection from {remoteEndPoint}");
 
-            Guid? sslRegistration = null;
             try
             {
                 var stream =
@@ -251,14 +258,16 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (request.Method == "CONNECT")
                 {
                     request.Scheme = "https";
-                    sslRegistration = _proxy.TrackSslConnection(
+                    await HandleConnectAsync(
                         connectionID,
-                        (connection.RemoteEndPoint as IPEndPoint)?.Address.ToString() ?? remoteEndPoint,
+                        stream,
                         request,
-                        () => connection.Abort(new ConnectionAbortedException(
-                            "The enabled SSL script rejected this active connection.")),
-                        cancellationToken);
-                    await HandleConnectAsync(connectionID, stream, request, remoteEndPoint, processContext,
+                        clientEndPoint?.Address,
+                        processContext,
+                        () =>
+                            connection.Abort(
+                                new ConnectionAbortedException(
+                                    "The enabled SSL script rejected this active connection.")),
                         cancellationToken).ConfigureAwait(false);
                 }
                 else
@@ -294,8 +303,6 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             finally
             {
-                if (sslRegistration.HasValue)
-                    _proxy.UntrackSslConnection(sslRegistration.Value);
                 _proxy.RaiseConnectionClosed(connectionID, processContext);
             }
         }
@@ -304,85 +311,128 @@ namespace XMAT.WebServiceCapture.Proxy
             int connectionID,
             Stream clientStream,
             ClientRequest connectRequest,
-            string remoteEndPoint,
+            IPAddress clientAddress,
             ClientProcessContext processContext,
+            Action abort,
             CancellationToken ct)
         {
             connectRequest.Scheme = "https";
-            var clientIP = remoteEndPoint.Contains(':') ? remoteEndPoint.Split(':')[0] : remoteEndPoint;
-
-            if (!await _proxy.RaiseReceivedSslConnectionRequestAsync(
-                connectionID,
-                clientIP,
-                connectRequest,
-                ct,
-                processContext).ConfigureAwait(false))
+            string clientIP =
+                clientAddress?.ToString() ??
+                "unknown";
+            // This legacy SSL-named policy is CONNECT-level. Provisional tracking
+            // closes the live-script enablement race before the policy starts.
+            Guid? sslRegistration =
+                _proxy.TrackSslConnection(
+                    connectionID,
+                    clientIP,
+                    connectRequest,
+                    abort,
+                    ct);
+            try
             {
-                _logger.Log(connectionID, LogLevel.ERROR, "REJECTING SSL connection request");
-                return;
-            }
+                if (!await _proxy.RaiseReceivedSslConnectionRequestAsync(
+                    connectionID,
+                    clientIP,
+                    connectRequest,
+                    ct,
+                    processContext).ConfigureAwait(false))
+                {
+                    _logger.Log(connectionID, LogLevel.ERROR, "REJECTING SSL connection request");
+                    return;
+                }
 
-            string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
-            int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
-            if (_proxy.IsOwnListener(hostname, port))
-            {
-                LogConnection(connectionID, LogLevel.WARN, "Refused a CONNECT request that targets this proxy's own listener.");
-                await WriteProxyErrorAsync(
+                string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
+                int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
+                if (_proxy.IsOwnListener(hostname, port))
+                {
+                    LogConnection(connectionID, LogLevel.WARN, "Refused a CONNECT request that targets this proxy's own listener.");
+                    await WriteProxyErrorAsync(
+                        connectionID,
+                        clientStream,
+                        connectRequest,
+                        HttpStatusCode.LoopDetected,
+                        "Loop Detected",
+                        processContext,
+                        captureCompletion: true,
+                        cancellationToken: ct).ConfigureAwait(false);
+                    return;
+                }
+
+                // Send 200 Connection Established
+                var response = new ServerResponse
+                {
+                    RequestNumber = connectRequest.RequestNumber,
+                    Version = connectRequest.Version,
+                    Status = "200",
+                    StatusDescription = "Connection Established"
+                };
+                response.Headers["FiddlerGateway"] = "Direct";
+                response.Headers["StartTime"] = DateTime.Now.ToString("HH:mm:ss.fff");
+
+                if (!await _proxy.RaiseReceivedWebResponseAsync(
+                    connectionID,
+                    connectRequest,
+                    response,
+                    ct,
+                    processContext).ConfigureAwait(false))
+                {
+                    _logger.Log(connectionID, LogLevel.WARN, "CONNECT response was aborted.");
+                    return;
+                }
+
+                byte[] responseBytes = response.ToByteArray();
+                await clientStream.WriteAsync(responseBytes, ct).ConfigureAwait(false);
+                await clientStream.FlushAsync(ct).ConfigureAwait(false);
+
+                // A bypassed CONNECT remains opaque regardless of its tunneled protocol.
+                if (_proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname))
+                {
+                    _logger.Log(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
+                    _proxy.RaiseCompletedSslConnectionRequest(connectionID, connectRequest, processContext);
+                    await TunnelConnectionAsync(connectionID, clientStream, hostname, port, ct).ConfigureAwait(false);
+                    return;
+                }
+
+                byte[] prefix =
+                    await ReadInterceptedTunnelPrefixAsync(
+                        connectionID,
+                        clientStream,
+                        ct).ConfigureAwait(false);
+                if (prefix == null)
+                {
+                    return;
+                }
+
+                InterceptedTunnelProtocol protocol =
+                    SelectInterceptedTunnelProtocol(
+                        prefix[0]);
+                if (protocol ==
+                    InterceptedTunnelProtocol.Http1)
+                {
+                    _proxy.UntrackSslConnection(
+                        sslRegistration.Value);
+                    sslRegistration =
+                        null;
+                }
+
+                await TunnelInterceptedConnectionAsync(
                     connectionID,
                     clientStream,
                     connectRequest,
-                    HttpStatusCode.LoopDetected,
-                    "Loop Detected",
                     processContext,
-                    captureCompletion: true,
-                    cancellationToken: ct).ConfigureAwait(false);
-                return;
+                    protocol,
+                    prefix,
+                    ct).ConfigureAwait(false);
             }
-
-            // Send 200 Connection Established
-            var response = new ServerResponse
+            finally
             {
-                RequestNumber = connectRequest.RequestNumber,
-                Version = connectRequest.Version,
-                Status = "200",
-                StatusDescription = "Connection Established"
-            };
-            response.Headers["FiddlerGateway"] = "Direct";
-            response.Headers["StartTime"] = DateTime.Now.ToString("HH:mm:ss.fff");
-
-            if (!await _proxy.RaiseReceivedWebResponseAsync(
-                connectionID,
-                connectRequest,
-                response,
-                ct,
-                processContext).ConfigureAwait(false))
-            {
-                _logger.Log(connectionID, LogLevel.WARN, "CONNECT response was aborted.");
-                return;
+                if (sslRegistration.HasValue)
+                {
+                    _proxy.UntrackSslConnection(
+                        sslRegistration.Value);
+                }
             }
-
-            byte[] responseBytes = response.ToByteArray();
-            await clientStream.WriteAsync(responseBytes, ct).ConfigureAwait(false);
-            await clientStream.FlushAsync(ct).ConfigureAwait(false);
-
-            // If the host is on the bypass list, tunnel raw bytes without TLS interception
-            if (_proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname))
-            {
-                _logger.Log(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
-                _proxy.RaiseCompletedSslConnectionRequest(connectionID, connectRequest, processContext);
-                await TunnelConnectionAsync(connectionID, clientStream, hostname, port, ct).ConfigureAwait(false);
-                return;
-            }
-
-            // Keep this listener protocol-agnostic after CONNECT. Raw TLS bytes
-            // are handed to the private Kestrel host, which negotiates HTTP/1.1
-            // or HTTP/2 and invokes the shared capture application per request.
-            await TunnelInterceptedConnectionAsync(
-                connectionID,
-                clientStream,
-                connectRequest,
-                processContext,
-                ct).ConfigureAwait(false);
         }
 
         private async Task HandleHttpRequestAsync(
@@ -1534,6 +1584,69 @@ namespace XMAT.WebServiceCapture.Proxy
         private static int GetPortFromPath(string path) =>
             HostAuthority.TryParse(path, out _, out int? port) && port.HasValue ? port.Value : 443;
 
+        internal static InterceptedTunnelProtocol
+            SelectInterceptedTunnelProtocol(
+                byte firstByte)
+        {
+            return firstByte == 0x16
+                ? InterceptedTunnelProtocol.Tls
+                : InterceptedTunnelProtocol.Http1;
+        }
+
+        private async Task<byte[]>
+            ReadInterceptedTunnelPrefixAsync(
+                int connectionID,
+                Stream clientStream,
+                CancellationToken cancellationToken)
+        {
+            using var deadline =
+                CancellationTokenSource
+                    .CreateLinkedTokenSource(
+                        cancellationToken);
+            deadline.CancelAfter(
+                _requestReader.HeaderDeadline);
+            var prefix =
+                new byte[1];
+            try
+            {
+                int read =
+                    await clientStream.ReadAsync(
+                        prefix,
+                        deadline.Token)
+                        .ConfigureAwait(false);
+                if (read == 0)
+                {
+                    LogConnection(
+                        connectionID,
+                        LogLevel.DEBUG,
+                        "CONNECT client closed before selecting an intercepted protocol.");
+                    return null;
+                }
+
+                return prefix;
+            }
+            catch (OperationCanceledException) when (
+                !cancellationToken
+                    .IsCancellationRequested)
+            {
+                LogConnection(
+                    connectionID,
+                    LogLevel.DEBUG,
+                    "CONNECT client did not select an intercepted protocol before the request-header deadline.");
+                return null;
+            }
+            catch (Exception ex) when (
+                ex is IOException or
+                ObjectDisposedException)
+            {
+                LogConnection(
+                    connectionID,
+                    LogLevel.DEBUG,
+                    "CONNECT client closed before selecting an intercepted protocol.");
+                return null;
+            }
+        }
+
         private async Task TunnelConnectionAsync(int connectionID, Stream clientStream, string hostname, int port, CancellationToken ct)
         {
             using var tcpClient = new TcpClient();
@@ -1574,31 +1687,59 @@ namespace XMAT.WebServiceCapture.Proxy
             Stream clientStream,
             ClientRequest connectRequest,
             ClientProcessContext processContext,
+            InterceptedTunnelProtocol protocol,
+            ReadOnlyMemory<byte> prefix,
             CancellationToken ct)
         {
-            using var tcpClient = new TcpClient();
+            using var tcpClient =
+                new TcpClient(
+                    AddressFamily.InterNetwork);
+            int listenerPort =
+                protocol ==
+                    InterceptedTunnelProtocol.Tls
+                    ? _interceptedHost.Port
+                    : _interceptedHost.PlainPort;
             int localPort = 0;
+            IPAddress localAddress = null;
             bool registered = false;
 
             try
             {
                 await tcpClient.ConnectAsync(
                     IPAddress.Loopback,
-                    _interceptedHost.Port,
+                    listenerPort,
                     ct).ConfigureAwait(false);
 
                 // Kestrel exposes this ephemeral port as RemotePort, allowing its
                 // request delegate and certificate selector to recover the
                 // original XMAT connection without modifying encrypted bytes.
-                localPort = ((IPEndPoint)tcpClient.Client.LocalEndPoint).Port;
+                var relayEndPoint =
+                    (IPEndPoint)tcpClient.Client.LocalEndPoint;
+                localAddress =
+                    relayEndPoint.Address;
+                localPort =
+                    relayEndPoint.Port;
                 registered = _interceptedTunnels.TryRegister(
+                    listenerPort,
+                    localAddress,
                     localPort,
-                    new InterceptedTunnelContext(connectionID, connectRequest, processContext));
+                    new InterceptedTunnelContext(
+                        connectionID,
+                        connectRequest,
+                        processContext,
+                        requiresConnectAuthority:
+                            protocol ==
+                            InterceptedTunnelProtocol.Http1));
                 if (!registered)
                     throw new InvalidOperationException(
-                        $"An intercepted tunnel is already registered for port {localPort}.");
+                        $"An intercepted tunnel is already registered for listener {listenerPort}, relay port {localPort}.");
 
                 using NetworkStream serverStream = tcpClient.GetStream();
+                await serverStream.WriteAsync(
+                    prefix,
+                    ct).ConfigureAwait(false);
+                await serverStream.FlushAsync(
+                    ct).ConfigureAwait(false);
                 using var relayCancellation =
                     CancellationTokenSource.CreateLinkedTokenSource(ct);
                 var clientToServer = RelayAsync(
@@ -1623,13 +1764,25 @@ namespace XMAT.WebServiceCapture.Proxy
                 _logger.Log(
                     connectionID,
                     LogLevel.ERROR,
-                    $"Failed opening intercepted TLS tunnel: {ex.Message}");
-                _proxy.RaiseFailedSslConnectionRequest(connectionID, ex, processContext);
+                    $"Failed opening intercepted {(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP")} tunnel: {ex.Message}");
+                if (protocol ==
+                    InterceptedTunnelProtocol.Tls)
+                {
+                    _proxy.RaiseFailedSslConnectionRequest(
+                        connectionID,
+                        ex,
+                        processContext);
+                }
             }
             finally
             {
                 if (registered)
-                    _interceptedTunnels.Remove(localPort);
+                {
+                    _interceptedTunnels.Remove(
+                        listenerPort,
+                        localAddress,
+                        localPort);
+                }
             }
         }
 

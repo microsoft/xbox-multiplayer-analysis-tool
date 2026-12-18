@@ -44,6 +44,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public event EventHandler<SslConnectionRequestEventArgs> ReceivedSslConnectionRequest;
         public event EventHandler<SslConnectionCompletionEventArgs> CompletedSslConnectionRequest;
         public event EventHandler<ConnectionFailureEventArgs> FailedSslConnectionRequest;
+        internal event EventHandler<CleartextConnectEstablishedEventArgs>
+            CleartextConnectEstablished;
         public event EventHandler<HttpRequestEventArgs> ReceivedWebRequest;
         public event EventHandler<HttpResponseEventArgs> ReceivedWebResponse;
         internal event EventHandler<RequestInterventionEventArgs> RequestIntervention;
@@ -703,8 +705,8 @@ namespace XMAT.WebServiceCapture.Proxy
             ProxyRequestReadPolicy requestPolicy = RequestReadPolicy(options);
 
             // The public listener handles forward-proxy CONNECT requests. The
-            // private listener terminates the tunneled TLS and lets Kestrel
-            // decode either HTTP/1.1 or HTTP/2 after ALPN negotiation.
+            // private listeners handle cleartext HTTP/1.1 or terminate TLS and
+            // let Kestrel negotiate HTTP/1.1 or HTTP/2.
             var interceptedApplication = new InterceptedProxyApplication(
                 this,
                 _httpClient,
@@ -837,10 +839,16 @@ namespace XMAT.WebServiceCapture.Proxy
         }
 
         private X509Certificate2 SelectInterceptedCertificate(
-            int remotePort,
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
             string hostName)
         {
-            _interceptedTunnels.TryGet(remotePort, out var tunnel);
+            _interceptedTunnels.TryGet(
+                listenerPort,
+                relayAddress,
+                relayPort,
+                out var tunnel);
             if (tunnel != null &&
                 tunnel.TryMarkTlsCompleted())
             {
@@ -1355,6 +1363,26 @@ namespace XMAT.WebServiceCapture.Proxy
                     Timestamp = DateTime.Now,
                     Request = request,
                     ProcessContext = processContext,
+                });
+        }
+
+        internal void RaiseCleartextConnectEstablished(
+            int connectionID,
+            ClientRequest request,
+            ClientProcessContext processContext = null)
+        {
+            request.Scheme =
+                Uri.UriSchemeHttp;
+            CleartextConnectEstablished?.Invoke(
+                this,
+                new CleartextConnectEstablishedEventArgs
+                {
+                    ConnectionID =
+                        connectionID,
+                    Request =
+                        request,
+                    ProcessContext =
+                        processContext,
                 });
         }
 

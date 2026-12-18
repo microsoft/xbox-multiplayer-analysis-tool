@@ -34,6 +34,13 @@ namespace XMAT.WebServiceCapture.Proxy
         internal ClientProcessContext ProcessContext { get; set; }
     }
 
+    internal sealed class CleartextConnectEstablishedEventArgs : EventArgs
+    {
+        internal int ConnectionID { get; init; }
+        internal ClientRequest Request { get; init; }
+        internal ClientProcessContext ProcessContext { get; init; }
+    }
+
     public class ConnectionFailureEventArgs : EventArgs
     {
         public DateTime Timestamp { get; set; }

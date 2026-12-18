@@ -543,6 +543,161 @@ namespace XMAT.Tests.Cli
             Assert.Empty(row.Str(WebServiceCaptureMethod.FieldKey_RequestBody));
         }
 
+        [Fact]
+        public async Task ClearHttpInsideConnectRecordsBothRowsAsHttp()
+        {
+            using var directory = new CliTestDirectory();
+            using RSA rsa = RSA.Create(2048);
+            var request = new CertificateRequest(
+                "CN=XMAT synthetic CA",
+                rsa,
+                HashAlgorithmName.SHA256,
+                RSASignaturePadding.Pkcs1);
+            request.CertificateExtensions.Add(
+                new X509BasicConstraintsExtension(
+                    true,
+                    false,
+                    0,
+                    true));
+            request.CertificateExtensions.Add(
+                new X509KeyUsageExtension(
+                    X509KeyUsageFlags.KeyCertSign,
+                    true));
+            using X509Certificate2 root =
+                request.CreateSelfSigned(
+                    DateTimeOffset.UtcNow.AddMinutes(-1),
+                    DateTimeOffset.UtcNow.AddDays(1));
+            File.WriteAllBytes(
+                Path.Join(
+                    directory.Root,
+                    "root.pfx"),
+                root.Export(
+                    X509ContentType.Pfx));
+            await using var origin =
+                await LoopbackOrigin.StartAsync();
+            int port =
+                AvailablePort();
+            using XmatChild child =
+                XmatProcess.Start(
+                    XmatProcess.CliDirectory,
+                    directory.Root,
+                    "capture",
+                    "--port",
+                    port.ToString(),
+                    "--duration-seconds",
+                    TrafficCaptureDurationSeconds,
+                    "--out",
+                    "capture.xmatcap",
+                    "--root-pfx",
+                    "root.pfx");
+            await child.WaitForCaptureReadinessAsync();
+            using var timeout =
+                new CancellationTokenSource(
+                    TrafficRequestTimeout);
+            using var client =
+                new TcpClient();
+            await client.ConnectAsync(
+                IPAddress.Loopback,
+                port,
+                timeout.Token);
+            using NetworkStream stream =
+                client.GetStream();
+            using var reader =
+                new StreamReader(
+                    stream,
+                    Encoding.ASCII,
+                    leaveOpen: true);
+            string authority =
+                $"127.0.0.1:{origin.Port}";
+
+            await stream.WriteAsync(
+                Encoding.ASCII.GetBytes(
+                    $"CONNECT {authority} HTTP/1.1\r\n" +
+                    $"Host: {authority}\r\n\r\n"),
+                timeout.Token);
+            await stream.FlushAsync(
+                timeout.Token);
+            Assert.StartsWith(
+                "HTTP/1.1 200",
+                await reader.ReadLineAsync(
+                    timeout.Token),
+                StringComparison.Ordinal);
+            string header;
+            do
+            {
+                header =
+                    await reader.ReadLineAsync(
+                        timeout.Token);
+            }
+            while (!string.IsNullOrEmpty(header));
+
+            await stream.WriteAsync(
+                Encoding.ASCII.GetBytes(
+                    "GET /cli-clear HTTP/1.1\r\n" +
+                    $"Host: {authority}\r\n" +
+                    "Connection: close\r\n\r\n"),
+                timeout.Token);
+            await stream.FlushAsync(
+                timeout.Token);
+            string response =
+                await reader.ReadToEndAsync(
+                    timeout.Token);
+            Assert.Contains(
+                "origin-ok",
+                response,
+                StringComparison.Ordinal);
+
+            XmatRun run =
+                await child.CompleteAsync();
+            CliAssert.ExitCode(
+                0,
+                run);
+            using var capture =
+                new SqLtReadonlyDatabase(
+                    Path.Join(
+                        directory.Root,
+                        "capture.xmatcap"));
+            IDataRecord[] rows =
+                capture.TableByName(
+                    WebServiceCaptureMethod.TableName)
+                    .Dataset.DataRecords
+                    .OrderBy(row => row.RowId)
+                    .ToArray();
+            Assert.Collection(
+                rows,
+                connect =>
+                {
+                    Assert.Equal(
+                        "CONNECT",
+                        connect.Str(
+                            WebServiceCaptureMethod
+                                .FieldKey_RequestMethod));
+                    Assert.Equal(
+                        Uri.UriSchemeHttp,
+                        connect.Str(
+                            WebServiceCaptureMethod
+                                .FieldKey_RequestScheme));
+                },
+                inner =>
+                {
+                    Assert.Equal(
+                        "GET",
+                        inner.Str(
+                            WebServiceCaptureMethod
+                                .FieldKey_RequestMethod));
+                    Assert.Equal(
+                        Uri.UriSchemeHttp,
+                        inner.Str(
+                            WebServiceCaptureMethod
+                                .FieldKey_RequestScheme));
+                    Assert.Equal(
+                        "/cli-clear",
+                        inner.Str(
+                            WebServiceCaptureMethod
+                                .FieldKey_RequestPath));
+                });
+        }
+
         private static HttpClient Client(int port) => new(new HttpClientHandler
         {
             Proxy = new WebProxy($"http://127.0.0.1:{port}"),

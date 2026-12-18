@@ -387,6 +387,9 @@ namespace XMAT.WebServiceCapture.Proxy
         internal ProxyRequestBufferBudget BufferBudget =>
             _budget;
 
+        internal TimeSpan HeaderDeadline =>
+            _policy.HeaderDeadline;
+
         internal Action<WeakReference<byte[]>>
             RawHeaderLifetimeObserver { get; set; }
 

@@ -1849,7 +1849,7 @@ The menu key acts on the focused row, not the selected row.
 | List | Effect |
 |---|---|
 | **Block** | Captures requests but does not forward them. Applies to new requests immediately and wins if a host is in both lists. An already-open bypassed tunnel continues until closed. |
-| **Bypass** | Skips HTTPS decryption for new CONNECT tunnels; open connections retain their mode. Tunnels appear only as CONNECT rows. Scripts and path-based block patterns cannot inspect them. Plain HTTP is never bypassed. This is not the Windows proxy bypass list. |
+| **Bypass** | Skips inspection for new CONNECT tunnels; open connections retain their mode. This covers TLS and clients that place cleartext HTTP or `ws://` inside CONNECT. Tunnels appear only as CONNECT rows. Scripts and path-based block patterns cannot inspect them. Plain HTTP sent directly to the proxy is never bypassed. This is not the Windows proxy bypass list. |
 
 ### Entry rules
 
@@ -1902,7 +1902,19 @@ garbage collection.
 
 ## View WebSocket messages
 
-WebSocket connections through the proxy are captured automatically.
+WebSocket connections through the proxy are captured automatically. Both `ws://`
+and `wss://` are supported, including clients that place a cleartext `ws://`
+upgrade inside CONNECT. The inner handshake is recorded with its HTTP transport
+scheme (`http` or `https`); `ws` or `wss` identifies the WebSocket endpoint.
+A CONNECT row changes to `http` only after a valid cleartext HTTP request is
+recognized. Bypassed CONNECT tunnels remain opaque.
+
+Inside an inspected cleartext CONNECT tunnel, the inner `Host` and any absolute
+request target must agree with the CONNECT authority. A well-formed mismatch
+receives a local **421 Misdirected Request**; a malformed authority receives
+**400 Bad Request**. Neither reaches an origin. A rejection before the Web
+Request policy runs has no capture row; a rejection found when the target is
+rechecked after that policy runs is recorded.
 
 1. Open the capture's **WebSockets** tab to see messages in send/receive order.
 2. Filter by **direction** (client to server or server to client) or **message type**

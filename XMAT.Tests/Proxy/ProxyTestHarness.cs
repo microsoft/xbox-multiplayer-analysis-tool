@@ -66,7 +66,8 @@ namespace XMAT.Tests.Proxy
             bool registerRequestReader = true,
             Action<int, LogLevel, string> logObserver = null,
             HttpMessageHandler upstreamHandler = null,
-            Action<IConnectionBuilder> configureListen = null)
+            Action<IConnectionBuilder> configureListen = null,
+            IPAddress listenAddress = null)
         {
             X509Certificate2 certificate = CreateCertificate();
             proxy ??= new WebServiceProxy();
@@ -101,13 +102,13 @@ namespace XMAT.Tests.Proxy
                 requestReadPolicy: requestPolicy,
                 requestBufferBudget: requestBufferBudget,
                 logObserver: logObserver);
-            var intercepted = new InterceptedHttpHost((_, _) => certificate, application.InvokeAsync);
+            var intercepted = new InterceptedHttpHost((_, _, _, _) => certificate, application.InvokeAsync);
             await intercepted.StartAsync(CancellationToken.None);
 
             IHost forwardHost = Host.CreateDefaultBuilder()
                 .ConfigureWebHostDefaults(web =>
                 {
-                    web.ConfigureKestrel(o => o.Listen(IPAddress.Loopback, 0, l =>
+                    web.ConfigureKestrel(o => o.Listen(listenAddress ?? IPAddress.Loopback, 0, l =>
                     {
                         configureListen?.Invoke(l);
                         l.UseConnectionHandler<ForwardProxyConnectionHandler>();
@@ -137,7 +138,7 @@ namespace XMAT.Tests.Proxy
             var addresses = forwardHost.Services.GetRequiredService<IServer>()
                 .Features.Get<IServerAddressesFeature>();
             int port = new Uri(addresses.Addresses.Single()).Port;
-            proxy.SetListenEndpoint(IPAddress.Loopback, port);
+            proxy.SetListenEndpoint(listenAddress ?? IPAddress.Loopback, port);
 
             ForwardProxyConnectionHandler connectionHandler =
                 forwardHost.Services

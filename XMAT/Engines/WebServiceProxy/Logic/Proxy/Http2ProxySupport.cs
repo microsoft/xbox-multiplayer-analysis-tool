@@ -291,18 +291,22 @@ namespace XMAT.WebServiceCapture.Proxy
         internal InterceptedTunnelContext(
             int connectionId,
             ClientRequest connectRequest,
-            ClientProcessContext processContext = null)
+            ClientProcessContext processContext = null,
+            bool requiresConnectAuthority = false)
         {
             ConnectionId = connectionId;
             ConnectRequest = connectRequest ??
                 throw new ArgumentNullException(nameof(connectRequest));
             ProcessContext = processContext;
+            RequiresConnectAuthority = requiresConnectAuthority;
         }
 
         internal int ConnectionId { get; }
         internal ClientRequest ConnectRequest { get; }
         internal ClientProcessContext ProcessContext { get; }
+        internal bool RequiresConnectAuthority { get; }
         private int _tlsCompleted;
+        private int _cleartextEstablished;
 
         internal bool TryMarkTlsCompleted()
         {
@@ -310,42 +314,126 @@ namespace XMAT.WebServiceCapture.Proxy
             // completion event exactly once for the original CONNECT request.
             return Interlocked.Exchange(ref _tlsCompleted, 1) == 0;
         }
+
+        internal bool TryMarkCleartextEstablished()
+        {
+            return Interlocked.Exchange(
+                ref _cleartextEstablished,
+                1) == 0;
+        }
     }
 
     /// <summary>
-    /// Correlates Kestrel's loopback remote port with the original proxy tunnel.
+    /// Correlates Kestrel's listener and relay endpoint with the original proxy tunnel.
     /// The entry lives only as long as the bidirectional byte relay.
     /// </summary>
     internal sealed class InterceptedTunnelRegistry
     {
-        private readonly ConcurrentDictionary<int, InterceptedTunnelContext> _tunnels = new();
+        private readonly ConcurrentDictionary<
+            InterceptedTunnelKey,
+            InterceptedTunnelContext> _tunnels =
+                new();
 
-        internal void Register(int remotePort, InterceptedTunnelContext context)
+        internal void Register(
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
+            InterceptedTunnelContext context)
         {
-            if (!TryRegister(remotePort, context))
-                throw new InvalidOperationException($"A tunnel is already registered for port {remotePort}.");
+            if (!TryRegister(
+                    listenerPort,
+                    relayAddress,
+                    relayPort,
+                    context))
+            {
+                throw new InvalidOperationException(
+                    $"A tunnel is already registered for listener {listenerPort}, relay {relayAddress}:{relayPort}.");
+            }
         }
 
-        internal bool TryRegister(int remotePort, InterceptedTunnelContext context)
+        internal bool TryRegister(
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
+            InterceptedTunnelContext context)
         {
+            ArgumentNullException.ThrowIfNull(relayAddress);
             ArgumentNullException.ThrowIfNull(context);
-            return _tunnels.TryAdd(remotePort, context);
+            relayAddress =
+                NormalizeRelayAddress(
+                    relayAddress);
+            return _tunnels.TryAdd(
+                new InterceptedTunnelKey(
+                    listenerPort,
+                    relayAddress,
+                    relayPort),
+                context);
         }
 
-        internal bool TryGet(int remotePort, out InterceptedTunnelContext context)
+        internal bool TryGet(
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort,
+            out InterceptedTunnelContext context)
         {
-            return _tunnels.TryGetValue(remotePort, out context);
+            relayAddress =
+                NormalizeRelayAddress(
+                    relayAddress);
+            if (relayAddress == null)
+            {
+                context =
+                    null;
+                return false;
+            }
+            return _tunnels.TryGetValue(
+                new InterceptedTunnelKey(
+                    listenerPort,
+                    relayAddress,
+                    relayPort),
+                out context);
         }
 
-        internal void Remove(int remotePort)
+        internal void Remove(
+            int listenerPort,
+            IPAddress relayAddress,
+            int relayPort)
         {
-            _tunnels.TryRemove(remotePort, out _);
+            relayAddress =
+                NormalizeRelayAddress(
+                    relayAddress);
+            if (relayAddress == null)
+            {
+                return;
+            }
+            _tunnels.TryRemove(
+                new InterceptedTunnelKey(
+                    listenerPort,
+                    relayAddress,
+                    relayPort),
+                out _);
         }
+
+        private static IPAddress NormalizeRelayAddress(
+            IPAddress address)
+        {
+            if (address == null)
+            {
+                return null;
+            }
+            return address.IsIPv4MappedToIPv6
+                ? address.MapToIPv4()
+                : address;
+        }
+
+        private readonly record struct InterceptedTunnelKey(
+            int ListenerPort,
+            IPAddress RelayAddress,
+            int RelayPort);
     }
 
     /// <summary>
-    /// Handles HTTP/1.1, HTTP/2 and HTTP/3 requests after Kestrel has terminated TLS
-    /// and decoded the wire protocol.
+    /// Handles HTTP/1.1, HTTP/2 and HTTP/3 requests after Kestrel has decoded
+    /// an intercepted TLS, cleartext HTTP/1.1 or native HTTP/3 connection.
     /// </summary>
     internal sealed class InterceptedProxyApplication
     {
@@ -433,9 +521,14 @@ namespace XMAT.WebServiceCapture.Proxy
             }
 
             // Native QUIC supplies trusted connection context directly; intercepted TCP
-            // uses the loopback relay's remote port to find the original device connection.
+            // uses both loopback endpoints to find the original device connection.
             var tunnel = context.Features.Get<InterceptedTunnelContext>();
-            if (tunnel == null && !_tunnels.TryGet(context.Connection.RemotePort, out tunnel))
+            if (tunnel == null &&
+                !_tunnels.TryGet(
+                    context.Connection.LocalPort,
+                    context.Connection.RemoteIpAddress,
+                    context.Connection.RemotePort,
+                    out tunnel))
             {
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;
                 return;
@@ -479,6 +572,32 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
+            if (tunnel.RequiresConnectAuthority)
+            {
+                (HttpStatusCode Status, string Reason)?
+                    targetFailure =
+                        ValidateClearTunnelTarget(
+                            context,
+                            clientRequest,
+                            tunnel.ConnectRequest);
+                if (targetFailure.HasValue)
+                {
+                    await RejectUnrecordedClearTunnelRequestAsync(
+                        context,
+                        targetFailure.Value.Status)
+                        .ConfigureAwait(false);
+                    return;
+                }
+
+                if (tunnel.TryMarkCleartextEstablished())
+                {
+                    _proxy.RaiseCleartextConnectEstablished(
+                        tunnel.ConnectionId,
+                        tunnel.ConnectRequest,
+                        tunnel.ProcessContext);
+                }
+            }
+
             if (ProxyHeaderUtilities.HasUnsupportedTransferCoding(clientRequest))
             {
                 context.Response.StatusCode = StatusCodes.Status501NotImplemented;
@@ -494,6 +613,27 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 context.Abort();
                 return;
+            }
+
+            if (tunnel.RequiresConnectAuthority)
+            {
+                (HttpStatusCode Status, string Reason)?
+                    targetFailure =
+                        ValidateClearTunnelTarget(
+                            context,
+                            clientRequest,
+                            tunnel.ConnectRequest);
+                if (targetFailure.HasValue)
+                {
+                    await CommitProxyResponseAsync(
+                        context,
+                        tunnel,
+                        clientRequest,
+                        targetFailure.Value.Status,
+                        targetFailure.Value.Reason)
+                        .ConfigureAwait(false);
+                    return;
+                }
             }
 
             if (ProxyHeaderUtilities.HasUnsupportedTransferCoding(clientRequest))
@@ -665,6 +805,213 @@ namespace XMAT.WebServiceCapture.Proxy
                     upstreamResponse,
                     cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        private static (
+            HttpStatusCode Status,
+            string Reason)?
+            ValidateClearTunnelTarget(
+                HttpContext context,
+                ClientRequest request,
+                ClientRequest connectRequest)
+        {
+            if (!TryGetCanonicalConnectAuthority(
+                    connectRequest,
+                    out string connectHost,
+                    out int connectPort) ||
+                !TryGetCanonicalAuthority(
+                    request.Host,
+                    request.Port,
+                    out string requestHost))
+            {
+                return (
+                    HttpStatusCode.BadRequest,
+                    "Bad Request");
+            }
+
+            if (!string.Equals(
+                    request.Scheme,
+                    Uri.UriSchemeHttp,
+                    StringComparison.OrdinalIgnoreCase) ||
+                !AuthorityMatches(
+                    connectHost,
+                    connectPort,
+                    requestHost,
+                    request.Port))
+            {
+                return (
+                    HttpStatusCode.MisdirectedRequest,
+                    "Misdirected Request");
+            }
+
+            if (!HostAuthority.TryParse(
+                    request.Headers["Host"],
+                    out string headerHost,
+                    out int? headerPort) ||
+                !HostAuthority.TryNormalizeHost(
+                    headerHost,
+                    out string canonicalHeaderHost))
+            {
+                return (
+                    HttpStatusCode.BadRequest,
+                    "Bad Request");
+            }
+
+            if (!AuthorityMatches(
+                    connectHost,
+                    connectPort,
+                    canonicalHeaderHost,
+                    headerPort ?? 80))
+            {
+                return (
+                    HttpStatusCode.MisdirectedRequest,
+                    "Misdirected Request");
+            }
+
+            (
+                HttpStatusCode Status,
+                string Reason)? rawTargetFailure =
+                    ValidateAbsoluteClearTarget(
+                        context.Features
+                            .Get<IHttpRequestFeature>()
+                            ?.RawTarget,
+                        connectHost,
+                        connectPort);
+            return rawTargetFailure ??
+                ValidateAbsoluteClearTarget(
+                    request.Path,
+                    connectHost,
+                    connectPort);
+        }
+
+        private static bool TryGetCanonicalConnectAuthority(
+            ClientRequest connectRequest,
+            out string host,
+            out int port)
+        {
+            if (HostAuthority.TryParse(
+                    connectRequest.Path,
+                    out string parsedHost,
+                    out int? parsedPort))
+            {
+                host =
+                    parsedHost;
+                port =
+                    parsedPort ?? 443;
+            }
+            else
+            {
+                host =
+                    connectRequest.Host;
+                port =
+                    connectRequest.Port;
+            }
+
+            if (!TryGetCanonicalAuthority(
+                    host,
+                    port,
+                    out string canonicalHost))
+            {
+                return false;
+            }
+
+            host =
+                canonicalHost;
+            return true;
+        }
+
+        private static bool TryGetCanonicalAuthority(
+            string host,
+            int port,
+            out string canonicalHost)
+        {
+            canonicalHost =
+                null;
+            return port is > 0 and <= IPEndPoint.MaxPort &&
+                HostAuthority.TryNormalizeHost(
+                    host,
+                    out canonicalHost);
+        }
+
+        private static bool AuthorityMatches(
+            string expectedHost,
+            int expectedPort,
+            string actualHost,
+            int actualPort)
+        {
+            return expectedPort == actualPort &&
+                string.Equals(
+                    expectedHost,
+                    actualHost,
+                    StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static (
+            HttpStatusCode Status,
+            string Reason)?
+            ValidateAbsoluteClearTarget(
+                string target,
+                string connectHost,
+                int connectPort)
+        {
+            int schemeEnd =
+                target?.IndexOf(
+                    "://",
+                    StringComparison.Ordinal) ??
+                -1;
+            if (schemeEnd <= 0 ||
+                !Uri.CheckSchemeName(
+                    target[..schemeEnd]))
+            {
+                return null;
+            }
+
+            if (!Uri.TryCreate(
+                    target,
+                    UriKind.Absolute,
+                    out Uri uri) ||
+                !TryGetCanonicalAuthority(
+                    uri.Host,
+                    uri.Port,
+                    out string targetHost))
+            {
+                return (
+                    HttpStatusCode.BadRequest,
+                    "Bad Request");
+            }
+
+            if ((uri.Scheme != Uri.UriSchemeHttp &&
+                 !string.Equals(
+                     uri.Scheme,
+                     "ws",
+                     StringComparison.OrdinalIgnoreCase)) ||
+                !AuthorityMatches(
+                    connectHost,
+                    connectPort,
+                    targetHost,
+                    uri.Port))
+            {
+                return (
+                    HttpStatusCode.MisdirectedRequest,
+                    "Misdirected Request");
+            }
+
+            return null;
+        }
+
+        private static async Task
+            RejectUnrecordedClearTunnelRequestAsync(
+                HttpContext context,
+                HttpStatusCode status)
+        {
+            context.Response.StatusCode =
+                (int)status;
+            context.Response.ContentLength =
+                0;
+            context.Response.Headers.Connection =
+                "close";
+            await context.Response.CompleteAsync()
+                .ConfigureAwait(false);
         }
 
         // Buffers the response so scripts can change it, unless it streams (event streams, audio,
@@ -1341,17 +1688,27 @@ namespace XMAT.WebServiceCapture.Proxy
     }
 
     /// <summary>
-    /// Private loopback Kestrel host that performs dynamic TLS termination,
-    /// ALPN negotiation, HTTP/2 framing, HPACK, and stream multiplexing.
+    /// Private loopback Kestrel host for intercepted TLS and cleartext HTTP/1.1.
+    /// The TLS listener performs dynamic certificate selection and ALPN.
     /// </summary>
     internal sealed class InterceptedHttpHost : IAsyncDisposable
     {
-        private readonly Func<int, string, X509Certificate2> _certificateSelector;
+        private readonly Func<
+            int,
+            IPAddress,
+            int,
+            string,
+            X509Certificate2> _certificateSelector;
         private readonly RequestDelegate _application;
         private IHost _host;
 
         internal InterceptedHttpHost(
-            Func<int, string, X509Certificate2> certificateSelector,
+            Func<
+                int,
+                IPAddress,
+                int,
+                string,
+                X509Certificate2> certificateSelector,
             RequestDelegate application)
         {
             _certificateSelector = certificateSelector ??
@@ -1361,6 +1718,7 @@ namespace XMAT.WebServiceCapture.Proxy
         }
 
         internal int Port { get; private set; }
+        internal int PlainPort { get; private set; }
 
         internal async Task StartAsync(CancellationToken cancellationToken)
         {
@@ -1378,6 +1736,14 @@ namespace XMAT.WebServiceCapture.Proxy
                     options.Limits.MaxRequestBodySize = null;
                     // Port zero lets the OS choose a collision-free private port.
                     // Only the outer forward proxy connects to this listener.
+                    options.Listen(
+                        IPAddress.Loopback,
+                        0,
+                        listenOptions =>
+                        {
+                            listenOptions.Protocols =
+                                HttpProtocols.Http1;
+                        });
                     options.Listen(IPAddress.Loopback, 0, listenOptions =>
                     {
                         listenOptions.Protocols = HttpProtocols.Http1AndHttp2;
@@ -1386,6 +1752,8 @@ namespace XMAT.WebServiceCapture.Proxy
                             httpsOptions.ServerCertificateSelector =
                                 (connection, hostName) =>
                                     _certificateSelector(
+                                        (connection.LocalEndPoint as IPEndPoint)?.Port ?? 0,
+                                        (connection.RemoteEndPoint as IPEndPoint)?.Address,
                                         (connection.RemoteEndPoint as IPEndPoint)?.Port ?? 0,
                                         hostName);
                         });
@@ -1403,8 +1771,26 @@ namespace XMAT.WebServiceCapture.Proxy
 
             var server = _host.Services.GetRequiredService<IServer>();
             var addresses = server.Features.Get<IServerAddressesFeature>();
-            string address = System.Linq.Enumerable.First(addresses.Addresses);
-            Port = new Uri(address).Port;
+            Uri[] boundAddresses =
+                addresses.Addresses
+                    .Select(address => new Uri(address))
+                    .ToArray();
+            PlainPort =
+                boundAddresses.Single(
+                    address =>
+                        string.Equals(
+                            address.Scheme,
+                            Uri.UriSchemeHttp,
+                            StringComparison.OrdinalIgnoreCase))
+                    .Port;
+            Port =
+                boundAddresses.Single(
+                    address =>
+                        string.Equals(
+                            address.Scheme,
+                            Uri.UriSchemeHttps,
+                            StringComparison.OrdinalIgnoreCase))
+                    .Port;
         }
 
         public ValueTask DisposeAsync()
