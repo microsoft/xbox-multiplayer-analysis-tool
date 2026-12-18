@@ -136,6 +136,19 @@ namespace XMAT.Cli
                 yield return "Duration is 1-86400 seconds. The 120-second upload deadline can be explicitly set to 1-1800.";
                 yield return "Ctrl+C cancels and publishes nothing, like analyze/export; normal duration expiry saves the capture.";
                 yield return "Recording is bounded to 100000 sessions and 512 MiB of projected data; a limit failure publishes nothing.";
+                yield return "--upstream-proxy URL routes HTTP, intercepted HTTPS, WS/WSS and opaque CONNECT through that";
+                yield return "explicit HTTP(S) gateway. There is no Direct fallback and HTTP/3 is disabled. A credential";
+                yield return "reference from gateway credentials add can be selected with --upstream-credential.";
+            }
+            else if (command.Name == CliCommands.Gateway)
+            {
+                yield return string.Empty;
+                yield return "Gets or changes one stopped desktop/headless capture through authenticated local Agent Access.";
+                yield return "Set requires the capture's exact revision and --accept. It never enables policy, launches a host,";
+                yield return "starts or stops a capture, changes machine/device proxy settings, or falls back to Direct.";
+                yield return "Credential add reads the user name and a non-echoing password locally, or two bounded";
+                yield return "strict UTF-8 standard-input lines (with one optional leading BOM) using --credential-stdin.";
+                yield return "JSON and human output contain metadata only.";
             }
             else if (command.Name == CliCommands.Export)
             {

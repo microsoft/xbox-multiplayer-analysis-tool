@@ -6,6 +6,7 @@ using System.Drawing;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Reflection;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Automation.Peers;
@@ -120,8 +121,10 @@ namespace XMAT.Tests
                     var view = View(Controller());
                     WpfTestHost.Show(window, view);
                     var status = (TextBlock)view.FindName(newLook ? "ShapingStatus" : "InspectorShapingStatus");
+                    var gateway = (TextBlock)view.FindName("GatewayStatus");
                     Assert.True(status.IsVisible);
                     Assert.False(string.IsNullOrEmpty(status.Text));
+                    Assert.Equal(Visibility.Collapsed, gateway.Visibility);
                     System.Windows.Point start = status.TranslatePoint(new System.Windows.Point(2, status.ActualHeight / 2), view);
 
                     var hit = System.Windows.Media.VisualTreeHelper.HitTest(view, start)?.VisualHit;
@@ -137,10 +140,9 @@ namespace XMAT.Tests
             });
         }
 
-        // In the new look, network shaping's status takes the width the toolbar's actions leave: in a tight row it trims
-        // rather than covers them.
+        // In the new look, network shaping yields to the toolbar and wraps below it when one row is too narrow.
         [Fact]
-        public void ShapingStatus_TrimsRatherThanCoversTheToolbarsActions()
+        public void ShapingStatus_YieldsOrWrapsRatherThanCoveringTheToolbarsActions()
         {
             _application.Run(window =>
             {
@@ -150,16 +152,248 @@ namespace XMAT.Tests
                 var view = View(controller);
                 ShowAt(window, view, 700);
                 var status = (TextBlock)view.FindName("ShapingStatus");
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
                 var full = new TextBlock { Text = status.Text, FontFamily = status.FontFamily, FontSize = status.FontSize };
                 full.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
 
                 Assert.True(status.IsVisible);
-                Assert.True(status.ActualWidth < full.DesiredSize.Width, "The row has room for the whole status.");
-                double actionsEnd = Bounds((UIElement)view.FindName("ClearButton"), view).Right;
-                Assert.True(Bounds(status, view).Left >= actionsEnd,
-                    $"The status starts at {Bounds(status, view).Left}, over the toolbar's actions, which end at {actionsEnd}.");
+                Rect toolbar = Bounds((UIElement)view.FindName("CaptureToolbar"), view);
+                Rect shown = Bounds(status, view);
+                Assert.True(layout.IsStatusWrapped ? shown.Top >= toolbar.Bottom - 1 : shown.Left >= toolbar.Right - 1);
+                if (!layout.IsStatusWrapped)
+                {
+                    Assert.True(status.ActualWidth < full.DesiredSize.Width, "The row has room for the whole status.");
+                }
                 window.Content = null;
                 WpfTestHost.Pump();
+            });
+        }
+
+        [Fact]
+        public void UpstreamGatewayAndShapingStatusesShareTightSpaceWithoutCoveringActions()
+        {
+            _application.Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var controller = new WebServiceDeviceCaptureController("Test device", DeviceType.Unknown, false);
+                Assert.True(controller.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                Assert.True(
+                    UpstreamGatewayConfiguration.TryCreate(
+                        "http://127.0.0.1:18080",
+                        GatewayAuthenticationKind.None,
+                        credentialId: null,
+                        connectTimeoutSeconds: UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                        configuration: out UpstreamGatewayConfiguration gateway,
+                        failure: out _));
+                controller.SetGatewayConfiguration(gateway);
+                var view = View(controller);
+                ShowAt(window, view, 700);
+                var shaping = (TextBlock)view.FindName("ShapingStatus");
+                var gatewayStatus = (TextBlock)view.FindName("GatewayStatus");
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+
+                Assert.True(shaping.IsVisible);
+                Assert.True(gatewayStatus.IsVisible);
+                Assert.True(layout.IsStatusWrapped);
+                Rect toolbar = Bounds((UIElement)view.FindName("CaptureToolbar"), view);
+                foreach (TextBlock status in
+                    new[]
+                    {
+                        shaping,
+                        gatewayStatus,
+                    })
+                {
+                    Rect shown = Bounds(status, view);
+                    Assert.True(shown.Top >= toolbar.Bottom - 1);
+                    Assert.True(shown.Right <= view.ActualWidth + 1);
+                    System.Windows.Point start =
+                        status.TranslatePoint(
+                            new System.Windows.Point(Math.Min(2, status.ActualWidth / 2), status.ActualHeight / 2),
+                            view);
+                    DependencyObject hit = VisualTreeHelper.HitTest(view, start)?.VisualHit;
+                    Assert.NotNull(hit);
+                    Assert.True(ReferenceEquals(hit, status) || status.IsAncestorOf(hit));
+                }
+                Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0.1, 180.5);
+                window.Content = null;
+                WpfTestHost.Pump();
+            });
+        }
+
+        [Fact]
+        public void InvalidGatewayConfigurationShowsItsStatus()
+        {
+            _application.Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var controller = new WebServiceDeviceCaptureController("Test device", DeviceType.Unknown, false);
+                ((ICaptureMethodParameters)controller.Parameters).DeserializeFrom(JsonSerializer.SerializeToElement(new
+                {
+                    Port =
+                        (ushort)8080,
+                    GatewayMode =
+                        "Upstream",
+                    GatewayEndpoint =
+                        "http://127.1:8080",
+                    GatewayAuthentication =
+                        "None",
+                    GatewayConnectTimeoutSeconds =
+                        15,
+                }));
+                var view = View(controller);
+                ShowAt(window, view, 700);
+                var status = (TextBlock)view.FindName("GatewayStatus");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+
+                Assert.True(status.IsVisible);
+                Assert.True(status.ActualWidth > 0);
+                Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0.1, 180.5);
+                Assert.Equal(Localization.GetLocalizedString("GATEWAY_STATUS_INVALID"), status.Text);
+                window.Content = null;
+                WpfTestHost.Pump();
+            });
+        }
+
+        [Fact]
+        public void ToolbarStatusPanel_RejectsAnInvalidChildContract()
+        {
+            _application.Run(_ =>
+            {
+                var panel = new ToolbarStatusPanel();
+
+                InvalidOperationException failure =
+                    Assert.Throws<InvalidOperationException>(() => panel.Measure(new System.Windows.Size(700, 100)));
+
+                Assert.Contains("ToolBar", failure.Message, StringComparison.Ordinal);
+                Assert.Contains("indicator", failure.Message, StringComparison.Ordinal);
+            });
+        }
+
+        [Fact]
+        public void GatewayStatusTracksConfigurationChangesAfterTheViewIsMounted()
+        {
+            _application.Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var controller = new WebServiceDeviceCaptureController("Test device", DeviceType.Unknown, false);
+                var view = View(controller);
+                ShowAt(window, view, 700);
+                var status = (TextBlock)view.FindName("GatewayStatus");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+                Assert.False(status.IsVisible);
+
+                Assert.True(
+                    UpstreamGatewayConfiguration.TryCreate(
+                        "http://127.0.0.1:18080",
+                        GatewayAuthenticationKind.None,
+                        credentialId: null,
+                        connectTimeoutSeconds: UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                        configuration: out UpstreamGatewayConfiguration upstream,
+                        failure: out _));
+                controller.SetGatewayConfiguration(upstream);
+                WpfTestHost.Pump();
+                Assert.True(status.IsVisible);
+                Assert.Equal(controller.GatewayStatusText, status.Text);
+                Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0.1, 180.5);
+
+                controller.RestoreGatewayParameters(
+                    new WebServiceDeviceCaptureController.GatewayParameterSnapshot(
+                        nameof(CaptureGatewayMode.Upstream),
+                        "http://127.1:8080",
+                        nameof(GatewayAuthenticationKind.None),
+                        CredentialId: null,
+                        ConnectTimeoutSeconds: 15,
+                        Malformed: false,
+                        Configuration: null));
+                WpfTestHost.Pump();
+                Assert.True(status.IsVisible);
+                Assert.Equal(Localization.GetLocalizedString("GATEWAY_STATUS_INVALID"), status.Text);
+                Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0.1, 180.5);
+
+                controller.SetGatewayConfiguration(CaptureGatewayConfiguration.Direct);
+                WpfTestHost.Pump();
+                Assert.False(status.IsVisible);
+                Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0, 0.5);
+                Assert.InRange(
+                    statuses.ColumnDefinitions[0].ActualWidth,
+                    statuses.ActualWidth - 0.5,
+                    statuses.ActualWidth + 0.5);
+                window.Content = null;
+                WpfTestHost.Pump();
+            });
+        }
+
+        [Fact]
+        public void OriginalLook_HostProcessAndEgressWidthsKeepFullValueMetadata()
+        {
+            _application.Run(window =>
+            {
+                try
+                {
+                    window.Resources = Look(newLook: false);
+                    var controller = Controller();
+                    string fullHost = new string('a', 120) + ".example.test";
+                    ProxyConnectionModel row = CaptureTimelineTestData.Create(host: fullHost);
+                    controller.ProxyConnections.Add(row);
+                    var view = View(controller);
+                    WpfTestHost.Show(window, view);
+                    var grid = (DataGrid)view.FindName("ConnectionList");
+                    DataGridTextColumn Column(string header) =>
+                        Assert.IsType<DataGridTextColumn>(grid.Columns.Single(column => Equals(column.Header, header)));
+
+                    Assert.Equal(160d, Column("HOST").Width.Value);
+                    Assert.Equal(115d, Column("PROCESS").Width.Value);
+                    Assert.Equal(70d, Column("EGRESS").Width.Value);
+                    Assert.Equal(nameof(ProxyConnectionModel.EgressKind), Column("EGRESS").SortMemberPath);
+                    foreach (string header in
+                        new[]
+                        {
+                            "HOST",
+                            "PROCESS",
+                            "EGRESS",
+                        })
+                    {
+                        Style style = Column(header).ElementStyle;
+                        Assert.Contains(
+                            style.Setters.OfType<Setter>(),
+                            setter =>
+                                setter.Property == TextBlock.TextTrimmingProperty &&
+                                Equals(setter.Value, TextTrimming.CharacterEllipsis));
+                        Assert.Contains(
+                            style.Setters.OfType<Setter>(),
+                            setter => setter.Property == ToolTipService.ToolTipProperty);
+                        Assert.Contains(
+                            style.Setters.OfType<Setter>(),
+                            setter => setter.Property == AutomationProperties.HelpTextProperty);
+                    }
+                    DataGridTextColumn hostColumn = Column("HOST");
+                    grid.ScrollIntoView(row, hostColumn);
+                    WpfTestHost.Pump();
+                    TextBlock hostText = Assert.IsType<TextBlock>(hostColumn.GetCellContent(row));
+                    Setter defaultMargin =
+                        DataGridTextColumn.DefaultElementStyle.Setters.OfType<Setter>().Single(
+                                setter => setter.Property == FrameworkElement.MarginProperty);
+                    Assert.Equal(Assert.IsType<Thickness>(defaultMargin.Value), hostText.Margin);
+                    Assert.Equal(fullHost, hostText.Text);
+                    Assert.Equal(hostText.Text, hostText.ToolTip as string);
+                    Assert.Equal(hostText.Text, AutomationProperties.GetHelpText(hostText));
+                    Assert.True(hostText.ActualWidth > 0);
+                    var fullText = new TextBlock
+                    {
+                        Text = hostText.Text,
+                        FontFamily = hostText.FontFamily,
+                        FontSize = hostText.FontSize,
+                    };
+                    fullText.Measure(new System.Windows.Size(double.PositiveInfinity, double.PositiveInfinity));
+                    Assert.True(fullText.DesiredSize.Width > hostText.ActualWidth, "The long host is not trimmed.");
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = true;
+                    window.Content = null;
+                    WpfTestHost.Pump();
+                }
             });
         }
 
@@ -572,20 +806,20 @@ namespace XMAT.Tests
 
         [Theory]
         [InlineData(DeviceType.LocalPC, PortChange.None,
-            "Start | Shaping | Analyze | Clear",
-            "Start | Shaping Analyze | Clear | ToolbarAutoScroll")]
+            "Start | Shaping Gateway | Analyze | Clear",
+            "Start | Shaping Gateway Analyze | Clear | ToolbarAutoScroll")]
         [InlineData(DeviceType.XboxConsole, PortChange.None,
-            "Start | Enable | Disable | Check | Shaping | Analyze | Clear",
-            "Enable | Disable | Check | Start | Shaping Analyze | Clear | ToolbarAutoScroll")]
+            "Start | Enable | Disable | Check | Shaping Gateway | Analyze | Clear",
+            "Enable | Disable | Check | Start | Shaping Gateway Analyze | Clear | ToolbarAutoScroll")]
         [InlineData(DeviceType.GenericProxyDevice, PortChange.None,
-            "Start | Check | Shaping | Analyze | Clear",
-            "Check Start | Shaping Analyze | Clear | ToolbarAutoScroll")]
+            "Start | Check | Shaping Gateway | Analyze | Clear",
+            "Check Start | Shaping Gateway Analyze | Clear | ToolbarAutoScroll")]
         [InlineData(DeviceType.XboxConsole, PortChange.Pending,
-            "Start | Enable | Disable | Check | DiscardPort | Shaping | Analyze | Clear",
-            "Enable | Disable | Check | Start | DiscardPort Shaping Analyze | Clear | ToolbarAutoScroll")]
+            "Start | Enable | Disable | Check | DiscardPort | Shaping Gateway | Analyze | Clear",
+            "Enable | Disable | Check | Start | DiscardPort Shaping Gateway Analyze | Clear | ToolbarAutoScroll")]
         [InlineData(DeviceType.XboxConsole, PortChange.Applying,
-            "Start | Check | DiscardPort | CancelPort | Shaping | Analyze | Clear",
-            "Check Start | DiscardPort CancelPort Shaping Analyze | Clear | ToolbarAutoScroll")]
+            "Start | Check | DiscardPort | CancelPort | Shaping Gateway | Analyze | Clear",
+            "Check Start | DiscardPort CancelPort Shaping Gateway Analyze | Clear | ToolbarAutoScroll")]
         public void Toolbar_StartsWithStartCaptureAndDividesTheActionsThatShow(
             DeviceType type, PortChange port, string newOrder, string originalOrder)
         {

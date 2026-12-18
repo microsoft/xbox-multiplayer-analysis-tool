@@ -84,6 +84,7 @@ namespace XMAT.WebServiceCapture
         // Archives carry only a managed send ID and hop, never a route token.
         // Invalid or conflicting values mean no hop.
         private const string ManagedReplayFlag = "x-xmat-managed-replay";
+        private const string EgressFlag = "x-xmat-egress";
 
         // "utf-8" when the export wrote that message's start line and headers as UTF-8 because Latin-1 can't hold one of
         // their characters; without the flag they are Latin-1. The flags describe the archive's bytes, which an XMAT import
@@ -368,6 +369,7 @@ namespace XMAT.WebServiceCapture
             var provenanceFlags = new List<string>();
             var interventionFlags = new List<string>();
             var managedReplayFlags = new List<string>();
+            var egressFlags = new List<string>();
             string exactHost = null;
             string exactPort = null;
             if (metadataText != null)
@@ -442,6 +444,10 @@ namespace XMAT.WebServiceCapture
                     else if (string.Equals(flagName, ManagedReplayFlag, StringComparison.OrdinalIgnoreCase))
                     {
                         managedReplayFlags.Add((string)flag.Attribute("V"));
+                    }
+                    else if (string.Equals(flagName, EgressFlag, StringComparison.OrdinalIgnoreCase))
+                    {
+                        egressFlags.Add((string)flag.Attribute("V"));
                     }
                     else if (string.Equals(flagName, ResponseBodyOmittedFlag, StringComparison.OrdinalIgnoreCase))
                     {
@@ -537,6 +543,7 @@ namespace XMAT.WebServiceCapture
                 headersLost ? HeaderProvenance.Uninspectable : HeaderProvenance.NoKnownLoss,
                 ReadHeaderProvenance(provenanceFlags)));
             model.SetManagedReplay(ReadManagedReplay(managedReplayFlags));
+            model.SetEgress(ReadEgress(egressFlags));
 
             return model;
         }
@@ -710,6 +717,15 @@ namespace XMAT.WebServiceCapture
             if (values.Count == 0 || values.Any(value => value != values[0]))
                 return null;
             return ManagedReplayProvenance.TryParse(values[0], out ManagedReplayProvenance provenance) ? provenance : null;
+        }
+
+        private static EgressProvenance ReadEgress(IReadOnlyList<string> values)
+        {
+            if (values.Count == 0 || values.Any(value => value != values[0]))
+            {
+                return EgressProvenance.Unknown;
+            }
+            return EgressProvenanceStorage.ParseStoredValue(values[0]);
         }
 
         // Fiddler's x-ProcessInfo holds "name:pid". A last ':' starts the id only when a positive number follows it, so a
@@ -1509,6 +1525,7 @@ namespace XMAT.WebServiceCapture
                     ((long)headerProvenance).ToString(CultureInfo.InvariantCulture);
                 // Managed replay provenance contains no route secret.
                 metadata.SetExact(ManagedReplayFlag, WebProxyCaptureSchema.ManagedReplayOf(values)?.ToStoredValue());
+                metadata.SetExact(EgressFlag, WebProxyCaptureSchema.EgressOf(values).ToStoredValue());
                 NetworkShapingMetadata shaping = _shaping?.Invoke(row);
                 if (shaping != null)
                 {

@@ -4,6 +4,7 @@
 
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using XMAT.AgentAccess;
 using XMAT.ApplicationServices;
 using XMAT.DataAbstractionLayer;
@@ -98,6 +99,136 @@ namespace XMAT.Tests
             Assert.Equal(bytes.GetProperty("bytes").GetString(), transfer.GetProperty("bytes").GetString());
             Assert.Equal(cursor, transfer.GetProperty("cursor").GetString());
             Assert.Equal("17", runtime.DataPolicy.Text("17"));
+        }
+
+        [Fact]
+        public async Task ControlEnumNamesArePreservedOnlyInValidatedTypedResults()
+        {
+            using var directory = new TestDirectory();
+            await using var policy = new AgentAccessPolicyService(new(Path.Join(directory.Path, "policy.json")));
+            await using var runtime = new AgentRuntime(policy);
+            const string AuthenticationCanary = "Basic authentication-canary-12345678901234567890";
+            const string FailureCanary = "Bearer failure-canary-12345678901234567890";
+            const string EgressCanary = "Bearer egress-canary-12345678901234567890";
+            var gatewaySettings = new
+            {
+                kind = "Upstream",
+                endpoint = "https://127.0.0.1:18443",
+                authentication = "Basic",
+                credentialId = Guid.NewGuid(),
+                connectTimeoutSeconds = 15,
+            };
+            JsonElement original = AgentJson.Encode(new
+            {
+                untyped =
+                    new
+                    {
+                        authentication =
+                            AuthenticationCanary,
+                        failure =
+                            FailureCanary,
+                        egress =
+                            EgressCanary,
+                    },
+                untypedEnum =
+                    new
+                    {
+                        authentication = "Basic",
+                    },
+                gatewaySettings,
+                gatewayCredential =
+                    new
+                    {
+                        id =
+                            Guid.NewGuid(),
+                        alias =
+                            "Synthetic",
+                        endpoint =
+                            "https://127.0.0.1:18443",
+                        authentication =
+                            "Basic",
+                    },
+                invalidGatewaySettings =
+                    new
+                    {
+                        gatewaySettings.kind,
+                        gatewaySettings.endpoint,
+                        authentication =
+                            AuthenticationCanary,
+                        gatewaySettings.credentialId,
+                        gatewaySettings.connectTimeoutSeconds,
+                    },
+                gatewayResult =
+                    new
+                    {
+                        captureId =
+                            Guid.NewGuid(),
+                        settings =
+                            gatewaySettings,
+                        revision = 2,
+                        changed = false,
+                        persisted = false,
+                        succeeded = false,
+                        failure =
+                            "PersistenceFailed",
+                    },
+                invalidGatewayResult =
+                    new
+                    {
+                        captureId =
+                            Guid.NewGuid(),
+                        settings =
+                            gatewaySettings,
+                        revision = 2,
+                        changed = false,
+                        persisted = false,
+                        succeeded = false,
+                        failure =
+                            FailureCanary,
+                    },
+                availability =
+                    new
+                    {
+                        captureId =
+                            Guid.NewGuid(),
+                        requestedRunning = true,
+                        available = false,
+                        failure =
+                            "ElevationRequired",
+                    },
+                record =
+                    new
+                    {
+                        recordId = 1,
+                        requestNumber = 1,
+                        method = "GET",
+                        egress = "Upstream",
+                    },
+                invalidRecord =
+                    new
+                    {
+                        recordId = 2,
+                        requestNumber = 2,
+                        method = "GET",
+                        egress =
+                            EgressCanary,
+                    },
+            });
+
+            JsonElement projected =
+                new AgentResponseProjection(runtime.DataPolicy, default).Project(original, "xmat_get_data_page");
+
+            Assert.DoesNotContain("canary", projected.GetRawText(), StringComparison.Ordinal);
+            Assert.Equal(
+                SazSanitizer.Redacted,
+                projected.GetProperty("untypedEnum").GetProperty("authentication").GetString());
+            Assert.Equal("Basic", projected.GetProperty("gatewaySettings").GetProperty("authentication").GetString());
+            Assert.Equal(
+                "PersistenceFailed",
+                projected.GetProperty("gatewayResult").GetProperty("failure").GetString());
+            Assert.Equal("Basic", projected.GetProperty("gatewayCredential").GetProperty("authentication").GetString());
+            Assert.Equal("ElevationRequired", projected.GetProperty("availability").GetProperty("failure").GetString());
+            Assert.Equal("Upstream", projected.GetProperty("record").GetProperty("egress").GetString());
         }
 
         [Fact]

@@ -280,6 +280,10 @@ namespace XMAT.ApplicationServices
                 {
                     return CaptureOperationFailure.PendingPortChange;
                 }
+                if (running && controller.GatewayConfiguration == null)
+                {
+                    return CaptureOperationFailure.GatewayConfigurationInvalid;
+                }
                 if (running && controller.ProxyTrustSetupRequired)
                     return CaptureOperationFailure.ProxyTrustRequired;
                 if (running && target.DeviceType == DeviceType.XboxConsole &&

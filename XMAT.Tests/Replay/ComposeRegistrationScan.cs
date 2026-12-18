@@ -263,6 +263,13 @@ namespace XMAT.Tests.Replay
             return new MetadataScan(image).UsesOf(members);
         }
 
+        internal static IReadOnlyList<MemberUse> FieldUses(string assemblyPath, Func<string, bool> matches)
+        {
+            using FileStream stream = File.OpenRead(assemblyPath);
+            using var image = new PEReader(stream);
+            return new MetadataScan(image).FieldUses(matches);
+        }
+
         // Every use, in the assembly at assemblyPath, of an operand that matches, described as OperandUse describes it: calls,
         // delegates, field accesses, tokens, types, strings and methods' attributes, by every method of every type, the XAML
         // compiler's generated code included.
@@ -717,6 +724,32 @@ namespace XMAT.Tests.Replay
                     .Distinct()
                     .ToList();
 
+            internal IReadOnlyList<MemberUse> FieldUses(Func<string, bool> matches)
+            {
+                var uses = new HashSet<MemberUse>();
+                foreach (TypeDefinitionHandle typeHandle in _metadata.TypeDefinitions)
+                {
+                    foreach (MethodDefinitionHandle methodHandle in
+                        _metadata.GetTypeDefinition(typeHandle).GetMethods())
+                    {
+                        MethodDefinition method = _metadata.GetMethodDefinition(methodHandle);
+                        if (method.RelativeVirtualAddress == 0)
+                        {
+                            continue;
+                        }
+                        foreach (string field in FieldOperands(method).Where(matches))
+                        {
+                            uses.Add(
+                                new MemberUse(DeclaringMember(typeHandle, method), field, IsGeneratedConnect(method)));
+                        }
+                    }
+                }
+                return uses.OrderBy(use => use.User, StringComparer.Ordinal).ThenBy(
+                        use => use.Member,
+                        StringComparer.Ordinal)
+                    .ToList();
+            }
+
             internal IReadOnlyList<OperandUse> OperandUses(Func<string, bool> matches)
             {
                 var uses = new HashSet<OperandUse>();
@@ -799,6 +832,55 @@ namespace XMAT.Tests.Replay
 
                 return operands;
             }
+
+            private List<string> FieldOperands(MethodDefinition method)
+            {
+                var fields = new List<string>();
+                BlobReader il = _image.GetMethodBody(method.RelativeVirtualAddress).GetILReader();
+                while (il.RemainingBytes > 0)
+                {
+                    ushort value = il.ReadByte();
+                    if (value == 0xFE)
+                    {
+                        value = (ushort)(0xFE00 | il.ReadByte());
+                    }
+                    OpCode opCode = OpCodeOf(value);
+                    switch (opCode.OperandType)
+                    {
+                        case OperandType.InlineField:
+                            fields.Add(Describe(MetadataTokens.EntityHandle(il.ReadInt32())));
+                            break;
+
+                        case OperandType.InlineTok:
+                            EntityHandle token = MetadataTokens.EntityHandle(il.ReadInt32());
+                            if (IsField(token))
+                            {
+                                fields.Add(Describe(token));
+                            }
+                            break;
+
+                        case OperandType.InlineMethod:
+                        case OperandType.InlineType:
+                        case OperandType.InlineString:
+                            il.ReadInt32();
+                            break;
+
+                        case OperandType.InlineSwitch:
+                            Skip(ref il, checked(il.ReadInt32() * 4));
+                            break;
+
+                        default:
+                            Skip(ref il, OperandSize(opCode.OperandType));
+                            break;
+                    }
+                }
+                return fields;
+            }
+
+            private bool IsField(EntityHandle handle) =>
+                handle.Kind == HandleKind.FieldDefinition ||
+                handle.Kind == HandleKind.MemberReference &&
+                _metadata.GetMemberReference((MemberReferenceHandle)handle).GetKind() == MemberReferenceKind.Field;
 
             private static void Skip(ref BlobReader reader, int count)
             {

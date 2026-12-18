@@ -4,6 +4,7 @@
 
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
+using XMAT.SharedInterfaces;
 using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -150,6 +151,102 @@ namespace XMAT.Tests.Operations.Captures
             Assert.Equal(intervention, WebProxyCaptureSchema.ReadResponseIntervention(row));
             Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_RequestStatus)));
             Assert.True(string.IsNullOrEmpty(row.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp)));
+        }
+
+        [Fact]
+        public async Task EgressCorrectionPersistsNotForwardedExactlyOnce()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "egress-correction.xmatcap");
+            var proxy = new WebServiceProxy();
+            var request = new ClientRequest
+            {
+                RequestNumber = 1,
+                Version = "HTTP/1.1",
+                Scheme = "https",
+                Host = "example.test",
+                Port = 443,
+                Method = "GET",
+                Path = "/correction",
+            };
+            int corrections = 0;
+            proxy.RequestEgressCorrected += (_, _) => corrections++;
+            using (var recorder = new ProxyCaptureRecorder(path))
+            {
+                recorder.Attach(proxy);
+                Assert.True(await proxy.RaiseReceivedWebRequestAsync(1000, request, CancellationToken.None));
+                await using var egress = new DirectCaptureEgress();
+                Assert.True(
+                    proxy.SelectRequestEgress(
+                        1000,
+                        request,
+                        processContext: null,
+                        egress: egress,
+                        cancellationToken: CancellationToken.None));
+                Assert.Equal(
+                    RequestEgressCorrectionResult.Corrected,
+                    proxy.CorrectRequestEgress(1000, request, processContext: null));
+                Assert.Equal(
+                    RequestEgressCorrectionResult.NotNeeded,
+                    proxy.CorrectRequestEgress(1000, request, processContext: null));
+            }
+
+            using var saved = new SqLtReadonlyDatabase(path);
+            IDataRecord row = Assert.Single(saved.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal(EgressProvenance.NotForwarded, WebProxyCaptureSchema.ReadEgress(row));
+            Assert.Equal(1, corrections);
+        }
+
+        [Fact]
+        public async Task EgressCorrectionPersistenceFailureRemainsVisibleAndStopsForwarding()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "egress-correction-failure.xmatcap");
+            var proxy = new WebServiceProxy();
+            var logger =
+                (Logger)typeof(WebServiceProxy).GetField(
+                        "_logger",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+                    .GetValue(proxy);
+            using var log = new MemoryStream();
+            logger.InitLog(log, LogLevel.DEBUG);
+            var request = new ClientRequest
+            {
+                RequestNumber = 1,
+                Version = "HTTP/1.1",
+                Scheme = "https",
+                Host = "example.test",
+                Port = 443,
+                Method = "GET",
+                Path = "/correction-failure",
+            };
+            var recorder = new ProxyCaptureRecorder(path);
+            recorder.Attach(proxy);
+            Assert.True(await proxy.RaiseReceivedWebRequestAsync(1000, request, CancellationToken.None));
+            await using var egress = new DirectCaptureEgress();
+            Assert.True(
+                proxy.SelectRequestEgress(
+                    1000,
+                    request,
+                    processContext: null,
+                    egress: egress,
+                    cancellationToken: CancellationToken.None));
+            recorder.Dispose();
+
+            Assert.Equal(
+                RequestEgressCorrectionResult.Failed,
+                proxy.CorrectRequestEgress(1000, request, processContext: null));
+            Assert.Equal(EgressProvenance.NotForwarded, request.Egress);
+            Assert.True(recorder.Failure.Task.IsCompleted);
+            logger.CloseLog();
+            Assert.DoesNotContain(
+                "capture.egress-correction",
+                System.Text.Encoding.UTF8.GetString(log.ToArray()),
+                StringComparison.Ordinal);
+
+            using var saved = new SqLtReadonlyDatabase(path);
+            IDataRecord row = Assert.Single(saved.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal(EgressProvenance.Direct, WebProxyCaptureSchema.ReadEgress(row));
         }
     }
 }

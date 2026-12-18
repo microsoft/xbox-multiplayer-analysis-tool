@@ -441,7 +441,7 @@ namespace XMAT.Tests
                 Thread.Sleep(1);
             }
             Assert.True(task.IsCompleted, "The MCP integration operation did not complete.");
-            return task.GetAwaiter().GetResult();
+            return WpfTestHost.Complete(task, TimeSpan.Zero);
         }
 
         private static void Finish(Task task) => Complete(Observe(task));

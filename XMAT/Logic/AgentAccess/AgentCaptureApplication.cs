@@ -380,6 +380,8 @@ namespace XMAT.AgentAccess
             CaptureOperationFailure.RecoveryRequired => AgentAccessError.RecoveryRequired,
             CaptureOperationFailure.UnsupportedCapture => AgentAccessError.UnsupportedOperation,
             CaptureOperationFailure.TargetNotFound => AgentAccessError.OperationNotFound,
+            CaptureOperationFailure.GatewayConfigurationInvalid => AgentAccessError.InvalidRequest,
+            CaptureOperationFailure.GatewayCredentialUnavailable => AgentAccessError.OperationUnavailable,
             _ => AgentAccessError.OperationUnavailable
         };
 

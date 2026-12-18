@@ -5,8 +5,10 @@
 using System.Diagnostics;
 using System.Net.WebSockets;
 using System.Text;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests
@@ -86,7 +88,7 @@ namespace XMAT.Tests
         [Fact]
         public void PublishMessage_RaisesDirectionTypeAndPayload()
         {
-            var proxy = new WebSocketProxy();
+            var proxy = new WebSocketProxy(PassiveCaptureEgress.Instance);
             WebSocketMessageEventArgs received = null;
             proxy.WebSocketMessage += (_, args) => received = args;
             byte[] payload = Encoding.UTF8.GetBytes("hello");
@@ -109,7 +111,7 @@ namespace XMAT.Tests
         [Fact]
         public void PublishMessageAndOpened_PreserveProcessContext()
         {
-            var proxy = new WebSocketProxy();
+            var proxy = new WebSocketProxy(PassiveCaptureEgress.Instance);
             var context = new ClientProcessContext(
                 Guid.NewGuid(),
                 42,
@@ -147,7 +149,7 @@ namespace XMAT.Tests
         [Fact]
         public void PublishOpened_HonorsSubscriberRejection()
         {
-            var proxy = new WebSocketProxy();
+            var proxy = new WebSocketProxy(PassiveCaptureEgress.Instance);
             proxy.WebSocketOpened += (_, args) => args.AcceptConnection = false;
 
             bool accepted = proxy.PublishOpened(
@@ -178,6 +180,35 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void FailedUpgradeHeadersRelayOriginWithoutBodyMetadata()
+        {
+            IReadOnlyDictionary<string, IEnumerable<string>> headers =
+                new Dictionary<string, IEnumerable<string>>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["Connection"] = new[] { "close" },
+                    ["Content-Length"] = new[] { "6" },
+                    ["Origin"] = new[]
+                    {
+                        "https://origin-response.invalid",
+                    },
+                    ["Set-Cookie"] = new[]
+                    {
+                        "one=1",
+                        "two=2",
+                    },
+                    ["X-Origin-Handshake"] = new[] { "denied" },
+                };
+
+            HeaderCollection result = WebSocketProxy.GetFailedUpgradeHeaders(headers);
+
+            Assert.Equal("https://origin-response.invalid", result["Origin"]);
+            Assert.Equal("denied", result["X-Origin-Handshake"]);
+            Assert.Equal(new[] { "one=1", "two=2" }, result.GetHeaderValuesAsList("Set-Cookie"));
+            Assert.Equal(string.Empty, result["Content-Length"]);
+            Assert.Equal(string.Empty, result["Connection"]);
+        }
+
+        [Fact]
         public void AppendCapturedPayload_TruncatesAtConfiguredLimit()
         {
             using var captured = new MemoryStream();
@@ -192,6 +223,61 @@ namespace XMAT.Tests
             Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, captured.ToArray());
         }
 
+        [Fact]
+        public async Task DirectHandshakeFailureLogsTheOriginalExceptionMessage()
+        {
+            var inner = new IOException("inner-message-must-not-replace-the-original");
+            var original = new WebSocketException("original-handshake-message", inner);
+            await using var egress = new FailingWebSocketEgress(
+                EgressProvenance.Direct,
+                new CaptureWebSocketConnectException(new ClientWebSocket(), original));
+
+            string logged = await RunFailedHandshakeAsync(egress);
+
+            Assert.Contains(
+                $"Upstream WebSocket handshake failed: {original.Message}",
+                logged,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(inner.Message, logged, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task GatewayHandshakeFailureUsesRouteDiagnosticWording()
+        {
+            await using var egress = new FailingWebSocketEgress(
+                EgressProvenance.Upstream,
+                new GatewayEgressException(GatewayEgressFailure.Refused));
+
+            string logged = await RunFailedHandshakeAsync(egress);
+
+            Assert.Contains(
+                "The request failed on the configured gateway route (gateway.refused).",
+                logged,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("The configured gateway failed", logged, StringComparison.Ordinal);
+        }
+
+        private static async Task<string> RunFailedHandshakeAsync(ICaptureEgress egress)
+        {
+            using var log = new MemoryStream();
+            using var logger = new Logger();
+            logger.InitLog(log, LogLevel.DEBUG);
+            var proxy = new WebSocketProxy(egress);
+            using var client = new MemoryStream();
+
+            await proxy.StartWebSocketProxy(
+                42,
+                new Uri("http://example.test/socket"),
+                client,
+                CreateValidRequest(),
+                logger,
+                null,
+                CancellationToken.None);
+            logger.CloseLog();
+
+            return Encoding.UTF8.GetString(log.ToArray());
+        }
+
         private static ClientRequest CreateValidRequest()
         {
             var request = new ClientRequest
@@ -204,6 +290,31 @@ namespace XMAT.Tests
             request.Headers["Sec-WebSocket-Version"] = "13";
             request.Headers["Sec-WebSocket-Key"] = "dGhlIHNhbXBsZSBub25jZQ==";
             return request;
+        }
+
+        private sealed class FailingWebSocketEgress(EgressProvenance provenance, Exception failure) : ICaptureEgress
+        {
+            public EgressProvenance Provenance { get; } = provenance;
+            public TimeSpan Timeout => TimeSpan.FromSeconds(1);
+
+            public bool IsGatewayLoop(IEnumerable<string> via) => false;
+
+            public Task<HttpResponseMessage> SendAsync(
+                HttpRequestMessage request,
+                HttpCompletionOption completionOption,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public Task<ClientWebSocket> OpenWebSocketAsync(
+                Uri uri,
+                IReadOnlyList<KeyValuePair<string, string>> headers,
+                IReadOnlyList<string> subProtocols,
+                CancellationToken cancellationToken) => Task.FromException<ClientWebSocket>(failure);
+
+            public Task<CaptureEgressTunnel> OpenTunnelAsync(
+                OriginAuthority authority,
+                CancellationToken cancellationToken) => throw new NotSupportedException();
+
+            public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
 }

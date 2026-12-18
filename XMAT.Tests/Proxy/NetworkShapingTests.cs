@@ -108,7 +108,12 @@ namespace XMAT.Tests.Proxy
                 ResponseStreamingOptions.Current = new ResponseStreamingOptions { AutoStreamMediaAndEvents = false };
                 string path = Path.Join(directory.Root, "stream.xmatcap");
                 capture = new CaptureProxyOperation().ExecuteAsync(
-                    new(port, 4, path, new(1, NetworkShapingProfile.Preset("min"))),
+                    new(
+                        port,
+                        4,
+                        path,
+                        new(1, NetworkShapingProfile.Preset("min")),
+                        GatewayConfiguration: CaptureGatewayConfiguration.Direct),
                     new OperationContext(progress: new Progress<OperationProgress>(progress =>
                     {
                         if (progress.Phase == "capture.listening")
@@ -435,8 +440,9 @@ namespace XMAT.Tests.Proxy
             NetworkStream stream = connection.GetStream();
             await stream.WriteAsync(Encoding.ASCII.GetBytes(
                 $"GET {origin.Url("/ws")} HTTP/1.1\r\nHost: 127.0.0.1:{origin.Port}\r\n" +
-                "Connection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n" +
-                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"), cancellation.Token);
+                "Connection: Upgrade, X-Direct-Hop\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n" +
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+                "Proxy-Authorization: Basic captured\r\nX-Direct-Hop: preserved\r\n\r\n"), cancellation.Token);
             var header = new StringBuilder();
             var next = new byte[1];
             while (!header.ToString().EndsWith("\r\n\r\n", StringComparison.Ordinal))
@@ -446,6 +452,12 @@ namespace XMAT.Tests.Proxy
                 header.Append((char)next[0]);
             }
             Assert.StartsWith("HTTP/1.1 101", header.ToString());
+            ObservedRequest forwarded = Assert.Single(origin.Requests);
+            Assert.False(forwarded.Headers.ContainsKey("X-Direct-Hop"));
+            Assert.False(forwarded.Headers.ContainsKey("Proxy-Authorization"));
+            ClientRequest captured = Assert.Single(proxy.CapturedRequests);
+            Assert.Equal("preserved", captured.Headers["X-Direct-Hop"]);
+            Assert.Equal("Basic captured", captured.Headers["Proxy-Authorization"]);
             using WebSocket client = WebSocket.CreateFromStream(stream, false, null, Timeout.InfiniteTimeSpan);
             var actual = new byte[body.Length];
             int received = 0;

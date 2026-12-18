@@ -102,6 +102,23 @@ namespace XMAT.WebServiceCapture.Proxy
         internal bool CaptureSucceeded { get; set; } = true;
     }
 
+    internal sealed class RequestEgressEventArgs : EventArgs
+    {
+        internal int ConnectionID { get; init; }
+        internal ClientRequest Request { get; init; }
+        internal ClientProcessContext ProcessContext { get; init; }
+        internal EgressProvenance Egress { get; init; }
+        internal bool CaptureSucceeded { get; set; } = true;
+        internal bool FailureReported { get; set; }
+    }
+
+    internal enum RequestEgressCorrectionResult
+    {
+        NotNeeded,
+        Corrected,
+        Failed,
+    }
+
     public class ConnectionClosedEventArgs : EventArgs
     {
         public DateTime Timestamp { get; set; }

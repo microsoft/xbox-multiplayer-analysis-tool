@@ -447,7 +447,8 @@ namespace XMAT.WebServiceCapture.Models
                 e.PropertyName is not (nameof(WebServiceDeviceCaptureController.IsRunning)
                     or nameof(WebServiceDeviceCaptureController.IsTransitioning)
                     or nameof(WebServiceDeviceCaptureController.HasPendingPort)
-                    or WebServiceDeviceCaptureController.BreakpointConfigurationChanged))
+                    or WebServiceDeviceCaptureController.BreakpointConfigurationChanged
+                    or WebServiceDeviceCaptureController.GatewayConfigurationChanged))
             {
                 return;
             }

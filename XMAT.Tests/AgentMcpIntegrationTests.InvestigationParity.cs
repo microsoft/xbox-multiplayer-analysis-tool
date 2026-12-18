@@ -125,6 +125,46 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void WebSummaryReportsOnlyDescriptiveEgressWithoutGatewayIdentity()
+        {
+            _application.Run(_ =>
+            {
+                using var database = new SqLtDatabase();
+                database.Initialize();
+                var table = database.CreateTable(Web.TableName, WebProxyCaptureSchema.CreateFields());
+                foreach (string value in new[]
+                {
+                    "not-forwarded",
+                    "direct",
+                    "upstream",
+                    "https://gateway-secret.example:8443",
+                })
+                {
+                    table.AddRow(WebProxyCaptureSchema.Project(
+                        new Dictionary<string, object>
+                        {
+                            [Web.FieldKey_RequestTimestamp] = "2026-01-01T00:00:00Z",
+                            [Web.FieldKey_RequestHost] = "127.0.0.1",
+                            [Web.FieldKey_RequestMethod] = "GET",
+                            [Web.FieldKey_RequestStatus] = "200",
+                            [WebProxyCaptureSchema.Egress] = value,
+                        },
+                        ClientProcessInfo.NotRecorded));
+                }
+                WithConfirmationClient(new CaptureAppModel { ActiveDatabase = database }, (host, owner, client, _) =>
+                {
+                    Guid source = Complete(host.GetSourcesAsync()).Single().Id;
+                    Guid result = RunData(client, host, owner, source, "WebProxy", false, "inspect-egress");
+                    JsonElement[] rows = DataPage(client, result).GetProperty("rows").EnumerateArray().ToArray();
+                    Assert.Equal(
+                        new[] { "NotForwarded", "Direct", "Upstream", "Unknown" },
+                        rows.Select(row => row.GetProperty("egress").GetString()));
+                    Assert.DoesNotContain("gateway-secret", JsonSerializer.Serialize(rows), StringComparison.Ordinal);
+                });
+            });
+        }
+
+        [Fact]
         public void RawInspectionThroughTheRealCompanionIsExactSourceOwnedBoundedAndOriginalSnapshotBound()
         {
             _application.Run(_ =>

@@ -1248,7 +1248,7 @@ namespace XMAT.Tests
                 Complete(client.Completion);
                 return false;
             }
-            var response = answering.Result;
+            var response = Complete(answering);
             var written = WrittenBytes(response);
             Assert.True(written <= ceiling,
                 $"{tool} was answered with {written} bytes, over {ceiling}: {response.Result?.ToJsonString()}");

@@ -13,6 +13,7 @@ using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Processes;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -25,6 +26,43 @@ namespace XMAT.Tests.Proxy
     [Collection(IsolatedProxyTests.Name)]
     public class HostListProxyTests
     {
+        [Fact]
+        public async Task BlockedUpstreamRouteMakesZeroGatewayOrOriginContact()
+        {
+            var policy = new HostListPolicy();
+            Assert.True(policy.BlockList.Add("127.0.0.1"));
+            await using var origin = new LoopbackHttpServer(_ => LoopbackResponse.Ok("must-not-be-contacted"));
+            await using var gateway = new LoopbackProxy(
+                _ => new ProxyAnswer.Respond(LoopbackResponse.Ok("must-not-be-contacted")));
+            Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                gateway.Url,
+                GatewayAuthenticationKind.None,
+                null,
+                15,
+                out UpstreamGatewayConfiguration configuration,
+                out _));
+            var egress = new UpstreamCaptureEgress(configuration, null, new GatewayLoopGuard(IPAddress.Loopback, 1));
+            await using var capture = await PolicyCapture.StartAsync(policy, "blocked-upstream", egress);
+            using HttpClient client = capture.CreateClient();
+            HttpResponseMessage response = null;
+            try
+            {
+                Exception failure = await Record.ExceptionAsync(async () =>
+                    response = await client.GetAsync(origin.Origin + "/blocked"));
+                await capture.DrainCallbacksAsync();
+
+                Assert.True(failure != null || response?.IsSuccessStatusCode == false);
+                Assert.Empty(gateway.Requests);
+                Assert.Equal(0, gateway.Connections);
+                Assert.Empty(origin.Requests);
+                Assert.Equal(0, origin.Connections);
+            }
+            finally
+            {
+                response?.Dispose();
+            }
+        }
+
         [Fact]
         public async Task ProcessFilterNeverChangesForwardingOrRecording()
         {
@@ -809,7 +847,10 @@ namespace XMAT.Tests.Proxy
                 _captureCancellation = captureCancellation;
             }
 
-            public static async Task<PolicyCapture> StartAsync(HostListPolicy policy, string name)
+            public static async Task<PolicyCapture> StartAsync(
+                HostListPolicy policy,
+                string name,
+                ICaptureEgress egress = null)
             {
                 var proxy = new WebServiceProxy();
                 var controller = new WebServiceDeviceCaptureController(
@@ -838,7 +879,7 @@ namespace XMAT.Tests.Proxy
                     .GetField("_captureCallbackCancellationTokenSource", PrivateInstance)
                     .SetValue(controller, captureCancellation);
 
-                ProxyTestHarness harness = await ProxyTestHarness.StartAsync(proxy);
+                ProxyTestHarness harness = await ProxyTestHarness.StartAsync(proxy, egress: egress);
                 return new PolicyCapture(
                     harness,
                     controller,

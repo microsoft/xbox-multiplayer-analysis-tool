@@ -115,6 +115,13 @@ imported metadata, not as a program on this PC. A `:pid` suffix counts only when
 is a positive number; a value XMAT cannot use leaves the session without process
 information. A sanitized `.SAZ` omits all three flags (see below).
 
+Web proxy sessions also keep a descriptive `Egress` value: `not-forwarded`, `direct` or `upstream`; missing or malformed
+historical values read as `Unknown`. It describes the route attempted or used, not proof that delivery completed.
+The optional `WebProxyConnections.Egress` column and the `x-xmat-egress` SAZ flag carry only that value. Ordinary and
+sanitized SAZ exports preserve it. They never carry a gateway address, credential reference, password or authorization
+handle. Gateway configuration itself remains only in per-user application settings, so loading a capture or archive
+cannot resolve credentials, configure egress or start networking.
+
 If a new `.SAZ` import fails, XMAT reports the error and removes only the tab created
 for that attempt. If re-importing a same-named `.SAZ` fails, the existing tab,
 selection, and data stay unchanged. Retry without restarting XMAT; details are in

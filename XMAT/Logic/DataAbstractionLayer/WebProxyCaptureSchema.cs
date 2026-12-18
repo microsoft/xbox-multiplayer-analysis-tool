@@ -48,6 +48,33 @@ namespace XMAT.DataAbstractionLayer
         ManagedReplayRefused = 10,
     }
 
+    internal enum EgressProvenance
+    {
+        Unknown = -1,
+        NotForwarded = 0,
+        Direct = 1,
+        Upstream = 2,
+    }
+
+    internal static class EgressProvenanceStorage
+    {
+        internal static string ToStoredValue(this EgressProvenance provenance) => provenance switch
+        {
+            EgressProvenance.NotForwarded => "not-forwarded",
+            EgressProvenance.Direct => "direct",
+            EgressProvenance.Upstream => "upstream",
+            _ => string.Empty,
+        };
+
+        internal static EgressProvenance ParseStoredValue(string value) => value switch
+        {
+            "not-forwarded" => EgressProvenance.NotForwarded,
+            "direct" => EgressProvenance.Direct,
+            "upstream" => EgressProvenance.Upstream,
+            _ => EgressProvenance.Unknown,
+        };
+    }
+
     internal readonly record struct ResponseIntervention(
         ResponseInterventionKind Kind,
         Guid? RuleId = null)
@@ -198,6 +225,7 @@ namespace XMAT.DataAbstractionLayer
         internal const string ResponseInterventionField = "ResponseIntervention";
         internal const string HeadersUninspectable = "HeadersUninspectable";
         internal const string ManagedReplay = "ManagedReplay";
+        internal const string Egress = "Egress";
 
         internal static IReadOnlyList<IField> Fields { get; } =
             Array.AsReadOnly<IField>(
@@ -228,6 +256,7 @@ namespace XMAT.DataAbstractionLayer
                     new Field<string>(ResponseInterventionField),
                     new Field<long>(HeadersUninspectable),
                     new Field<string>(ManagedReplay),
+                    new Field<string>(Egress),
                 });
 
         internal static IField[] CreateFields() => Fields.ToArray();
@@ -265,6 +294,16 @@ namespace XMAT.DataAbstractionLayer
                 ManagedReplayProvenance.TryParse(value as string, out ManagedReplayProvenance provenance)
                 ? provenance
                 : null;
+
+        internal static EgressProvenance ReadEgress(IDataRecord record) =>
+            record is IOptionalTypedDataRecord optional && optional.TryReadString(Egress, out string value)
+                ? EgressProvenanceStorage.ParseStoredValue(value)
+                : EgressProvenance.Unknown;
+
+        internal static EgressProvenance EgressOf(IReadOnlyDictionary<string, object> values) =>
+            values != null && values.TryGetValue(Egress, out object value)
+                ? EgressProvenanceStorage.ParseStoredValue(value as string)
+                : EgressProvenance.Unknown;
 
         // The stored HeadersUninspectable value: -1, 0 or 1 (HeaderProvenance). A capture saved before the column existed,
         // or a row without the field, has an unknown history. NULL or any other stored value can't be trusted, so it

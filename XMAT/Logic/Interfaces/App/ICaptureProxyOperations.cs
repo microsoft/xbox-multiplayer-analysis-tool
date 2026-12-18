@@ -42,7 +42,9 @@ namespace XMAT.SharedInterfaces
         ConfigurationTimeout,
         PersistenceFailed,
         RecoveryRequired,
-        ExecutionFailed
+        ExecutionFailed,
+        GatewayConfigurationInvalid,
+        GatewayCredentialUnavailable,
     }
 
     public sealed record CaptureProxyPreflight(

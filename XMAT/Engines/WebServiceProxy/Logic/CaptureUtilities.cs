@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading.Tasks;
+using XMAT.SharedInterfaces;
 using XboxClient;
 using static XboxClient.XboxClientConnection;
 
@@ -34,9 +35,19 @@ namespace XMAT.WebServiceCapture
         private static string XboxConfigPath = "xs:\\microsoft\\fiddler\\ProxyAddress.txt";
 
         internal static string GetProxyOperationErrorMessage(Exception ex) =>
-            ex is ProxyActivationUncertainException or ProxyRecoveryException
-                ? ex.Message
-                : ex.GetBaseException().Message;
+            ex is CaptureProxyException
+            {
+                Failure: CaptureProxyFailure.GatewayConfigurationInvalid
+            }
+                ? Localization.GetLocalizedString("GATEWAY_START_INVALID")
+                : ex is CaptureProxyException
+                {
+                    Failure: CaptureProxyFailure.GatewayCredentialUnavailable
+                }
+                    ? Localization.GetLocalizedString("GATEWAY_START_CREDENTIAL")
+                    : ex is ProxyActivationUncertainException or ProxyRecoveryException
+                        ? ex.Message
+                        : ex.GetBaseException().Message;
 
         internal static string GetPath(string file)
         {

@@ -6,12 +6,14 @@ using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Markup;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Xml.Linq;
+using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -85,6 +87,52 @@ namespace XMAT.Tests
                 Assert.Equal(Localization.GetLocalizedString("PROXY_CAPTURE_READ_ONLY"), model.StatusBarText1);
                 Assert.Equal(Localization.GetLocalizedString("PROXY_PORT_NONE"), model.StatusBarText2);
                 model.SelectedDeviceContext = null;
+            });
+        }
+
+        [Fact]
+        public void CaptureRowShowsLocalizedUpstreamEgress()
+        {
+            _application.Run(window =>
+            {
+                var controller = Proxy(9000);
+                var model = new ProxyConnectionModel(
+                    1,
+                    "200",
+                    CaptureTimelineTestData.Origin,
+                    TimeSpan.FromMilliseconds(20),
+                    "https",
+                    "example.test:443",
+                    "GET",
+                    "/egress",
+                    string.Empty,
+                    Array.Empty<byte>(),
+                    string.Empty,
+                    Array.Empty<byte>(),
+                    "127.0.0.1");
+                model.SetEgress(EgressProvenance.Upstream);
+                controller.ProxyConnections.Add(model);
+                var view = new CaptureConnectionView
+                {
+                    AutoScroll = false,
+                    DataContext = new Context(controller),
+                };
+                var grid = (DataGrid)view.FindName("ConnectionList");
+                grid.IsSynchronizedWithCurrentItem = false;
+                grid.EnableRowVirtualization = false;
+                WpfTestHost.Show(window, view);
+                grid.ScrollIntoView(model);
+                WpfTestHost.Pump();
+                DataGridTextColumn column = Assert.Single(
+                    grid.Columns.OfType<DataGridTextColumn>(),
+                    item => item.Binding is Binding binding &&
+                        binding.Path.Path == nameof(ProxyConnectionModel.EgressKind));
+                Assert.Equal(nameof(ProxyConnectionModel.EgressKind), Assert.IsType<Binding>(column.Binding).Path.Path);
+                var row = Assert.IsType<DataGridRow>(grid.ItemContainerGenerator.ContainerFromItem(model));
+                DataGridCell cell = Descendants(row).OfType<DataGridCell>().Single(item => item.Column == column);
+                TextBlock text = Assert.Single(Descendants(cell).OfType<TextBlock>());
+
+                Assert.Equal(Localization.GetLocalizedString("EGRESS_UPSTREAM"), text.Text);
             });
         }
 
@@ -281,7 +329,7 @@ namespace XMAT.Tests
                     var toolbar = Descendants(view).OfType<ToolBar>().Single();
                     var workspace = Assert.IsType<Grid>(view.Content);
                     // The toolbar's row spans both panes; its actions keep their width, and a status takes the rest.
-                    var toolbarRow = Assert.IsType<Grid>(toolbar.Parent);
+                    var toolbarRow = Assert.IsType<ToolbarStatusPanel>(toolbar.Parent);
                     var inspector = Assert.IsType<TabControl>(((TabItem)view.FindName("ReqestResponseTab")).Parent);
                     var rowBounds = toolbarRow.TransformToAncestor(view).TransformBounds(new Rect(toolbarRow.RenderSize));
                     var toolbarBounds = toolbar.TransformToAncestor(view).TransformBounds(new Rect(toolbar.RenderSize));

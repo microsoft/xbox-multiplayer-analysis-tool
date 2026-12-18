@@ -21,12 +21,19 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Processes;
+using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
-    public struct WebServiceProxyOptions
+    public sealed class WebServiceProxyOptions
     {
+        internal WebServiceProxyOptions(CaptureGatewayConfiguration gatewayConfiguration)
+        {
+            GatewayConfiguration = gatewayConfiguration ??
+                throw new ArgumentNullException(nameof(gatewayConfiguration));
+        }
+
         public int Port { get; set; }
         public string LogFilePath { get; set; }
         public LogLevel CurrentLogLevel { get; set; }
@@ -34,6 +41,9 @@ namespace XMAT.WebServiceCapture.Proxy
         public int BodyTimeoutSeconds { get; set; }
         public IPAddress ListenAddress { get; set; }
         public bool DisableHttp3 { get; set; }
+        internal CaptureGatewayConfiguration GatewayConfiguration { get; }
+        internal IGatewayCredentialStore GatewayCredentialStore { get; set; }
+        internal IReadOnlyList<int> KnownLocalListenerPorts { get; set; }
         internal BreakpointCoordinator RequestBreakpoints { get; set; }
         internal CancellationToken BreakpointCaptureEnding { get; set; }
     }
@@ -49,6 +59,8 @@ namespace XMAT.WebServiceCapture.Proxy
         public event EventHandler<HttpRequestEventArgs> ReceivedWebRequest;
         public event EventHandler<HttpResponseEventArgs> ReceivedWebResponse;
         internal event EventHandler<RequestInterventionEventArgs> RequestIntervention;
+        internal event EventHandler<RequestEgressEventArgs> RequestEgressSelected;
+        internal event EventHandler<RequestEgressEventArgs> RequestEgressCorrected;
         internal event EventHandler<HttpResponseEventArgs> BufferedOriginResponseWritten;
         public event EventHandler<WebSocketOpenedEventArgs> WebSocketOpened;
         public event EventHandler<WebSocketMessageEventArgs> WebSocketMessage;
@@ -94,7 +106,7 @@ namespace XMAT.WebServiceCapture.Proxy
         internal Func<string, X509Certificate2> InterceptedCertificateOverride { get; set; }
 
         [TestSeam]
-        internal Func<HttpMessageHandler> UpstreamHandlerFactory { get; set; }
+        internal Func<HttpMessageHandler> DirectHandlerFactory { get; set; }
 
         // Test seam: called during teardown, after the hosts are stopped.
         [TestSeam]
@@ -194,7 +206,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private IHost _host;
         private InterceptedHttpHost _interceptedHost;
         private readonly InterceptedTunnelRegistry _interceptedTunnels = new();
-        private HttpClient _httpClient;
+        private ICaptureEgress _egress;
         private CancellationTokenSource _cts;
         private readonly object _streamedResponseFinalizersLock = new();
         private readonly HashSet<StreamedResponseFinalizer> _streamedResponseFinalizers = new();
@@ -532,16 +544,9 @@ namespace XMAT.WebServiceCapture.Proxy
             cancellation?.Dispose();
         }
 
-        // Upstream handler shared by production and tests. Cookies are disabled so a
+        // Direct handler shared by production and tests. Cookies are disabled so a
         // capture-wide cookie jar never injects one client's cookies into another's requests.
-        internal static HttpClientHandler CreateUpstreamHandler() => new()
-        {
-            UseProxy = false,
-            Proxy = null,
-            UseCookies = false,
-            AllowAutoRedirect = false,
-            ServerCertificateCustomValidationCallback = (_, _, _, _) => true
-        };
+        internal static HttpClientHandler CreateDirectHandler() => DirectCaptureEgress.CreateHandler();
 
         internal static void AddRequestReaderServices(
             IServiceCollection services,
@@ -563,6 +568,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal static ProxyRequestReadPolicy RequestReadPolicy(WebServiceProxyOptions options)
         {
+            ArgumentNullException.ThrowIfNull(options);
             if (options.BodyTimeoutSeconds is < 0 or > 1800)
             {
                 throw new ArgumentOutOfRangeException(
@@ -590,6 +596,11 @@ namespace XMAT.WebServiceCapture.Proxy
             WebServiceProxyOptions options,
             CancellationToken cancellationToken = default)
         {
+            ArgumentNullException.ThrowIfNull(options);
+            if (options.GatewayConfiguration == null)
+            {
+                throw new ArgumentException("An explicit capture gateway configuration is required.", nameof(options));
+            }
             RequestReadPolicy(options);
             if (options.Port <= 0 || options.Port > IPEndPoint.MaxPort)
             {
@@ -701,7 +712,71 @@ namespace XMAT.WebServiceCapture.Proxy
             _port = options.Port;
             _openConnections.Clear();
 
-            _httpClient = new HttpClient(UpstreamHandlerFactory?.Invoke() ?? CreateUpstreamHandler());
+            CaptureGatewayConfiguration gateway = options.GatewayConfiguration;
+            GatewayLoopGuard loopGuard = null;
+            if (gateway is UpstreamGatewayConfiguration upstream)
+            {
+                loopGuard = new(options.ListenAddress ?? IPAddress.Any, options.Port);
+                foreach (int listenerPort in options.KnownLocalListenerPorts ?? Array.Empty<int>())
+                {
+                    if (listenerPort == options.Port)
+                    {
+                        continue;
+                    }
+                    loopGuard.AddListener(IPAddress.Any, listenerPort);
+                }
+                GatewayCredentialSnapshot credential = null;
+                if (upstream.CredentialId is Guid credentialId)
+                {
+                    if (options.GatewayCredentialStore == null)
+                    {
+                        throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayCredentialUnavailable);
+                    }
+                    (GatewayCredentialFailure failure, GatewayCredentialSnapshot value) =
+                        await Task.Run(
+                            () =>
+                            {
+                                GatewayCredentialFailure result =
+                                    options.GatewayCredentialStore.Resolve(
+                                        credentialId,
+                                        upstream.Endpoint,
+                                        out GatewayCredentialSnapshot snapshot);
+                                return (result, snapshot);
+                            },
+                            startCts.Token).ConfigureAwait(false);
+                    credential = value;
+                    if (failure != GatewayCredentialFailure.None)
+                    {
+                        credential?.Dispose();
+                        throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayCredentialUnavailable);
+                    }
+                }
+                bool credentialTransferred = false;
+                try
+                {
+                    _egress = new UpstreamCaptureEgress(upstream, credential, loopGuard);
+                    credentialTransferred = true;
+                }
+                catch (ArgumentException) when (credential != null)
+                {
+                    throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayCredentialUnavailable);
+                }
+                finally
+                {
+                    if (!credentialTransferred)
+                    {
+                        credential?.Dispose();
+                    }
+                }
+            }
+            else if (gateway is DirectGatewayConfiguration)
+            {
+                _egress = new DirectCaptureEgress(DirectHandlerFactory?.Invoke() ?? CreateDirectHandler());
+            }
+            else
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayConfigurationInvalid);
+            }
             ProxyRequestReadPolicy requestPolicy = RequestReadPolicy(options);
 
             // The public listener handles forward-proxy CONNECT requests. The
@@ -709,7 +784,7 @@ namespace XMAT.WebServiceCapture.Proxy
             // let Kestrel negotiate HTTP/1.1 or HTTP/2.
             var interceptedApplication = new InterceptedProxyApplication(
                 this,
-                _httpClient,
+                _egress,
                 _interceptedTunnels,
                 _logger,
                 requestReadPolicy: requestPolicy,
@@ -717,13 +792,18 @@ namespace XMAT.WebServiceCapture.Proxy
             var http3Application = new Http3ProxyApplication(
                 this, interceptedApplication.InvokeAsync, _logger, _cts.Token);
             bool http3Supported = QuicListener.IsSupported;
-            bool http3Enabled = http3Supported && !options.DisableHttp3;
-            if (!http3Supported && !options.DisableHttp3)
+            bool disableHttp3 = options.DisableHttp3 || gateway.Mode == CaptureGatewayMode.Upstream;
+            bool http3Enabled = http3Supported && !disableHttp3;
+            if (!http3Supported && !disableHttp3)
                 _logger.Log(0, LogLevel.WARN, "Native HTTP/3 capture is unavailable because this platform does not support QUIC; HTTP/1.1 and HTTP/2 remain available.");
             _interceptedHost = new InterceptedHttpHost(
                 SelectInterceptedCertificate,
-                interceptedApplication.InvokeAsync);
+                interceptedApplication.InvokeAsync,
+                interceptedApplication.RawHttp1Requests,
+                interceptedApplication.RequestReadPolicy);
             await _interceptedHost.StartAsync(startCts.Token).ConfigureAwait(false);
+            loopGuard?.AddListener(IPAddress.Loopback, _interceptedHost.Port);
+            loopGuard?.AddListener(IPAddress.Loopback, _interceptedHost.PlainPort);
             StartupFaultInjection?.Invoke("InterceptedStarted");
             startCts.Token.ThrowIfCancellationRequested();
 
@@ -761,7 +841,7 @@ namespace XMAT.WebServiceCapture.Proxy
                                 (IMultiplexedConnectionListenerFactory)ActivatorUtilities.CreateInstance(provider, factoryType), _logger));
                         }
                         services.AddSingleton(Certificates);
-                        services.AddSingleton(_httpClient);
+                        services.AddSingleton(_egress);
                         services.AddSingleton(_logger);
                         services.AddSingleton(this);
                         services.AddSingleton(_interceptedHost);
@@ -958,7 +1038,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
         // True while anything started by a run (hosts, client, token sources, log) is still owned.
         internal bool HasOutstandingResources =>
-            _host != null || _interceptedHost != null || _httpClient != null ||
+            _host != null || _interceptedHost != null || _egress != null ||
             _cts != null || _streamedResponseFinalizationCancellation != null || _logOpen;
 
         // Failed stop may leave run-owned connections or response finalizers able to call the capture.
@@ -1061,8 +1141,11 @@ namespace XMAT.WebServiceCapture.Proxy
                     disposalFailures);
             }
 
-            _httpClient?.Dispose();
-            _httpClient = null;
+            if (_egress != null)
+            {
+                await _egress.DisposeAsync().ConfigureAwait(false);
+                _egress = null;
+            }
             RequestBreakpoints = null;
             _cts?.Dispose();
             _cts = null;
@@ -1218,6 +1301,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 return false;
             }
 
+            request.Egress = EgressProvenance.NotForwarded;
             var args = new SslConnectionRequestEventArgs
             {
                 ConnectionID = connectionID,
@@ -1413,6 +1497,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 return false;
             }
 
+            request.Egress = EgressProvenance.NotForwarded;
             var args = new HttpRequestEventArgs
             {
                 ConnectionID = connectionID,
@@ -1435,6 +1520,118 @@ namespace XMAT.WebServiceCapture.Proxy
             return args.AcceptRequest &&
                 _cts?.IsCancellationRequested != true &&
                 !cancellationToken.IsCancellationRequested;
+        }
+
+        internal bool SelectRequestEgress(
+            int connectionID,
+            ClientRequest request,
+            ClientProcessContext processContext,
+            ICaptureEgress egress,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            ArgumentNullException.ThrowIfNull(egress);
+            if (cancellationToken.IsCancellationRequested || _cts?.IsCancellationRequested == true)
+            {
+                return false;
+            }
+
+            EgressProvenance provenance = egress.Provenance;
+            if (provenance is not (EgressProvenance.Direct or EgressProvenance.Upstream))
+            {
+                return false;
+            }
+            if (request.Egress == provenance)
+            {
+                return true;
+            }
+            if (request.Egress != EgressProvenance.NotForwarded)
+            {
+                return false;
+            }
+
+            var args = new RequestEgressEventArgs
+            {
+                ConnectionID = connectionID,
+                Request = request,
+                ProcessContext = processContext,
+                Egress = provenance,
+            };
+            EventHandler<RequestEgressEventArgs> handlers = RequestEgressSelected;
+            if (handlers != null)
+            {
+                foreach (EventHandler<RequestEgressEventArgs> handler in handlers.GetInvocationList())
+                {
+                    try
+                    {
+                        handler(this, args);
+                    }
+                    catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+                    {
+                        args.CaptureSucceeded = false;
+                    }
+                    if (!args.CaptureSucceeded)
+                    {
+                        return false;
+                    }
+                }
+            }
+
+            request.Egress = provenance;
+            return !cancellationToken.IsCancellationRequested && _cts?.IsCancellationRequested != true;
+        }
+
+        internal RequestEgressCorrectionResult CorrectRequestEgress(
+            int connectionID,
+            ClientRequest request,
+            ClientProcessContext processContext)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            if (request.Egress == EgressProvenance.NotForwarded)
+            {
+                return RequestEgressCorrectionResult.NotNeeded;
+            }
+            if (request.Egress is not (EgressProvenance.Direct or EgressProvenance.Upstream))
+            {
+                return RequestEgressCorrectionResult.NotNeeded;
+            }
+
+            request.Egress = EgressProvenance.NotForwarded;
+            var args = new RequestEgressEventArgs
+            {
+                ConnectionID = connectionID,
+                Request = request,
+                ProcessContext = processContext,
+                Egress = EgressProvenance.NotForwarded,
+            };
+            EventHandler<RequestEgressEventArgs> handlers = RequestEgressCorrected;
+            if (handlers == null)
+            {
+                return RequestEgressCorrectionResult.Corrected;
+            }
+            foreach (EventHandler<RequestEgressEventArgs> handler in handlers.GetInvocationList())
+            {
+                try
+                {
+                    handler(this, args);
+                }
+                catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
+                {
+                    args.CaptureSucceeded = false;
+                }
+            }
+            if (args.CaptureSucceeded)
+            {
+                return RequestEgressCorrectionResult.Corrected;
+            }
+            if (!args.FailureReported)
+            {
+                _logger.Log(
+                    connectionID,
+                    LogLevel.WARN,
+                    "Request egress correction could not be recorded " + "(capture.egress-correction).");
+            }
+            return RequestEgressCorrectionResult.Failed;
         }
 
         internal bool RaiseRequestIntervention(

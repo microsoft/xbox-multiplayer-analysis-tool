@@ -14,7 +14,7 @@ namespace XMAT.WebServiceCapture
 {
     // The traffic table's column summaries (see ColumnSummary), over the rows that every filter shows. Choosing a
     // Status, Host or Method value sets that filter to the value alone, and choosing a process shows only that process,
-    // as Show only does; Scheme and Path have no filter. The # column has no summary, since every value is different.
+    // as Show only does; Scheme, Egress and Path have no filter. The # column has no summary, since every value is different.
     public partial class CaptureConnectionView : IColumnSummarySource
     {
         ColumnSummaryColumn IColumnSummarySource.Describe(DataGridColumn column) =>
@@ -35,6 +35,8 @@ namespace XMAT.WebServiceCapture
                         MoreValuesText = count => ColumnSummaryModel.Counted(count, "COLUMN_SUMMARY_MORE_HOST", "COLUMN_SUMMARY_MORE_HOSTS"),
                     },
                 nameof(ProxyConnectionModel.Scheme) => Unfiltered(model => model.Scheme),
+                nameof(ProxyConnectionModel.EgressKind) =>
+                    Unfiltered(model => EgressDisplayTextFromKind(model.EgressKind)),
                 nameof(ProxyConnectionModel.Path) => Unfiltered(model => model.Path),
                 nameof(ProxyConnectionModel.ClientProcess) + "." + nameof(ClientProcessInfo.Name) => ProcessSummary(),
                 _ => null,

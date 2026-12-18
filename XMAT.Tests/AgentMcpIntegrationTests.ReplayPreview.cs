@@ -551,7 +551,7 @@ namespace XMAT.Tests
                     first.Open();
                     CaptureDeviceTestData.PumpUntil(() => revoked.IsCompleted);
                     if (revoked.IsCompletedSuccessfully)
-                        AssertPreviewError(ToolResult(revoked.Result), "SessionClosed");
+                        AssertPreviewError(ToolResult(Complete(revoked)), "SessionClosed");
                     else
                         _ = revoked.Exception;
                     Finish(revoking);

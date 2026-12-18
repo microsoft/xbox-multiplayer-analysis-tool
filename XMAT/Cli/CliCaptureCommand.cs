@@ -15,7 +15,10 @@ using System.Threading;
 using System.Threading.Tasks;
 using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
+using CaptureGatewayAuthentication = XMAT.SharedInterfaces.CaptureGatewayAuthentication;
+using CaptureGatewayKind = XMAT.SharedInterfaces.CaptureGatewayKind;
 
 namespace XMAT.Cli
 {
@@ -28,6 +31,7 @@ namespace XMAT.Cli
             "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder", "--rules",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
             "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response", "--break-origin-response",
+            "--upstream-proxy", "--upstream-credential", "--gateway-timeout-seconds",
         };
 
         private static readonly string[] Presets = { "off", "min", "avg", "exc", "broken", "disconnect" };
@@ -97,6 +101,55 @@ namespace XMAT.Cli
                 return Invalid("--break-mock-response requires --autoresponder or --rules.");
             if ((breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl) != null && !IPAddress.IsLoopback(address))
                 return Invalid("--break-request, --break-mock-response and --break-origin-response require a loopback --listen address.");
+            arguments.Options.TryGetValue("--upstream-proxy", out string upstreamProxy);
+            arguments.Options.TryGetValue("--upstream-credential", out string credentialText);
+            if (credentialText != null && upstreamProxy == null)
+            {
+                return Invalid("--upstream-credential requires --upstream-proxy.");
+            }
+            if (upstreamProxy == null && arguments.Options.ContainsKey("--gateway-timeout-seconds"))
+            {
+                return Invalid("--gateway-timeout-seconds requires --upstream-proxy.");
+            }
+            if (!TryNumber(
+                    arguments,
+                    "--gateway-timeout-seconds",
+                    UpstreamGatewayConfiguration.MinimumConnectTimeoutSeconds,
+                    UpstreamGatewayConfiguration.MaximumConnectTimeoutSeconds,
+                    UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                    out int gatewayTimeout))
+            {
+                return Invalid("--gateway-timeout-seconds takes a number from 1 to 60.");
+            }
+            Guid? credentialId = null;
+            if (credentialText != null)
+            {
+                if (!Guid.TryParse(credentialText, out Guid parsedCredential) || parsedCredential == Guid.Empty)
+                {
+                    return Invalid("--upstream-credential takes a credential reference id.");
+                }
+                credentialId = parsedCredential;
+            }
+            CaptureGatewayConfiguration gateway = CaptureGatewayConfiguration.Direct;
+            if (upstreamProxy != null)
+            {
+                if (!UpstreamGatewayConfiguration.TryCreate(
+                        upstreamProxy,
+                        credentialId.HasValue ? GatewayAuthenticationKind.Basic : GatewayAuthenticationKind.None,
+                        credentialId,
+                        gatewayTimeout,
+                        out UpstreamGatewayConfiguration upstream,
+                        out _))
+                {
+                    return Invalid(
+                        "--upstream-proxy needs an explicit http:// or https:// host and port, with no credentials, path, query or fragment; Basic credentials require HTTPS.");
+                }
+                if (breakpointUrl != null || mockBreakpointUrl != null || originBreakpointUrl != null)
+                {
+                    return Invalid("Upstream gateway capture cannot arm loopback-only breakpoints.");
+                }
+                gateway = upstream;
+            }
             arguments.Options.TryGetValue("--shape-profile", out string file);
             if (file != null &&
                 (arguments.Options.ContainsKey("--shape") || arguments.Options.ContainsKey("--body-timeout-seconds") ||
@@ -118,7 +171,7 @@ namespace XMAT.Cli
             return CliParseResult.Success(new CliRequest(
                 command,
                 Output: output,
-                Capture: new(port, duration, output, plan, root, address, autoResponderFile),
+                Capture: new(port, duration, output, plan, root, address, autoResponderFile, gateway),
                 ShapingProfilePath: file, BreakpointUrl: breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl,
                 BreakpointStage: originBreakpointUrl != null ? BreakpointStage.OriginResponse :
                     mockBreakpointUrl != null ? BreakpointStage.MockResponse : BreakpointStage.Request));
@@ -244,6 +297,18 @@ namespace XMAT.Cli
         {
             var report = new CliReport(CliCommands.Capture, runId);
             CaptureProxyRequest capture = request.Capture;
+            report.CaptureGateway = capture.GatewayConfiguration switch
+            {
+                UpstreamGatewayConfiguration upstream => new(
+                    CaptureGatewayKind.Upstream,
+                    upstream.Endpoint.Display,
+                    upstream.Authentication == GatewayAuthenticationKind.Basic
+                        ? CaptureGatewayAuthentication.Basic
+                        : CaptureGatewayAuthentication.None,
+                    upstream.CredentialId,
+                    upstream.ConnectTimeoutSeconds),
+                _ => new(CaptureGatewayKind.Direct),
+            };
             CliFailure failure = CheckOutput(capture.OutputPath);
             if (failure == null && request.ShapingProfilePath != null)
             {

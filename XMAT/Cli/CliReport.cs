@@ -15,6 +15,7 @@ using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
 using XMAT.Operations.AutoResponder;
 using CaptureAnalysisInterpretation = XMAT.SharedInterfaces.CaptureAnalysisInterpretation;
+using CaptureGatewaySettings = XMAT.SharedInterfaces.CaptureGatewaySettings;
 
 namespace XMAT.Cli
 {
@@ -291,6 +292,7 @@ namespace XMAT.Cli
 
         internal CliExportReport Export { get; set; }
         internal CaptureProxyResult Capture { get; set; }
+        internal CaptureGatewaySettings CaptureGateway { get; set; }
 
         internal CliReplayReport Replay { get; set; }
 
@@ -310,6 +312,7 @@ namespace XMAT.Cli
 
         internal string Version { get; set; }
         internal JsonElement? Agent { get; set; }
+        internal JsonElement? Gateway { get; set; }
 
         // Records an error and its exit code. A cleanup failure (exit code 7) wins over every other outcome, so a later
         // failure or cancellation never replaces it.

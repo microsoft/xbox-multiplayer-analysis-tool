@@ -259,6 +259,70 @@ namespace XMAT.Tests
             Assert.Equal(0, operations.DisableCount);
         }
 
+        [Fact]
+        public void GatewaySettings_MissingIsDirectAndInvalidPresentValuesNeverBecomeDirect()
+        {
+            WebServiceDeviceCaptureController legacy = CreateController(new PreferencesModel());
+            Assert.IsType<DirectGatewayConfiguration>(legacy.GatewayConfiguration);
+
+            WebServiceDeviceCaptureController invalid = CreateController(new PreferencesModel());
+            ((ICaptureMethodParameters)invalid.Parameters).DeserializeFrom(JsonSerializer.SerializeToElement(new
+            {
+                Port = (ushort)8080,
+                GatewayMode = "Upstream",
+                GatewayEndpoint = "http://127.1:8080",
+                GatewayAuthentication = "None",
+                GatewayConnectTimeoutSeconds = 15,
+            }));
+
+            Assert.Null(invalid.GatewayConfiguration);
+            Assert.Equal(GatewayConfigurationFailure.InvalidEndpoint, invalid.GatewayConfigurationError);
+            Assert.False(invalid.UsesUpstreamGateway);
+        }
+
+        [Fact]
+        public void GatewaySettings_ValidUpstreamRoundTripsAndDisablesManagedRoutesAndBreakpoints()
+        {
+            WebServiceDeviceCaptureController controller = CreateController(
+                new PreferencesModel(),
+                deviceType: DeviceType.GenericProxyDevice);
+            Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                "https://gateway.test:8443",
+                GatewayAuthenticationKind.Basic,
+                Guid.Parse("73c4c9f3-6dd1-4ad4-a275-4c1ab81aef17"),
+                20,
+                out UpstreamGatewayConfiguration configuration,
+                out _));
+
+            controller.SetGatewayConfiguration(configuration);
+            JsonElement serialized = JsonSerializer.SerializeToElement(controller.Parameters);
+
+            Assert.Equal("Upstream", serialized.GetProperty("GatewayMode").GetString());
+            Assert.Equal("https://gateway.test:8443", serialized.GetProperty("GatewayEndpoint").GetString());
+            Assert.Equal(20, serialized.GetProperty("GatewayConnectTimeoutSeconds").GetInt32());
+            Assert.True(controller.UsesUpstreamGateway);
+            Assert.False(controller.SupportsBreakpoints);
+            Assert.Null(controller.AcquireManagedReplayRoute());
+            Assert.False(controller.TryGetManagedReplayRoute(out _));
+        }
+
+        [Fact]
+        public void GatewaySettings_MalformedJsonStaysInvalidInsteadOfBreakingSettingsLoad()
+        {
+            WebServiceDeviceCaptureController controller = CreateController(new PreferencesModel());
+
+            ((ICaptureMethodParameters)controller.Parameters).DeserializeFrom(JsonSerializer.SerializeToElement(new
+            {
+                Port = (ushort)8080,
+                GatewayMode = 7,
+                GatewayEndpoint = new { host = "gateway.test" },
+                GatewayConnectTimeoutSeconds = "15",
+            }));
+
+            Assert.Null(controller.GatewayConfiguration);
+            Assert.Equal(GatewayConfigurationFailure.InvalidMode, controller.GatewayConfigurationError);
+        }
+
         [Theory]
         [InlineData(EProxyEnabledCheckResult.ProxyDisabled)]
         [InlineData(EProxyEnabledCheckResult.ConsoleUnreachable)]
@@ -1733,6 +1797,98 @@ namespace XMAT.Tests
             Assert.DoesNotContain(streaming, endedNotice, StringComparison.Ordinal);
         }
 
+        [Fact]
+        public async Task RequestEgressUpdateWritesOneFieldWithoutRereadingTheRow()
+        {
+            await using var capture = new ProxiedCapture();
+            ClientRequest request = await capture.RequestAsync("/egress");
+            int pointReads = capture.PointReads;
+            capture.Updates.Clear();
+            await using var egress = new DirectCaptureEgress();
+
+            Assert.True(capture.Proxy.SelectRequestEgress(1001, request, null, egress, CancellationToken.None));
+
+            Assert.Equal(pointReads, capture.PointReads);
+            Assert.Equal(
+                new[]
+                {
+                    WebProxyCaptureSchema.Egress,
+                },
+                Assert.Single(capture.Updates));
+            Assert.Equal(EgressProvenance.Direct, WebProxyCaptureSchema.ReadEgress(capture.Row));
+        }
+
+        [Fact]
+        public async Task RequestEgressCorrectionUpdatesStoredAndUiValuesExactlyOnce()
+        {
+            CaptureUiApplicationFixture.RunOnApplication(_ => { });
+            await using var capture = new ProxiedCapture();
+            BatchedDispatcherQueue queue =
+                (BatchedDispatcherQueue)typeof(WebServiceDeviceCaptureController).GetField(
+                        "_uiUpdateQueue",
+                        BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(capture.Controller);
+            queue.StartAccepting();
+            ClientRequest request = await capture.RequestAsync("/egress-correction");
+            await using var egress = new DirectCaptureEgress();
+
+            Assert.True(
+                capture.Proxy.SelectRequestEgress(
+                    1001,
+                    request,
+                    processContext: null,
+                    egress: egress,
+                    cancellationToken: CancellationToken.None));
+            Assert.Equal(
+                RequestEgressCorrectionResult.Corrected,
+                capture.Proxy.CorrectRequestEgress(1001, request, processContext: null));
+            Assert.Equal(
+                RequestEgressCorrectionResult.NotNeeded,
+                capture.Proxy.CorrectRequestEgress(1001, request, processContext: null));
+            CaptureUiApplicationFixture.RunOnApplication(_ =>
+            {
+                WpfTestHost.Complete(queue.CompleteAndDrainAsync(), TimeSpan.FromSeconds(5));
+                Assert.Equal(EgressProvenance.NotForwarded, Assert.Single(capture.Controller.ProxyConnections).Egress);
+            });
+
+            Assert.Equal(EgressProvenance.NotForwarded, WebProxyCaptureSchema.ReadEgress(capture.Row));
+            Assert.Equal(2, capture.Updates.Count(fields => fields.Contains(WebProxyCaptureSchema.Egress)));
+        }
+
+        [Fact]
+        public async Task RequestEgressCorrectionControllerFailureDoesNotDuplicateWarning()
+        {
+            await using var capture = new ProxiedCapture();
+            ClientRequest request = await capture.RequestAsync("/egress-correction-failure");
+            await using var egress = new DirectCaptureEgress();
+            Assert.True(
+                capture.Proxy.SelectRequestEgress(
+                    1001,
+                    request,
+                    processContext: null,
+                    egress: egress,
+                    cancellationToken: CancellationToken.None));
+            var logger =
+                (Logger)typeof(WebServiceProxy).GetField("_logger", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(capture.Proxy);
+            using var log = new MemoryStream();
+            logger.InitLog(log, LogLevel.DEBUG);
+            request.RowKey = default;
+
+            Assert.Equal(
+                RequestEgressCorrectionResult.Failed,
+                capture.Proxy.CorrectRequestEgress(1001, request, processContext: null));
+            logger.CloseLog();
+
+            Assert.Equal(EgressProvenance.NotForwarded, request.Egress);
+            Assert.Contains(capture.Warnings, warning => warning.Contains("row is missing", StringComparison.Ordinal));
+            Assert.DoesNotContain(
+                "capture.egress-correction",
+                System.Text.Encoding.UTF8.GetString(log.ToArray()),
+                StringComparison.Ordinal);
+            Assert.Equal(EgressProvenance.Direct, WebProxyCaptureSchema.ReadEgress(capture.Row));
+        }
+
         // The proxy publishes a streamed body's captured prefix as an array that never changes, and reports that same array
         // when the body fills the capture limit, when more arrives and when the response ends. The row stores (and
         // base64-encodes) the prefix once; the later updates only mark it truncated and complete the response.
@@ -2052,6 +2208,7 @@ namespace XMAT.Tests
 
             // The fields of each row update, in order.
             internal ConcurrentQueue<IReadOnlyCollection<string>> Updates => _recording.Updates;
+            internal int PointReads => _recording.PointReads;
 
             internal async Task EnableScriptAsync(string script)
             {
@@ -2091,40 +2248,73 @@ namespace XMAT.Tests
         }
 
         // Records the fields of every row update; otherwise the table it wraps.
-        private sealed class RecordingTable(IDataTable inner) : IDataTable
+        private sealed class RecordingTable : IDataTable
         {
+            private readonly IDataTable _inner;
+            private readonly RecordingDataset _dataset;
+
+            internal RecordingTable(IDataTable inner)
+            {
+                _inner = inner;
+                _dataset = new(inner.Dataset);
+            }
+
             internal ConcurrentQueue<IReadOnlyCollection<string>> Updates { get; } = new();
+            internal int PointReads => _dataset.PointReads;
 
             public event Action<IDataTable, long> RowAdded
             {
-                add => inner.RowAdded += value;
-                remove => inner.RowAdded -= value;
+                add => _inner.RowAdded += value;
+                remove => _inner.RowAdded -= value;
             }
 
             public event Action<IDataTable, long> RowUpdated
             {
-                add => inner.RowUpdated += value;
-                remove => inner.RowUpdated -= value;
+                add => _inner.RowUpdated += value;
+                remove => _inner.RowUpdated -= value;
             }
 
             public event Action<IDataTable, long> RowsRemoved
             {
-                add => inner.RowsRemoved += value;
-                remove => inner.RowsRemoved -= value;
+                add => _inner.RowsRemoved += value;
+                remove => _inner.RowsRemoved -= value;
             }
 
-            public string Name => inner.Name;
-            public IDataset Dataset => inner.Dataset;
-            public IDataset Subset(params string[] fieldNames) => inner.Subset(fieldNames);
-            public long AddRow(params object[] fieldValueArgs) => inner.AddRow(fieldValueArgs);
+            public string Name => _inner.Name;
+            public IDataset Dataset => _dataset;
+            public IDataset Subset(params string[] fieldNames) => _inner.Subset(fieldNames);
+            public long AddRow(params object[] fieldValueArgs) => _inner.AddRow(fieldValueArgs);
             public void RemoveRowsWhere(params IFieldValue[] fieldNamesAndValues) =>
-                inner.RemoveRowsWhere(fieldNamesAndValues);
+                _inner.RemoveRowsWhere(fieldNamesAndValues);
 
             public void UpdateRow(long rowId, params IFieldValue[] fieldNamesAndValues)
             {
                 Updates.Enqueue(fieldNamesAndValues.Select(field => field.Name).ToArray());
-                inner.UpdateRow(rowId, fieldNamesAndValues);
+                _inner.UpdateRow(rowId, fieldNamesAndValues);
             }
+        }
+
+        private sealed class RecordingDataset(IDataset inner) : IDataset
+        {
+            internal int PointReads { get; private set; }
+
+            public IEnumerable<IFieldDefinition> FieldDefs => inner.FieldDefs;
+            public IEnumerable<IDataRecord> DataRecords => inner.DataRecords;
+
+            public IEnumerable<IDataRecord> DataRecordsFrom(long firstRowId)
+            {
+                PointReads++;
+                return inner.DataRecordsFrom(firstRowId);
+            }
+
+            public IEnumerable<IDataRecord> DataRecordsFrom(long firstRowId, int limit)
+            {
+                PointReads++;
+                return inner.DataRecordsFrom(firstRowId, limit);
+            }
+
+            public IEnumerable<IDataRecord> DataRecordsWhen(params IFieldValue[] fieldNamesAndValues) =>
+                inner.DataRecordsWhen(fieldNamesAndValues);
         }
 
         // Admits one request while it starts, then fails to start. Like WebServiceProxy, it completes the capture of the

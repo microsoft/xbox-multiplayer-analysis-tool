@@ -151,6 +151,7 @@ namespace XMAT.Tests.Operations.Export
                 [WebProxyCaptureSchema.ResponseInterventionField] = ResponseIntervention.None.ToStoredValue(),
                 ["HeadersUninspectable"] = 0L,
                 [WebProxyCaptureSchema.ManagedReplay] = string.Empty,
+                [WebProxyCaptureSchema.Egress] = string.Empty,
             };
         }
 

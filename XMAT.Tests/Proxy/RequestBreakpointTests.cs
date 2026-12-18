@@ -8,6 +8,7 @@ using System.Security.Cryptography.X509Certificates;
 using System.Collections.Concurrent;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.Proxy.ResponseStreamingTests;
@@ -17,7 +18,8 @@ namespace XMAT.Tests.Proxy
     [Collection(IsolatedProxyTests.Name)]
     public sealed class RequestBreakpointTests
     {
-        private static WebServiceProxyOptions Options(int port, BreakpointCoordinator queue, string log) => new()
+        private static WebServiceProxyOptions Options(int port, BreakpointCoordinator queue, string log) =>
+            new(CaptureGatewayConfiguration.Direct)
         {
             Port = port, ListenAddress = IPAddress.Loopback, DisableHttp3 = true,
             CurrentLogLevel = LogLevel.NONE, RequestBreakpoints = queue, LogFilePath = log,

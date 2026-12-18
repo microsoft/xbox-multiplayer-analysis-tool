@@ -65,7 +65,8 @@ namespace XMAT.Models
             HostListPolicy hostListPolicy = null,
             Func<IWebServiceProxy> proxyFactory = null,
             bool attachLiveRows = true,
-            bool deferProxyCreation = false)
+            bool deferProxyCreation = false,
+            IGatewayCredentialStore gatewayCredentialStore = null)
         {
             DeviceType = deviceType;
             DeviceName = deviceName;
@@ -83,7 +84,8 @@ namespace XMAT.Models
                         readOnly,
                         ProxyPortPool.Shared,
                         hostListPolicy: hostListPolicy,
-                        proxyFactory: proxyFactory);
+                        proxyFactory: proxyFactory,
+                        gatewayCredentialStore: gatewayCredentialStore);
                     break;
                 case CaptureType.NetworkTrace:
                     CaptureController = new NetworkTraceCaptureController(deviceName, deviceType);

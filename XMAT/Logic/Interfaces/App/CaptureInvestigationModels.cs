@@ -133,6 +133,9 @@ namespace XMAT.SharedInterfaces
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public int? ManagedHop { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public string Egress { get; init; }
+
         // Memory-only live result joined only while its exact recording identity remains current.
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ReplayResultRow Replay { get; init; }

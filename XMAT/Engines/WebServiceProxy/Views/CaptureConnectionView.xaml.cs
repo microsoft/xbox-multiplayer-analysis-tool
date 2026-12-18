@@ -7,6 +7,7 @@ using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Collections.Specialized;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Text;
@@ -304,6 +305,7 @@ namespace XMAT.WebServiceCapture
             CheckButton.Content = Localization.GetLocalizedString("WEBCAP_CHECK");
             AnalyzeButton.Content = Localization.GetLocalizedString("WEBCAP_ANALYZE");
             ShapingButton.Content = Localization.GetLocalizedString("SHAPING_TITLE");
+            GatewayButton.Content = Localization.GetLocalizedString("GATEWAY_TITLE");
             AnalyzeButton.ToolTip = Localization.GetLocalizedString("ANALYZE_CAPTURE_REQUIRES_STOP_TOOLTIP");
             ClearButton.Content = Localization.GetLocalizedString("WEBCAP_CLEAR");
             ToolbarAutoScrollButton.Content = Localization.GetLocalizedString("WEBCAP_AUTOSCROLL");
@@ -313,7 +315,7 @@ namespace XMAT.WebServiceCapture
             LookToolbar.Arrange(CaptureToolbar,
                 EnableButton, LookToolbar.Divider(EnableButton), DisableButton, LookToolbar.Divider(DisableButton),
                 CheckButton, LookToolbar.Divider(DisableButton), StartButton, LookToolbar.Divider(), DiscardPortButton,
-                CancelPortButton, ShapingButton, AnalyzeButton, LookToolbar.Divider(), ClearButton, LookToolbar.Divider(),
+                CancelPortButton, ShapingButton, GatewayButton, AnalyzeButton, LookToolbar.Divider(), ClearButton, LookToolbar.Divider(),
                 ToolbarAutoScroll);
             FiltersText.Text = Localization.GetLocalizedString("GENERIC_FILTERS");
 
@@ -345,7 +347,8 @@ namespace XMAT.WebServiceCapture
             ConnectionList.Columns[3].Header = Localization.GetLocalizedString("WEBCAP_HEADER_SCHEME");
             ConnectionList.Columns[4].Header = Localization.GetLocalizedString("WEBCAP_HEADER_HOST");
             ConnectionList.Columns[5].Header = Localization.GetLocalizedString("WEBCAP_HEADER_PROCESS");
-            ConnectionList.Columns[6].Header = Localization.GetLocalizedString("WEBCAP_HEADER_PATH");
+            ConnectionList.Columns[6].Header = Localization.GetLocalizedString("WEBCAP_HEADER_EGRESS");
+            ConnectionList.Columns[7].Header = Localization.GetLocalizedString("WEBCAP_HEADER_PATH");
             DataGridColumnInfo.SetDescription(ConnectionList.Columns[0], Localization.GetLocalizedString("A11Y_COLUMN_REQUEST_NUMBER"));
             ColumnSummary.SetSource(ConnectionList, this);
 
@@ -2047,6 +2050,94 @@ namespace XMAT.WebServiceCapture
             }
         }
 
+        private void UpstreamGateway_CanExecute(object sender, CanExecuteRoutedEventArgs e)
+        {
+            e.CanExecute =
+                TryGetCaptureContext(DataContext, out var context, out var controller) && !context.IsReadOnly &&
+                !controller.IsRunning &&
+                !controller.IsTransitioning &&
+                CaptureAppModel.AppModel.CanModifyCaptureData;
+        }
+
+        private async void UpstreamGateway_Executed(object sender, ExecutedRoutedEventArgs e)
+        {
+            if (!TryGetCaptureContext(DataContext, out var context, out var controller) || context.IsReadOnly ||
+                controller.IsRunning ||
+                controller.IsTransitioning)
+            {
+                return;
+            }
+            try
+            {
+                CaptureDescriptor capture = CaptureAppModel.AppModel.CaptureCatalog.DescribeTarget(context);
+                ICaptureGatewayOperations operations = CaptureAppModel.AppModel.CaptureGatewayOperations;
+                CaptureGatewayState state = await operations.GetAsync(capture.Id);
+                IReadOnlyList<GatewayCredentialMetadata> credentials = await operations.ListCredentialsAsync();
+                var dialog = new UpstreamGatewayWindow(
+                    state.Settings ?? new CaptureGatewaySettings(CaptureGatewayKind.Direct),
+                    credentials,
+                    operations)
+                {
+                    Owner = Window.GetWindow(this),
+                };
+                if (dialog.ShowDialog() != true)
+                {
+                    return;
+                }
+                CaptureGatewaySetResult result = await operations.SetAsync(
+                    capture.Id,
+                    state.Revision,
+                    dialog.SelectedSettings);
+                if (!result.Succeeded)
+                {
+                    MessageWindow.Show(
+                        GatewayFailureMessage(result.Failure),
+                        Localization.GetLocalizedString("GATEWAY_MESSAGE_CAPTION"),
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Warning);
+                }
+            }
+            catch (CaptureGatewayException exception)
+            {
+                MessageWindow.Show(
+                    GatewayFailureMessage(exception.Failure),
+                    Localization.GetLocalizedString("GATEWAY_MESSAGE_CAPTION"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
+            {
+                MessageWindow.Show(
+                    GatewayUnexpectedFailureMessage(),
+                    Localization.GetLocalizedString("GATEWAY_MESSAGE_CAPTION"),
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+        }
+
+        internal static string GatewayFailureMessage(CaptureGatewayFailure failure) =>
+            Localization.GetLocalizedString(failure switch
+            {
+                CaptureGatewayFailure.TargetNotFound => "GATEWAY_FAILURE_TARGET_NOT_FOUND",
+                CaptureGatewayFailure.UnsupportedCapture => "GATEWAY_FAILURE_UNSUPPORTED",
+                CaptureGatewayFailure.ReadOnlyCapture => "GATEWAY_FAILURE_READ_ONLY",
+                CaptureGatewayFailure.CaptureRunning => "GATEWAY_FAILURE_RUNNING",
+                CaptureGatewayFailure.CaptureBusy => "GATEWAY_FAILURE_BUSY",
+                CaptureGatewayFailure.SourceChanged => "GATEWAY_FAILURE_SOURCE_CHANGED",
+                CaptureGatewayFailure.InvalidConfiguration => "GATEWAY_FAILURE_INVALID",
+                CaptureGatewayFailure.InvalidCredential => "GATEWAY_FAILURE_CREDENTIAL_INVALID",
+                CaptureGatewayFailure.CredentialUnavailable => "GATEWAY_FAILURE_CREDENTIAL_UNAVAILABLE",
+                CaptureGatewayFailure.CredentialInUse => "GATEWAY_FAILURE_CREDENTIAL_IN_USE",
+                CaptureGatewayFailure.CredentialCapacityExceeded =>
+                    "GATEWAY_FAILURE_CREDENTIAL_FULL",
+                CaptureGatewayFailure.CredentialStoreUnavailable => "GATEWAY_FAILURE_CREDENTIAL_STORE",
+                CaptureGatewayFailure.PersistenceFailed => "GATEWAY_FAILURE_PERSISTENCE",
+                _ => "GATEWAY_FAILURE_UNEXPECTED",
+            });
+
+        internal static string GatewayUnexpectedFailureMessage() =>
+            Localization.GetLocalizedString("GATEWAY_FAILURE_UNEXPECTED");
+
         private async void ChangePort_Executed(object sender, ExecutedRoutedEventArgs e)
         {
             if (TryGetCaptureContext(DataContext, out var context, out var controller))
@@ -2352,6 +2443,11 @@ namespace XMAT.WebServiceCapture
                     {
                         ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
                     }
+                    else if (result.Failure is CaptureOperationFailure.GatewayConfigurationInvalid or
+                        CaptureOperationFailure.GatewayCredentialUnavailable)
+                    {
+                        ShowGatewayStartRefusal(result.Failure);
+                    }
                     else if (result.Changed &&
                         captureDeviceContext.DeviceType == DeviceType.GenericProxyDevice)
                     {
@@ -2366,6 +2462,12 @@ namespace XMAT.WebServiceCapture
             catch (CapturePrerequisiteException ex) when (ex.Failure == CaptureOperationFailure.BreakpointsUnavailable)
             {
                 ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+            }
+            catch (CapturePrerequisiteException ex) when (
+                ex.Failure is CaptureOperationFailure.GatewayConfigurationInvalid or
+                    CaptureOperationFailure.GatewayCredentialUnavailable)
+            {
+                ShowGatewayStartRefusal(ex.Failure);
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
@@ -2392,6 +2494,16 @@ namespace XMAT.WebServiceCapture
         private static void ShowBreakpointsStartRefusal(Window owner, string key, MessageBoxImage icon) =>
             MessageWindow.Show(owner, Localization.GetLocalizedString(key),
                 Localization.GetLocalizedString("BREAKPOINTS_START_TITLE"), MessageBoxButton.OK, icon);
+
+        private static void ShowGatewayStartRefusal(CaptureOperationFailure failure) =>
+            MessageWindow.Show(
+                Localization.GetLocalizedString(
+                    failure == CaptureOperationFailure.GatewayCredentialUnavailable
+                        ? "GATEWAY_START_CREDENTIAL"
+                        : "GATEWAY_START_INVALID"),
+                Localization.GetLocalizedString("GATEWAY_MESSAGE_CAPTION"),
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
 
         // Selection respects existing filters/search and reports a hidden paused request.
         private string ShowPausedRequest(BreakpointPauseRow row)
@@ -2512,6 +2624,20 @@ namespace XMAT.WebServiceCapture
             TryGetCaptureContext(dataContext, out var context, out _) &&
             !context.IsReadOnly &&
             context.DeviceType is DeviceType.XboxConsole or DeviceType.GenericProxyDevice;
+
+        internal static string EgressDisplayText(EgressProvenance egress) =>
+            Localization.GetLocalizedString(egress switch
+            {
+                EgressProvenance.NotForwarded => "EGRESS_NOT_FORWARDED",
+                EgressProvenance.Direct => "EGRESS_DIRECT",
+                EgressProvenance.Upstream => "EGRESS_UPSTREAM",
+                _ => "EGRESS_UNKNOWN",
+            });
+
+        internal static EgressProvenance ParseEgressKind(string kind) =>
+            Enum.TryParse(kind, out EgressProvenance egress) ? egress : EgressProvenance.Unknown;
+
+        internal static string EgressDisplayTextFromKind(string kind) => EgressDisplayText(ParseEgressKind(kind));
 
         private void CheckDevice_CanExecute(object sender, CanExecuteRoutedEventArgs e)
         {
@@ -2802,5 +2928,14 @@ namespace XMAT.WebServiceCapture
             // if they are not ~=, we are not at the bottom, so above, we won't auto scroll
             _notAtBottom = (e.VerticalOffset + 1) < e.ExtentHeight - e.ViewportHeight;
         }
+    }
+
+    internal sealed class EgressDisplayConverter : IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) =>
+            CaptureConnectionView.EgressDisplayTextFromKind(value as string);
+
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+            throw new NotSupportedException();
     }
 }

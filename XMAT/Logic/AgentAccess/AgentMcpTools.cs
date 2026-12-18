@@ -22,6 +22,7 @@ namespace XMAT.AgentAccess
         AgentScriptApplication scripts,
         AgentDeviceApplication devices,
         AgentProxyApplication proxy,
+        AgentGatewayApplication gateway,
         AgentCaptureFileApplication captureFiles,
         AgentClearApplication clear,
         AgentAdministrationApplication administration,
@@ -74,6 +75,10 @@ namespace XMAT.AgentAccess
             {
                 tools.Add(tool);
             }
+            foreach (var tool in new AgentGatewayMcpTools(gateway, session, runtime, Wrap).Create())
+            {
+                tools.Add(tool);
+            }
             foreach (var tool in new AgentCaptureFileMcpTools(captureFiles, session, runtime, Wrap).Create())
             {
                 tools.Add(tool);
@@ -117,6 +122,7 @@ namespace XMAT.AgentAccess
                 Idempotent = readOnly || name is "xmat_set_capture_running" or "xmat_update_script" or "xmat_set_script_enabled" or
                     "xmat_acknowledge_trace_recovery" or "xmat_add_device" or "xmat_remove_device" or "xmat_set_pending_proxy_port" or
                     "xmat_set_device_proxy" or "xmat_apply_proxy_port" or "xmat_save_query_result" or "xmat_save_capture" or
+                    "xmat_set_upstream_gateway" or
                     "xmat_save_script" or "xmat_load_script" or "xmat_load_capture" or "xmat_import_saz" or "xmat_import_etl" or "xmat_clear_capture" or
                     "xmat_update_host_policy" or "xmat_update_preferences" or "xmat_export_diagnostics" or
                     "xmat_reveal_desktop_target" or "xmat_request_desktop_lifecycle" or "xmat_export_analysis_report" or

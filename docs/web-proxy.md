@@ -161,6 +161,85 @@ interception, and HTTP/3 composer/replay selection are not included.
 The [foreground CLI capture](cli.md#foreground-proxy-capture) uses the same native transport when an
 explicit `--root-pfx` is supplied; no GUI is required.
 
+## Per-capture upstream gateway
+
+Choose **Upstream gateway…** in a stopped, writable capture tab to leave its egress **Direct** or route it through one
+explicit `http://HOST:PORT` or `https://HOST:PORT` gateway. This is a per-capture setting in
+`app-settings.json`; it is not saved in `.xmatcap` or `.saz` files, and reopening traffic never restores or activates
+networking. Changing it does not start, stop or rebind the capture.
+
+Gateway mode is isolated by construction:
+
+- XMAT never changes Windows or WinHTTP proxy settings, PAC/WPAD, DNS, routes, environment variables, trust stores,
+  firewall settings or a device's proxy configuration.
+- HTTP, intercepted HTTPS, WS/WSS and TLS-bypass (opaque) CONNECT all use the same run-owned gateway transport.
+  Clear HTTP/1.x and `ws://` upgrades carried inside an inspected CONNECT use it too. TLS bypass skips XMAT
+  inspection, **not** the gateway.
+- An inspected CONNECT sends its `200` before one bounded TLS-versus-clear decision. If the private inspection listener
+  then fails, XMAT closes the connection rather than sending another response. Only a bypassed Upstream CONNECT whose
+  authority cannot be represented canonically receives `400` before that `200`; an inspected TLS CONNECT still receives
+  `200`. Once a clear inner HTTP request arrives, an invalid authority or Host receives `400`, while a non-HTTP scheme
+  or an authority mismatch receives `421`, in both Direct and Upstream modes. Direct bypass retains its established
+  raw-host and `200`-before-origin-connect behavior.
+- Direct CONNECT success initially carries `FiddlerGateway: Direct` before response policy runs, so a script can remove
+  it. Upstream omits that field; XMAT never reads it back as routing provenance.
+- A gateway failure never retries Direct. Connection, authentication, TLS and tunnel refusal produce a local `502`;
+  the 1–60 second gateway connection/TLS-handshake deadline produces `504`, the 64-active-exchange limit produces
+  `503`, and a detected loop produces `508`. The configured deadline does not bound a gateway response wait; that
+  remains the shared `HttpClient` timeout, matching Direct. If response headers are already committed, XMAT closes
+  that stream or connection instead of inventing another response. A failure says only what XMAT observed; it does
+  not prove that the gateway or origin received nothing. The gateway, the origin, or the connection between them may
+  be the cause.
+- AutoResponder replies, block-list rejections and other local answers contact neither the gateway nor the origin.
+  No application request is automatically retried.
+- Before forwarding HTTP/1.1 or WebSocket requests, both Direct and Upstream routes remove hop-by-hop fields,
+  `Proxy-Authorization`, and fields nominated by `Connection`. The captured incoming request remains unchanged, and a
+  supplied WebSocket `Origin` remains end-to-end. When an origin refuses a WebSocket upgrade, safe response headers,
+  including `Origin`, are relayed without unavailable body metadata. On the private HTTP/1.1 listeners, XMAT observes
+  and verifies each bounded raw request head before Kestrel normalization so every wire-level `Connection` nomination
+  remains effective; a missing or divergent observation closes the connection before egress. The observer otherwise
+  follows Kestrel's accepted HTTP/1.x wire syntax. The deliberate compatibility exceptions are XMAT's documented
+  authority and resource limits and ambiguous framing: an intercepted request carrying both `Transfer-Encoding` and
+  `Content-Length` is closed without egress. Before an upgrade decision, at most **40,964 bytes** are retained; excess
+  pipelined HTTP is refused if the upgrade is declined, while a successful WebSocket upgrade becomes opaque. A
+  connection can queue at most **3,276** observed heads under the default 128 MiB budget.
+- Existing shaping remains on the client-to-XMAT leg; XMAT does not claim to shape or measure the gateway leg.
+- Gateway mode disables native HTTP/3. It also cannot publish a managed replay route or arm the current loopback-only
+  breakpoints. These are explicit compatibility gates, not permission to route either feature Direct.
+
+An HTTPS gateway and an intercepted HTTPS origin use normal Windows chain and hostname validation in gateway mode.
+Legacy Direct captures retain XMAT's existing permissive origin-certificate behavior in this layer. Opaque CONNECT
+leaves origin TLS validation to the client. Basic gateway authentication is available only through an HTTPS gateway.
+**Add…** stores an immutable endpoint-bound credential under the current Windows user using DPAPI and owner-only local
+storage in `%LOCALAPPDATA%\Microsoft\Xbox Multiplayer Analysis Tool\GatewayCredentials`; rotation creates another
+reference. Local application data is intentional because DPAPI CurrentUser ciphertext is not portable between
+machines. User names and passwords never enter capture settings, traffic logs, CLI arguments, MCP messages or
+provenance.
+
+The configured endpoint, credential material and timeout are frozen when a run starts. Missing or unusable credentials
+and malformed saved configuration block listener startup rather than becoming anonymous or Direct. The gateway is
+resolved before connection, the connection callback independently permits only that endpoint, local XMAT listener
+cycles and a gateway targeting itself are refused, and a bounded per-run `Via` marker detects returned requests. A gateway can
+still conceal external topology, so deadlines and the exchange bound remain safety limits.
+
+Every proxy port reserved by an open XMAT capture is ineligible as a gateway endpoint, even while that capture is
+stopped. This conservative rule can reject an acyclic chain between captures in the same XMAT process; the rejection
+does not establish that an actual routing cycle exists.
+
+Gateway diagnostics use data-free codes such as `gateway.connect`, `gateway.authentication`, `gateway.tls`,
+`gateway.refused`, `gateway.deadline`, `gateway.capacity`, `gateway.loop`, `gateway.response` and `gateway.stream`;
+exception text and authentication challenges are not logged as those diagnostics.
+Only TLS intercepted-tunnel failures—opening the private TLS connection or writing its first byte—raise the
+SSL-failure event; cancellation and cleartext HTTP/1.x or `ws://` failures do not.
+
+Each captured request records only **Unknown**, **NotForwarded**, **Direct** or **Upstream**. The value describes the
+attempted/used route, not guaranteed delivery. It contains no endpoint or credential reference and is preserved by
+native capture and ordinary or sanitized SAZ export. Historical missing or malformed values read as **Unknown**.
+
+The foreground command has the equivalent `--upstream-proxy URL`, optional `--upstream-credential ID`, and
+`--gateway-timeout-seconds N` options. `xmat gateway get|set` changes an existing local Agent Access capture with its
+exact revision and explicit `--accept`; it never enables policy or launches a host.
+
 ## Network shaping
 
 Choose **Network Shaping** in a capture tab to limit download/upload bandwidth and add latency or jitter.
@@ -1885,20 +1964,23 @@ them. Plain HTTP and intercepted HTTPS (HTTP/1.1, HTTP/2 and native HTTP/3) use 
 - **32 MiB** maximum body size per request.
 - **30 seconds** maximum wait without body data.
 - **120 seconds** maximum time to receive a body.
-- **128 MiB** aggregate budget for temporary request-body buffering while bodies are being read.
+- **128 MiB** aggregate budget for observed request-head storage and temporary
+  request-body buffering.
 
 A request exceeding the body-size limit receives **413 Content Too Large**. A body
 that exceeds either time limit receives **408 Request Timeout**. If concurrent
-request buffering exhausts the aggregate budget, XMAT rejects the request with
-**503 Service Unavailable**. Rejected incomplete bodies are not captured or
+request observation or buffering exhausts the aggregate budget, XMAT rejects the
+request with **503 Service Unavailable**. Rejected requests are not captured or
 forwarded. The aggregate budget is an estimated reservation for temporary
-staging allocations while bodies are read, not a process-wide memory cap. It can
+request-head and body staging allocations, not a process-wide memory cap. It can
 reserve more than the body length: HTTPS buffering can reserve up to about three
 times the body size, while plain HTTP buffering is about twice the body size.
-The reservation is released after the body has been assembled. It does not
-account for bodies retained while scripts, capture processing, or origin
-forwarding use them, Kestrel's connection buffers, or temporary arrays awaiting
-garbage collection.
+Head-storage reservations are released when the request completes, or when a
+WebSocket session ends; body staging reservations are released after assembly.
+The budget does not account
+for bodies retained while scripts, capture processing, or origin forwarding use
+them, Kestrel's connection buffers, or temporary arrays awaiting garbage
+collection.
 
 ## View WebSocket messages
 

@@ -89,6 +89,23 @@ namespace XMAT.Cli
                         writer.WritePropertyName("networkShaping");
                         writer.WriteRawValue(NetworkShapingMetadata.Serialize(report.Capture.Shaping));
                     }
+                    if (report.CaptureGateway != null)
+                    {
+                        writer.WriteStartObject("gateway");
+                        writer.WriteString("kind", report.CaptureGateway.Kind.ToString());
+                        writer.WriteString("endpoint", report.CaptureGateway.Endpoint);
+                        writer.WriteString("authentication", report.CaptureGateway.Authentication.ToString());
+                        if (report.CaptureGateway.CredentialId.HasValue)
+                        {
+                            writer.WriteString("credentialId", report.CaptureGateway.CredentialId.Value);
+                        }
+                        else
+                        {
+                            writer.WriteNull("credentialId");
+                        }
+                        writer.WriteNumber("connectTimeoutSeconds", report.CaptureGateway.ConnectTimeoutSeconds);
+                        writer.WriteEndObject();
+                    }
                     writer.WriteEndObject();
                 }
 
@@ -136,6 +153,11 @@ namespace XMAT.Cli
                 {
                     writer.WritePropertyName("agent");
                     report.Agent.Value.WriteTo(writer);
+                }
+                if (report.Gateway.HasValue)
+                {
+                    writer.WritePropertyName("gateway");
+                    report.Gateway.Value.WriteTo(writer);
                 }
 
                 if (report.ManagedReplayRoutes != null)

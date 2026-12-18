@@ -42,7 +42,7 @@ namespace XMAT.Tests.Proxy
             _proxy.InterceptedCertificateOverride = _ => _certificate;
             _proxy.ReceivedWebRequest += (_, args) => _requests.Enqueue(args.Request);
             _proxy.ReceivedWebResponse += (_, args) => _responses.Enqueue(args.Response);
-            await _proxy.StartProxyAsync(new WebServiceProxyOptions
+            await _proxy.StartProxyAsync(new WebServiceProxyOptions(CaptureGatewayConfiguration.Direct)
             {
                 Port = _port,
                 ListenAddress = IPAddress.Loopback,
@@ -218,7 +218,7 @@ namespace XMAT.Tests.Proxy
             await _proxy.StopProxyAsync();
             _proxy.BypassList = new BypassListModel();
             Assert.True(_proxy.BypassList.Add("*"));
-            await _proxy.StartProxyAsync(new WebServiceProxyOptions
+            await _proxy.StartProxyAsync(new WebServiceProxyOptions(CaptureGatewayConfiguration.Direct)
             {
                 Port = _port,
                 ListenAddress = IPAddress.Loopback,
@@ -249,7 +249,7 @@ namespace XMAT.Tests.Proxy
                 ExclusiveAddressUse = true
             };
             occupied.Bind(new IPEndPoint(IPAddress.Loopback, _port));
-            await _proxy.StartProxyAsync(new WebServiceProxyOptions
+            await _proxy.StartProxyAsync(new WebServiceProxyOptions(CaptureGatewayConfiguration.Direct)
             {
                 Port = _port,
                 ListenAddress = IPAddress.Loopback,
@@ -355,7 +355,7 @@ namespace XMAT.Tests.Proxy
             {
                 if (cycle != 0)
                 {
-                    await _proxy.StartProxyAsync(new WebServiceProxyOptions
+                    await _proxy.StartProxyAsync(new WebServiceProxyOptions(CaptureGatewayConfiguration.Direct)
                     {
                         Port = _port,
                         ListenAddress = IPAddress.Loopback,
@@ -394,13 +394,14 @@ namespace XMAT.Tests.Proxy
                 ExclusiveAddressUse = true
             };
             occupied.Bind(new IPEndPoint(IPAddress.Loopback, _port));
-            await Assert.ThrowsAnyAsync<IOException>(() => _proxy.StartProxyAsync(new WebServiceProxyOptions
-            {
-                Port = _port,
-                ListenAddress = IPAddress.Loopback,
-                LogFilePath = _logPath,
-                CurrentLogLevel = LogLevel.DEBUG
-            }));
+            await Assert.ThrowsAnyAsync<IOException>(() => _proxy.StartProxyAsync(
+                new WebServiceProxyOptions(CaptureGatewayConfiguration.Direct)
+                {
+                    Port = _port,
+                    ListenAddress = IPAddress.Loopback,
+                    LogFilePath = _logPath,
+                    CurrentLogLevel = LogLevel.DEBUG
+                }));
             Assert.Equal(ProxyState.Stopped, _proxy.State);
             Assert.False(_proxy.HasOutstandingResources);
             using var tcp = new TcpListener(IPAddress.Loopback, _port);

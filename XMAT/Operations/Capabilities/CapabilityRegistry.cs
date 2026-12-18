@@ -55,6 +55,8 @@ namespace XMAT.Operations.Capabilities
         private const string VerifyDiffXaml = "Engines/WebServiceProxy/Windows/VerifyDiffWindow.xaml";
         private const string MultipartFormXaml = "Engines/WebServiceProxy/Windows/MultipartFormWindow.xaml";
         private const string BreakpointsXaml = "Engines/WebServiceProxy/Views/BreakpointsView.xaml";
+        private const string GatewayXaml = "Engines/WebServiceProxy/Windows/UpstreamGatewayWindow.xaml";
+        private const string GatewayCredentialXaml = "Engines/WebServiceProxy/Windows/GatewayCredentialWindow.xaml";
 
         private const string AppCommandsPrefix = "XMAT.AppCommands.";
         private const string DeviceTabsPrefix = "XMAT.AllCaptureDevicesTabControl.";
@@ -238,6 +240,35 @@ namespace XMAT.Operations.Capabilities
                 cli: CaptureProxyRoute,
                 operation: "XMAT.Operations.Captures.CaptureProxyOperation",
                 gui: new[] { EnumValue(DeviceTypeEnum, "GenericProxyDevice") }),
+            Capability.Supported(
+                "capture.upstream-gateway",
+                "Route one capture through an explicit upstream HTTP(S) gateway without direct fallback",
+                "S12",
+                cli: "gateway get --instance ID --capture ID",
+                operation: "XMAT.ApplicationServices.CaptureGatewayOperations",
+                gui: new[]
+                {
+                    Command(ProxyCommandsPrefix + "UpstreamGateway"),
+                    Window("XMAT.WebServiceCapture.UpstreamGatewayWindow"),
+                    Click(GatewayXaml, "Apply_Click"),
+                    Click(GatewayXaml, "AddCredential_Click"),
+                    Window("XMAT.WebServiceCapture.GatewayCredentialWindow"),
+                    Click(GatewayCredentialXaml, "Add_Click"),
+                    Preference(DeviceParameters, "GatewayAuthentication"),
+                    Preference(DeviceParameters, "GatewayConnectTimeoutSeconds"),
+                    Preference(DeviceParameters, "GatewayEndpoint"),
+                    Preference(DeviceParameters, "GatewayMode"),
+                }) with
+                {
+                    AdditionalCliRoutes =
+                    [
+                        "gateway set --instance ID --capture ID --revision N (--direct | --upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]) --accept",
+                        "gateway credentials list",
+                        "gateway credentials add --alias NAME --upstream-proxy HTTPS_URL [--credential-stdin]",
+                        "gateway credentials remove --credential ID --accept",
+                        "capture --port N --duration-seconds N --out FILE --upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]",
+                    ],
+                },
             Capability.Planned(
                 "capture.local-pc", "Capture this PC", "S6", Owner,
                 gui: new[] { EnumValue(DeviceTypeEnum, "LocalPC") }),

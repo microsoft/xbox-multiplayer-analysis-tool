@@ -28,7 +28,7 @@ namespace XMAT.Tests
                 BindingFlags.NonPublic).Invoke(method, null);
 
             IFieldDefinition[] fields = method.WebProxyConnectionsTable.Dataset.FieldDefs.ToArray();
-            Assert.Equal(25, fields.Length);
+            Assert.Equal(26, fields.Length);
             Assert.Collection(
                 fields.Skip(16),
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessName, FieldValueType.String),
@@ -39,7 +39,8 @@ namespace XMAT.Tests
                 field => AssertField(field, WebProxyCaptureSchema.ResponseBodyTruncatedAt, FieldValueType.Integer),
                 field => AssertField(field, WebProxyCaptureSchema.ResponseInterventionField, FieldValueType.String),
                 field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer),
-                field => AssertField(field, "ManagedReplay", FieldValueType.String));
+                field => AssertField(field, "ManagedReplay", FieldValueType.String),
+                field => AssertField(field, WebProxyCaptureSchema.Egress, FieldValueType.String));
         }
 
         // Any change by a file or a person, or a hop that a name or an empty send would make, reads as no hop.
@@ -78,6 +79,23 @@ namespace XMAT.Tests
             Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object>()));
             Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(null));
             Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object> { ["ManagedReplay"] = 7L }));
+        }
+
+        [Theory]
+        [InlineData("not-forwarded", "NotForwarded")]
+        [InlineData("direct", "Direct")]
+        [InlineData("upstream", "Upstream")]
+        [InlineData("Direct", "Unknown")]
+        [InlineData("", "Unknown")]
+        [InlineData(null, "Unknown")]
+        public void Egress_ReadsOnlySmallDescriptiveValues(string value, string expectedName)
+        {
+            EgressProvenance expected = Enum.Parse<EgressProvenance>(expectedName);
+            Assert.Equal(expected, EgressProvenanceStorage.ParseStoredValue(value));
+            Assert.Equal(expected, WebProxyCaptureSchema.EgressOf(new Dictionary<string, object>
+            {
+                [WebProxyCaptureSchema.Egress] = value,
+            }));
         }
 
         [Theory]

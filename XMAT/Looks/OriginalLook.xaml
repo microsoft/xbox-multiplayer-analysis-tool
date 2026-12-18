@@ -555,6 +555,7 @@
     <Style TargetType="ToolBar">
         <Setter Property="Background" Value="{DynamicResource ToolBarBackgroundBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource ToolBarForegroundBrush}"/>
+        <Setter Property="local:ToolbarOverflow.SuppressOrphanSeparators" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToolBar">
@@ -568,7 +569,7 @@
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True"/>
-                            <Grid x:Name="OverflowGrid" Grid.Column="1" Visibility="Collapsed">
+                            <Grid x:Name="OverflowGrid" Grid.Column="1" Visibility="Hidden">
                                 <ToggleButton x:Name="OverflowButton" ClickMode="Press"
                                               Style="{DynamicResource {x:Static ToolBar.ToggleButtonStyleKey}}"
                                               IsChecked="{Binding IsOverflowOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
@@ -717,6 +718,14 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property="local:ToolbarOverflow.IsOrphanSeparator" Value="True">
+                <Setter Property="Opacity" Value="0"/>
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="IsHitTestVisible" Value="False"/>
+                <Setter Property="AutomationProperties.IsOffscreenBehavior" Value="Offscreen"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <Style TargetType="Button">
@@ -1044,6 +1053,9 @@
         <Setter Property="FontWeight" Value="SemiBold"/>
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
     </Style>
+
+    <Style x:Key="BreakpointIndicatorTextStyle" TargetType="TextBlock"
+           BasedOn="{StaticResource ToolbarStatusTextStyle}"/>
 
     <!-- The notice above a captured response, such as Still streaming, in the pending color; hidden when empty. -->
     <Style x:Key="ResponseNoticeTextStyle" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">

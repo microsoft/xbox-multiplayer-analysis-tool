@@ -49,7 +49,8 @@
             <app:ActionToggleButton x:Name="StartStopButton" Style="{DynamicResource NetworkTraceStartStopButtonStyle}"
                                     IsChecked="{Binding CaptureController.IsRunning, Mode=OneWay}" CommandTarget="{Binding ElementName=NetworkTraceCaptureControl}" Command="{x:Static logic:NetworkTraceCommands.StartStopCapture}" CommandParameter="{Binding IsChecked,RelativeSource={RelativeSource Self}}"/>
             <app:RecordingIndicator x:Name="CapturingIndicator" Style="{DynamicResource RecordingIndicatorStyle}"
-                                    IsActive="{Binding CaptureController.IsRunning, Mode=OneWay}"/>
+                                    IsActive="{Binding CaptureController.IsRunning, Mode=OneWay}"
+                                    ToolBar.OverflowMode="Never"/>
             <Separator/>
             <Button x:Name="AnalyzeCaptureButton"
                     Command="{x:Static app:AppCommands.AnalyzeCaptures}"
@@ -58,7 +59,9 @@
                     ToolTipService.ShowOnDisabled="True">Analyze Capture</Button>
             <Separator/>
             <Button x:Name="ClearCapturesButton" Command="{x:Static app:AppCommands.ClearAllCaptures}" CommandTarget="{Binding ElementName=NetworkTraceCaptureControl}" IsEnabled="{Binding CaptureController.HaveTraces}">Clear Captures</Button>
-            <TextBlock Text="{Binding CaptureController.RecoveryStatusText}" ToolTip="{Binding CaptureController.RecoveryStatusText}"
+            <TextBlock x:Name="RecoveryStatusText"
+                       Text="{Binding CaptureController.RecoveryStatusText}" ToolTip="{Binding CaptureController.RecoveryStatusText}"
+                       ToolBar.OverflowMode="Never"
                        TextWrapping="Wrap" MaxWidth="420" Margin="{app:Look NewToken='SpaceS,0', Original='8,0'}"/>
             <Button x:Name="AcknowledgeRecoveryButton" Command="{x:Static logic:NetworkTraceCommands.AcknowledgeRecovery}"
                     CommandTarget="{Binding ElementName=NetworkTraceCaptureControl}"
