@@ -11,6 +11,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using XMAT.Operations.Replay;
 using XMAT.Tests.Replay;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -46,7 +47,7 @@ namespace XMAT.Tests.Proxy
 
         private static int GetFreePort() => ProxyTestHarness.GetAvailableProxyPort();
 
-        private static WebServiceProxyOptions Options(int port) => new()
+        private static WebServiceProxyOptions Options(int port) => new(CaptureGatewayConfiguration.Direct)
         {
             Port = port,
             LogFilePath = LogName,
@@ -422,7 +423,7 @@ namespace XMAT.Tests.Proxy
             var proxy = new WebServiceProxy
             {
                 StopDeadline = TimeSpan.FromMilliseconds(500),
-                UpstreamHandlerFactory = origin.Handler,
+                DirectHandlerFactory = origin.Handler,
             };
             var held = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

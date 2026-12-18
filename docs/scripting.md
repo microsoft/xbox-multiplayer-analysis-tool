@@ -27,6 +27,9 @@ Each event starts with a commented sample that does nothing until you remove the
 unless it checks `Params.Request.Host`. A Web Response script should skip `CONNECT`
 requests unless changing tunnel behavior is intentional; delaying that reply delays
 every CONNECT tunnel, including clients that place cleartext HTTP or `ws://` inside it.
+After CONNECT succeeds, a failure writing the first TLS byte to XMAT's local TLS
+terminator is reported as an SSL connection failure. A cleartext tunneled request
+or ordinary connection cancellation is not reported as a TLS failure.
 
 **Streamed responses:** event streams, audio and video (while **Automatically stream
 audio, video and event streams** is on), every response with a body (while **Stream all

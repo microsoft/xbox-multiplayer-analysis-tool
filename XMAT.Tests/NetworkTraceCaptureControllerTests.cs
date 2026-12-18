@@ -349,6 +349,114 @@ namespace XMAT.Tests
             });
         }
 
+        [Fact]
+        public void NewLookToolbar_KeepsActiveIndicatorsOutsideOverflow()
+        {
+            application.Run(window =>
+            {
+                bool newLook = LookState.Current.IsNewLook;
+                try
+                {
+                    LookState.Current.IsNewLook = true;
+                    System.Windows.ResourceDictionary look = ThemeManager.CreateLook(newLook: true);
+                    ThemeManager.LoadTheme(look, "Light", newLook: true, highContrast: false);
+                    window.Resources = look;
+                    window.Width = 1200;
+                    window.Height = 720;
+                    using var database = CaptureInvestigationTestData.NetworkDatabase();
+                    var model = new CaptureAppModel
+                    {
+                        ActiveDatabase = database,
+                    };
+                    var factory = new FakeTraceEngineFactory();
+                    var engine = new FakeTraceEngine
+                    {
+                        Start = () => Task.FromException(new IOException("uncertain start")),
+                    };
+                    factory.Engines.Enqueue(engine);
+                    var target = CreateTarget(model, factory);
+                    using var controller = target.Controller;
+                    Assert.Throws<IOException>(() => Complete(model.CaptureOperations.SetRunningAsync(target, true)));
+                    Assert.True(controller.IsRunning);
+                    Assert.True(controller.RecoveryRequired);
+                    var view = new NetworkTraceCaptureView(model)
+                    {
+                        DataContext = target,
+                    };
+                    WpfTestHost.Show(window, view);
+                    var toolbar = ((Grid)view.Content).Children.OfType<ToolBar>().Single();
+                    var capturing = (RecordingIndicator)view.FindName("CapturingIndicator");
+                    var recovery = (TextBlock)view.FindName("RecoveryStatusText");
+                    var more = Assert.IsType<ToggleButton>(toolbar.Template.FindName("OverflowButton", toolbar));
+                    for (double width = window.Width;
+                        !ToolBar.GetIsOverflowItem(view.StartStopButton) && width > 400;
+                        width -= 20)
+                    {
+                        window.Width = width - 20;
+                        WpfTestHost.Pump();
+                    }
+
+                    Assert.True(toolbar.HasOverflowItems);
+                    Assert.True(ToolBar.GetIsOverflowItem(view.StartStopButton));
+                    Assert.True(capturing.IsActive);
+                    Assert.False(string.IsNullOrEmpty(recovery.Text));
+                    foreach (System.Windows.FrameworkElement indicator in
+                        new System.Windows.FrameworkElement[]
+                        {
+                            capturing,
+                            recovery,
+                        })
+                    {
+                        Assert.True(indicator.IsVisible);
+                        Assert.False(ToolBar.GetIsOverflowItem(indicator));
+                        System.Windows.Rect bounds =
+                            indicator.TransformToAncestor(toolbar).TransformBounds(
+                                    new System.Windows.Rect(indicator.RenderSize));
+                        Assert.True(
+                            bounds.Width > 1 && bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1,
+                            $"{indicator.Name} spans {bounds.Left:F1} to {bounds.Right:F1} of {toolbar.ActualWidth:F1} pixels.");
+                    }
+                    Assert.True(ToolBar.GetIsOverflowItem(view.AcknowledgeRecoveryButton));
+                    Assert.True(view.AcknowledgeRecoveryButton.IsEnabled);
+                    Assert.True(more.IsVisible);
+                    System.Windows.Rect moreBounds =
+                        more.TransformToAncestor(toolbar).TransformBounds(new System.Windows.Rect(more.RenderSize));
+                    Assert.True(moreBounds.Left >= 0 && moreBounds.Right <= toolbar.ActualWidth + 1);
+
+                    toolbar.IsOverflowOpen = true;
+                    WpfTestHost.Pump();
+                    Assert.True(view.StartStopButton.IsVisible);
+                    System.Windows.Automation.Peers.AutomationPeer startPeer =
+                        System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(
+                            view.StartStopButton);
+                    Assert.NotNull(startPeer);
+                    Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(
+                        startPeer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke));
+                    Button[] overflowed =
+                        toolbar.Items.OfType<Button>().Where(
+                                action =>
+                                    ToolBar.GetIsOverflowItem(action) &&
+                                    action.Visibility == System.Windows.Visibility.Visible)
+                            .ToArray();
+                    Assert.NotEmpty(overflowed);
+                    Assert.Contains(view.AcknowledgeRecoveryButton, overflowed);
+                    Assert.All(overflowed, action =>
+                    {
+                        Assert.True(action.IsVisible);
+                        System.Windows.Automation.Peers.AutomationPeer peer =
+                            System.Windows.Automation.Peers.UIElementAutomationPeer.CreatePeerForElement(action);
+                        Assert.NotNull(peer);
+                        Assert.IsAssignableFrom<System.Windows.Automation.Provider.IInvokeProvider>(
+                            peer.GetPattern(System.Windows.Automation.Peers.PatternInterface.Invoke));
+                    });
+                }
+                finally
+                {
+                    LookState.Current.IsNewLook = newLook;
+                }
+            });
+        }
+
         // The packet table summarizes the columns whose values repeat, protocols by name, and choosing a PID, TID,
         // protocol or address sets that filter to the value alone, as in a web proxy capture's traffic table.
         [Fact]

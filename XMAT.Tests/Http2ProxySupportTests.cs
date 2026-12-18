@@ -28,6 +28,8 @@ using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
 using XMAT.Scripting;
 using XMAT.Tests.Proxy;
+using XMAT.Tests.Replay;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests
@@ -212,7 +214,7 @@ namespace XMAT.Tests
             ServerResponse captured = null;
             proxy.ReceivedWebResponse += (_, args) => captured = args.Response;
             using var client = new HttpClient(upstreamHandler);
-            var application = new InterceptedProxyApplication(proxy, client, registry);
+            var application = new InterceptedProxyApplication(proxy, new BorrowedHttpClientEgress(client), registry);
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
@@ -359,7 +361,7 @@ namespace XMAT.Tests
             var application =
                 new InterceptedProxyApplication(
                     proxy,
-                    upstreamClient,
+                    new BorrowedHttpClientEgress(upstreamClient),
                     registry);
             await using InterceptedHttpHost host =
                 CreateInterceptedHost(
@@ -571,7 +573,10 @@ namespace XMAT.Tests
             };
             upstreamHandler.Response.Headers.TryAddWithoutValidation("Warning", "199 upstream");
             using var httpClient = new HttpClient(upstreamHandler);
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
 
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -628,7 +633,10 @@ namespace XMAT.Tests
                 }
             };
             using var httpClient = new HttpClient(upstreamHandler);
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53000;
@@ -680,7 +688,10 @@ namespace XMAT.Tests
             proxy.ReceivedWebRequest += (_, args) => requestContexts.Add(args.ProcessContext);
             proxy.ReceivedWebResponse += (_, args) => responseContexts.Add(args.ProcessContext);
             using var httpClient = new HttpClient(new FreshResponseHandler());
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
 
             foreach (int streamId in new[] { 1, 3, 5 })
             {
@@ -728,7 +739,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(new RecordingHandler());
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 new InterceptedTunnelRegistry());
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -737,6 +748,104 @@ namespace XMAT.Tests
             await application.InvokeAsync(context);
 
             Assert.Equal(StatusCodes.Status502BadGateway, context.Response.StatusCode);
+        }
+
+        [Fact]
+        public async Task InvokeAsync_ScriptCannotRemoveAnIncomingGatewayLoopMarker()
+        {
+            var proxy = new WebServiceProxy
+            {
+                WebRequestPolicyAsync = (args, _) =>
+                {
+                    args.Request.Headers.Remove("Via");
+                    return Task.FromResult(true);
+                },
+            };
+            var registry = new InterceptedTunnelRegistry();
+            registry.Register(0, IPAddress.Loopback, 53000, new InterceptedTunnelContext(1000, new ClientRequest()));
+            await using LoopbackOrigin upstream = await LoopbackOrigin.StartAsync();
+            Assert.True(
+                UpstreamGatewayConfiguration.TryCreate(
+                    $"http://127.0.0.1:{upstream.Port}",
+                    GatewayAuthenticationKind.None,
+                    null,
+                    15,
+                    out UpstreamGatewayConfiguration configuration,
+                    out _));
+            await using var egress =
+                new UpstreamCaptureEgress(configuration, null, new GatewayLoopGuard(IPAddress.Loopback, 1));
+            using (HttpResponseMessage seed = await egress.SendAsync(
+                new HttpRequestMessage(HttpMethod.Get, "http://marker.invalid/seed"),
+                HttpCompletionOption.ResponseHeadersRead,
+                CancellationToken.None))
+            {
+                Assert.Equal(HttpStatusCode.OK, seed.StatusCode);
+            }
+            string marker = Assert.Single(upstream.Requests).Headers["Via"];
+            var application = new InterceptedProxyApplication(proxy, egress, registry);
+            var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            context.Connection.RemotePort = 53000;
+            context.Request.Scheme = "https";
+            context.Request.Method = "GET";
+            context.Request.Host = new HostString("example.com");
+            context.Request.Headers["Via"] = marker;
+            context.Response.Body = new MemoryStream();
+
+            await application.InvokeAsync(context);
+
+            Assert.Equal(StatusCodes.Status508LoopDetected, context.Response.StatusCode);
+            Assert.Single(upstream.Requests);
+        }
+
+        [Fact]
+        public async Task InvokeAsync_RejectsGatewayLoopMarkerAddedByPolicy()
+        {
+            var proxy = new WebServiceProxy();
+            var registry = new InterceptedTunnelRegistry();
+            registry.Register(0, IPAddress.Loopback, 53000, new InterceptedTunnelContext(1000, new ClientRequest()));
+            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync();
+            await using LoopbackOrigin upstream = await LoopbackOrigin.StartAsync();
+            Assert.True(
+                UpstreamGatewayConfiguration.TryCreate(
+                    $"http://127.0.0.1:{upstream.Port}",
+                    GatewayAuthenticationKind.None,
+                    null,
+                    15,
+                    out UpstreamGatewayConfiguration configuration,
+                    out _));
+            await using var egress = new UpstreamCaptureEgress(
+                configuration,
+                null,
+                new GatewayLoopGuard(IPAddress.Loopback, 1));
+            using (HttpResponseMessage seed = await egress.SendAsync(
+                new HttpRequestMessage(HttpMethod.Get, "http://marker.invalid/seed"),
+                HttpCompletionOption.ResponseHeadersRead,
+                CancellationToken.None))
+            {
+                Assert.Equal(HttpStatusCode.OK, seed.StatusCode);
+            }
+            string marker = Assert.Single(upstream.Requests).Headers["Via"];
+            proxy.WebRequestPolicyAsync = (args, _) =>
+            {
+                args.Request.Headers["Via"] = marker;
+                return Task.FromResult(true);
+            };
+            var application = new InterceptedProxyApplication(proxy, egress, registry);
+            var context = new DefaultHttpContext();
+            context.Connection.RemoteIpAddress = IPAddress.Loopback;
+            context.Connection.RemotePort = 53000;
+            context.Request.Protocol = "HTTP/2";
+            context.Request.Scheme = "https";
+            context.Request.Method = "GET";
+            context.Request.Host = new HostString("127.0.0.1", origin.Port);
+            context.Response.Body = new MemoryStream();
+
+            await application.InvokeAsync(context);
+
+            Assert.Equal(StatusCodes.Status508LoopDetected, context.Response.StatusCode);
+            Assert.Single(upstream.Requests);
+            Assert.Empty(origin.Requests);
         }
 
         [Theory]
@@ -782,7 +891,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 registry);
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
@@ -833,7 +942,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 registry);
             var context = CreateRequestContext();
             context.Request.Method = method;
@@ -865,7 +974,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 registry,
                 stoppingToken: stopping.Token);
             var context = CreateRequestContext();
@@ -923,7 +1032,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 registry);
             using var requestAbort = new CancellationTokenSource();
             var lifetime = new TrackingRequestLifetimeFeature
@@ -959,7 +1068,7 @@ namespace XMAT.Tests
             using var httpClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                httpClient,
+                new BorrowedHttpClientEgress(httpClient),
                 registry,
                 stoppingToken: stopping.Token);
             var context = CreateRequestContext();
@@ -987,7 +1096,10 @@ namespace XMAT.Tests
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var httpClient = new HttpClient(
                 new ThrowingHandler(new TaskCanceledException("Upstream timed out.")));
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
             var context = CreateRequestContext();
 
             await application.InvokeAsync(context);
@@ -1008,7 +1120,10 @@ namespace XMAT.Tests
                 new InterceptedTunnelContext(1000, new ClientRequest()));
             using var httpClient = new HttpClient(
                 new ThrowingHandler(new HttpRequestException("upstream unavailable")));
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
             var context = new DefaultHttpContext();
             context.Connection.RemoteIpAddress = IPAddress.Loopback;
             context.Connection.RemotePort = 53002;
@@ -1055,6 +1170,84 @@ namespace XMAT.Tests
             Assert.Equal(HttpVersion.Version20, response.Version);
             Assert.Equal("HTTP/2", observedProtocol);
             Assert.Equal("ok", await response.Content.ReadAsStringAsync());
+        }
+
+        [Fact]
+        public async Task ForwardProxy_InterceptedHttp2UsesTheConfiguredGateway()
+        {
+            using var authority = new TestCertificateAuthority();
+            using X509Certificate2 originCertificate = authority.Issue(address: IPAddress.Loopback);
+            string observedProtocol = null;
+            using IHost origin = new HostBuilder().ConfigureWebHost(webBuilder =>
+            {
+                webBuilder.UseKestrel(options =>
+                {
+                    options.Listen(IPAddress.Loopback, 0, listenOptions =>
+                    {
+                        listenOptions.Protocols = HttpProtocols.Http2;
+                        listenOptions.UseHttps(originCertificate);
+                    });
+                });
+                webBuilder.Configure(app => app.Run(async context =>
+                {
+                    observedProtocol = context.Request.Protocol;
+                    await context.Response.WriteAsync("through-gateway");
+                }));
+            })
+                .Build();
+            await origin.StartAsync();
+            int originPort = GetListeningPort(origin);
+            await using var gateway = new LoopbackProxy(_ => new ProxyAnswer.Tunnel(originPort));
+            Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                gateway.Url,
+                GatewayAuthenticationKind.None,
+                null,
+                15,
+                out UpstreamGatewayConfiguration configuration,
+                out _));
+            var egress = new UpstreamCaptureEgress(
+                configuration,
+                null,
+                new GatewayLoopGuard(IPAddress.Loopback, 1),
+                authority.Policy);
+            using X509Certificate2 interceptedCertificate = CreateCertificate();
+            var proxy = new WebServiceProxy();
+            proxy.Reset();
+            var tunnels = new InterceptedTunnelRegistry();
+            var application = new InterceptedProxyApplication(proxy, egress, tunnels);
+            await using var intercepted = new InterceptedHttpHost(
+                (_, _, _, _) => interceptedCertificate,
+                application.InvokeAsync);
+            await intercepted.StartAsync(CancellationToken.None);
+            IHost forward = CreateForwardProxyHost(proxy, egress, intercepted, tunnels, new Logger());
+            try
+            {
+                await forward.StartAsync();
+                using var handler = new HttpClientHandler
+                {
+                    Proxy = new WebProxy($"http://127.0.0.1:{GetListeningPort(forward)}"),
+                    UseProxy = true,
+                    ServerCertificateCustomValidationCallback = (_, _, _, _) => true,
+                };
+                using var client = new HttpClient(handler);
+                using var request = new HttpRequestMessage(HttpMethod.Get, $"https://127.0.0.1:{originPort}/h2")
+                {
+                    Version = HttpVersion.Version20,
+                    VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                };
+
+                using HttpResponseMessage response = await client.SendAsync(request);
+
+                Assert.Equal(HttpVersion.Version20, response.Version);
+                Assert.Equal("HTTP/2", observedProtocol);
+                Assert.Equal("through-gateway", await response.Content.ReadAsStringAsync());
+                Assert.Equal("CONNECT", Assert.Single(gateway.Requests).Method);
+            }
+            finally
+            {
+                await ProxyHostShutdown.StopAndDisposeAsync(forward, TimeSpan.FromSeconds(10));
+                await origin.StopAsync();
+            }
         }
 
         [Fact]
@@ -1110,7 +1303,10 @@ namespace XMAT.Tests
             upstreamHandler.Response.Content.Headers.ContentLength = 123;
             upstreamHandler.Response.Headers.TryAddWithoutValidation("ETag", "\"version\"");
             using var httpClient = new HttpClient(upstreamHandler);
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
             var requestCompleted = new TaskCompletionSource<Exception>(
                 TaskCreationOptions.RunContinuationsAsynchronously);
             await using var host = new InterceptedHttpHost(
@@ -1132,7 +1328,9 @@ namespace XMAT.Tests
                         requestCompleted.TrySetResult(ex);
                         throw;
                     }
-                });
+                },
+                application.RawHttp1Requests,
+                application.RequestReadPolicy);
             await host.StartAsync(CancellationToken.None);
             using var handler = new HttpClientHandler
             {
@@ -1170,7 +1368,10 @@ namespace XMAT.Tests
                 TaskCreationOptions.RunContinuationsAsynchronously);
             proxy.ReceivedWebRequest += (_, args) => capturedRequest.TrySetResult(args.Request);
             using var httpClient = new HttpClient(new RecordingHandler());
-            var application = new InterceptedProxyApplication(proxy, httpClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(httpClient),
+                registry);
             string receivedTransferEncoding = null;
             await using var host = new InterceptedHttpHost(
                 (_, _, _, _) => certificate,
@@ -1183,7 +1384,9 @@ namespace XMAT.Tests
                         context.Connection.RemotePort,
                         new InterceptedTunnelContext(1000, new ClientRequest()));
                     return application.InvokeAsync(context);
-                });
+                },
+                application.RawHttp1Requests,
+                application.RequestReadPolicy);
             await host.StartAsync(CancellationToken.None);
             using var handler = new HttpClientHandler
             {
@@ -1245,7 +1448,7 @@ namespace XMAT.Tests
             using var upstreamClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                upstreamClient,
+                new BorrowedHttpClientEgress(upstreamClient),
                 tunnels);
             await using var intercepted = new InterceptedHttpHost(
                 (_, _, _, _) => certificate,
@@ -1641,11 +1844,11 @@ namespace XMAT.Tests
 
             var tunnels = new InterceptedTunnelRegistry();
             var upstreamHandler = new ChunkedResponseRecorder(
-                WebServiceProxy.CreateUpstreamHandler());
+                WebServiceProxy.CreateDirectHandler());
             using var upstreamClient = new HttpClient(upstreamHandler);
             var application = new InterceptedProxyApplication(
                 proxy,
-                upstreamClient,
+                new BorrowedHttpClientEgress(upstreamClient),
                 tunnels);
             await using var intercepted = new InterceptedHttpHost(
                 (_, _, _, _) => certificate,
@@ -2007,7 +2210,10 @@ namespace XMAT.Tests
             var registry = new InterceptedTunnelRegistry();
             var upstream = new RecordingHandler();
             using var upstreamClient = new HttpClient(upstream);
-            var application = new InterceptedProxyApplication(proxy, upstreamClient, registry);
+            var application = new InterceptedProxyApplication(
+                proxy,
+                new BorrowedHttpClientEgress(upstreamClient),
+                registry);
             (string Path, bool Upgrade) observed = default;
             await using var intercepted = new InterceptedHttpHost(
                 (_, _, _, _) => certificate,
@@ -2508,7 +2714,7 @@ namespace XMAT.Tests
                 using var upstreamClient = new HttpClient(upstreamHandler);
                 var application = new InterceptedProxyApplication(
                     proxy,
-                    upstreamClient,
+                    new BorrowedHttpClientEgress(upstreamClient),
                     registry);
                 var interceptedPort = 0;
                 await using var intercepted = new InterceptedHttpHost(
@@ -2674,12 +2880,12 @@ namespace XMAT.Tests
                 webBuilder.Configure(app => app.Run(originApplication));
             }).Build();
             var tunnels = new InterceptedTunnelRegistry();
-            using var upstreamHandler = WebServiceProxy.CreateUpstreamHandler();
+            using var upstreamHandler = WebServiceProxy.CreateDirectHandler();
             using var upstream = new HttpClient(upstreamHandler)
             {
                 Timeout = upstreamTimeout ?? TimeSpan.FromSeconds(20)
             };
-            var application = new InterceptedProxyApplication(proxy, upstream, tunnels);
+            var application = new InterceptedProxyApplication(proxy, new BorrowedHttpClientEgress(upstream), tunnels);
             await using var intercepted = new InterceptedHttpHost((_, _, _, _) => certificate, application.InvokeAsync);
             using var forward = CreateForwardProxyHost(proxy, upstream, intercepted, tunnels, new Logger());
             try
@@ -2850,13 +3056,17 @@ namespace XMAT.Tests
                 selector.CreateDelegate(
                     selectorType,
                     proxy);
+            ParameterInfo[] parameters = constructor.GetParameters();
+            var arguments = new object[parameters.Length];
+            arguments[0] = boundSelector;
+            arguments[1] = application;
+            for (int index = 2; index < parameters.Length; index++)
+            {
+                Assert.True(parameters[index].HasDefaultValue);
+                arguments[index] = parameters[index].DefaultValue;
+            }
             return Assert.IsType<InterceptedHttpHost>(
-                constructor.Invoke(
-                    new object[]
-                    {
-                        boundSelector,
-                        application,
-                    }));
+                constructor.Invoke(arguments));
         }
 
         private sealed class RecordingHandler : HttpMessageHandler
@@ -2993,6 +3203,14 @@ namespace XMAT.Tests
             HttpClient httpClient,
             InterceptedHttpHost interceptedHost,
             InterceptedTunnelRegistry tunnels,
+            Logger logger) =>
+            CreateForwardProxyHost(proxy, new BorrowedHttpClientEgress(httpClient), interceptedHost, tunnels, logger);
+
+        private static IHost CreateForwardProxyHost(
+            WebServiceProxy proxy,
+            ICaptureEgress egress,
+            InterceptedHttpHost interceptedHost,
+            InterceptedTunnelRegistry tunnels,
             Logger logger)
         {
             var builder = Host.CreateDefaultBuilder();
@@ -3007,7 +3225,7 @@ namespace XMAT.Tests
                 });
                 webBuilder.ConfigureServices(services =>
                 {
-                    services.AddSingleton(httpClient);
+                    services.AddSingleton<ICaptureEgress>(egress);
                     services.AddSingleton(interceptedHost);
                     services.AddSingleton(tunnels);
                     services.AddSingleton(logger);

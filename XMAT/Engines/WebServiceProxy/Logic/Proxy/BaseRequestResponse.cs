@@ -77,6 +77,8 @@ namespace XMAT.WebServiceCapture.Proxy
         // content-length); it is forwarded the same way rather than re-framed with Content-Length.
         internal bool UnknownLengthBody { get; set; }
 
+        internal EgressProvenance Egress { get; set; } = EgressProvenance.Unknown;
+
         [Description("WEB_SVC_SCRIPT_PROP_DESC_SCHEME")]
         public string Scheme { get; set; }
         [Description("WEB_SVC_SCRIPT_PROP_DESC_HOST")]

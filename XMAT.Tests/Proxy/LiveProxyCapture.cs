@@ -82,7 +82,7 @@ namespace XMAT.Tests.Proxy
             var proxy = new WebServiceProxy
             {
                 InterceptedCertificateOverride = _ => certificate,
-                UpstreamHandlerFactory = upstream,
+                DirectHandlerFactory = upstream,
             };
             var controller = new WebServiceDeviceCaptureController(
                 "live-capture",

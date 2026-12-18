@@ -60,7 +60,7 @@ public static class GDKXHelper
         return null;
     }
 
-    public static Assembly LoadToolsAssembly(string strDLL)
+    private static Assembly LoadToolsAssembly(string strDLL)
     {
         if (!IsGDKXInstalled(false))
         {

@@ -28,6 +28,8 @@ namespace XMAT.Tests.HeadlessParity
 
     internal sealed record MemberUse(string CallerType, string Caller, string Callee);
 
+    internal sealed record ConstructorNullArgumentAudit(int CallCount, IReadOnlyList<string> NonNullCallers);
+
     // Inventories calls from non-UI code to APIs that only work inside the WPF application: message boxes (MessageBox and
     // XMAT's MessageWindow), modal dialogs, Application.Current, the Dispatcher, CommandManager and
     // PublicUtilities.SafeInvoke. Reads IL with System.Reflection.Metadata only and never loads the scanned assembly.
@@ -129,6 +131,17 @@ namespace XMAT.Tests.HeadlessParity
             return new ForbiddenCallScanner(image).ScanMemberUses();
         }
 
+        internal static bool IsBlockingTaskWait(MemberUse use)
+        {
+            ArgumentNullException.ThrowIfNull(use);
+            return use.Callee is
+                "System.Threading.Tasks.Task::Wait" or
+                "System.Threading.Tasks.Task::WaitAll" or
+                "System.Threading.Tasks.Task::WaitAny" or
+                "System.Threading.Tasks.Task`1::get_Result" or
+                "System.Threading.Tasks.ValueTask`1::get_Result";
+        }
+
         // Every member used by the in-assembly call closure from entryMembers ("Type::Member"). The closure includes
         // compiler-generated methods belonging to a reached member, each reached type's static constructor, static-field
         // initialization, seeded types and their constructors, runtime callbacks on instantiated types, operand types,
@@ -143,6 +156,15 @@ namespace XMAT.Tests.HeadlessParity
             using FileStream stream = File.OpenRead(assemblyPath);
             using var image = new PEReader(stream);
             return new ForbiddenCallScanner(image).ScanMembersReachableFrom(entryMembers, seedTypeNames);
+        }
+
+        internal static ConstructorNullArgumentAudit AuditConstructorLastArgumentNull(
+            string assemblyPath,
+            string typeName)
+        {
+            using FileStream stream = File.OpenRead(assemblyPath);
+            using var image = new PEReader(stream);
+            return new ForbiddenCallScanner(image).ScanConstructorLastArgumentNull(typeName);
         }
 
         internal static bool TypeIsAssignableTo(string assemblyPath, string typeName, string targetType)
@@ -221,6 +243,41 @@ namespace XMAT.Tests.HeadlessParity
             }
 
             return ToCalls(counts);
+        }
+
+        private ConstructorNullArgumentAudit ScanConstructorLastArgumentNull(string typeName)
+        {
+            int calls = 0;
+            var offenders = new HashSet<string>(StringComparer.Ordinal);
+            foreach (TypeDefinitionHandle typeHandle in _metadata.TypeDefinitions)
+            {
+                TypeDefinition type = _metadata.GetTypeDefinition(typeHandle);
+                foreach (MethodDefinition method in type.GetMethods().Select(_metadata.GetMethodDefinition)
+                    .Where(method => method.RelativeVirtualAddress != 0))
+                {
+                    IReadOnlyList<IlInstruction> instructions = Instructions(method);
+                    for (int index = 0; index < instructions.Count; index++)
+                    {
+                        IlInstruction instruction = instructions[index];
+                        if (instruction.OpCode != OpCodes.Newobj)
+                        {
+                            continue;
+                        }
+                        (string calledType, string member, _) = DescribeMethod(instruction.Operand);
+                        if (calledType != typeName || member != ".ctor")
+                        {
+                            continue;
+                        }
+                        calls++;
+                        if (index == 0 || instructions[index - 1].OpCode != OpCodes.Ldnull)
+                        {
+                            (TypeDefinitionHandle userType, string userMethod) = DeclaringMember(typeHandle, method);
+                            offenders.Add(TypeName(userType) + "::" + userMethod);
+                        }
+                    }
+                }
+            }
+            return new(calls, offenders.Order(StringComparer.Ordinal).ToArray());
         }
 
         private IReadOnlyList<ForbiddenCall> ScanBannedMembers()

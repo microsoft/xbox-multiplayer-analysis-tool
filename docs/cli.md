@@ -58,6 +58,13 @@ xmat curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--in
 xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE | --rules RULES_FILE]
              [--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N]
              [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]
+             [--upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]]
+xmat gateway get --instance ID --capture ID
+xmat gateway set --instance ID --capture ID --revision N
+                 (--direct | --upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]) --accept
+xmat gateway credentials list
+xmat gateway credentials add --alias NAME --upstream-proxy HTTPS_URL [--credential-stdin]
+xmat gateway credentials remove --credential ID --accept
 xmat doctor --for analyze
 xmat doctor --for agent
 xmat agent setup [--enable true|false] [--data redacted|complete] [--actions inspect|full] [--backups true|false] [--accept]
@@ -85,11 +92,57 @@ The required duration is 1-86400 seconds. At normal expiry the listener stops an
 is published atomically; an existing file is never overwritten. Its parent directory must already exist and support
 Windows permissions. Readiness is printed to stderr; stdout remains one final `xmat-cli/1` JSON document, with a
 `capture` object containing record count, file size, SHA-256, protection status and optional `networkShaping` history.
+It also reports the selected gateway kind, canonical endpoint, credential reference and timeout, never credential
+material.
 **Ctrl+C cancels and publishes nothing**, matching analyze/export. Interrupted or failed runs remove their private
 staging files; cleanup failures return exit 7. Captures contain raw traffic and should be treated as sensitive.
 New captures use the literal-text format, so replay and sanitized export do not require legacy-text consent.
 The recorder stops with a failure rather than publishing an incomplete result if it exceeds 100000 sessions,
 64 MiB in one projected update, or 512 MiB of cumulative projected data. These are capture limits, not analysis limits.
+
+`--upstream-proxy` selects one explicit HTTP(S) gateway for every outbound route in this foreground capture, including
+HTTP, intercepted HTTPS, WS/WSS, opaque CONNECT, and clear HTTP/1.x or `ws://` carried inside an inspected CONNECT.
+Only a bypassed Upstream CONNECT whose authority cannot be represented canonically receives `400` before the CONNECT
+success; an inspected TLS CONNECT receives `200`. For clear inner HTTP in either route, an invalid authority or Host
+receives `400`, while a non-HTTP scheme or authority mismatch receives `421`. The option requires an explicit port.
+XMAT never falls back to Direct, never consults the system proxy and disables HTTP/3 in this mode.
+`--upstream-credential` selects an immutable endpoint-bound Basic reference created locally by
+`gateway credentials add`; Basic requires an HTTPS gateway.
+The 15-second gateway connection/TLS-handshake deadline can be set from 1 to 60 seconds. It does not bound a gateway
+response wait, which retains the shared `HttpClient` timeout used by Direct. Gateway failures use fixed local
+502/503/504/508 responses and codes; no password is accepted on the command line.
+
+`gateway get|set` uses the same authenticated local `AgentHostConnection` as other guarded host operations. It does not
+enable Agent Access or launch a host. Set requires the exact capture revision and `--accept`, and applies only while the
+capture is writable, stopped and non-transitioning. Credential list/add/remove are local per-user store operations.
+Add reads a user name and password locally, or two bounded lines from standard input with `--credential-stdin`.
+Interactive user-name characters are echoed only while stderr is attached to the console; redirected stderr repeats
+neither value, and the password is never echoed. JSON repeats neither value, and neither is accepted as a command-line
+argument. Standard input is strict UTF-8, independent of the active console code page, with one optional BOM only at
+the start of the complete stream. Each decoded value must fit Latin-1; supplementary-plane characters are rejected.
+Only the first two standard-input lines are read, as user name and password; later input is ignored and is not
+drained.
+Aliases are 1–80 characters without surrounding whitespace or controls, user names are 1–256 Latin-1 characters
+without controls or `:`, and passwords are 1–4096 Latin-1 characters without controls. An invalid alias, user name,
+password or redirected input is a usage error (exit 2).
+Ctrl+C while either prompt is waiting cancels immediately (exit 130) and publishes no credential. Protected-store
+failures remain prerequisite failures (exit 4). Remove refuses a reference still present in saved capture settings.
+Credential files are shared by the GUI, headless host and CLI under
+`%LOCALAPPDATA%\Microsoft\Xbox Multiplayer Analysis Tool\GatewayCredentials`. This deliberately uses
+machine-local application data: DPAPI CurrentUser ciphertext is user-bound but is not portable to another machine.
+Removal also refuses while a local XMAT Agent Access host is active, so an unsaved or running capture cannot lose the
+credential snapshot it is entitled to use; stop those hosts and retry.
+
+Gateway command failures use stable, data-free codes:
+
+| Code | Exit | Meaning |
+|---|---:|---|
+| `gateway.credential.invalid-endpoint`, `gateway.credential.invalid-input` | 2 | The endpoint, alias, user name, password or redirected credential input is invalid |
+| `gateway.credential.stdin-required` | 2 | `--credential-stdin` does not exactly match redirected standard input |
+| `gateway.credential.failed`, `gateway.credential.remove-failed` | 4 | The protected local credential store could not create or remove the reference |
+| `gateway.credential.host-active`, `gateway.credential.in-use` | 5 | Removal is blocked by a local Agent Access host or a saved capture reference |
+| `gateway.approval-required`, `gateway.set-failed`, `gateway.unavailable` | 4 | Consent, the selected host/capture state, or another gateway prerequisite prevented the operation |
+| `cli.cancelled` | 130 | Credential input was cancelled before a reference was published |
 
 Responses use the proxy's default streaming policy, independent of GUI preferences: media and event streams flow
 immediately, other responses stream when they exceed the **32 MiB** capture prefix limit. Forwarding is not limited
@@ -236,6 +289,7 @@ Capture failures use stable codes and never echo paths or values:
 | `capture.ca.invalid` | 3 | `--root-pfx` is unreadable, expired, password-protected, or not an RSA or ECDSA CA that may sign certificates, with its private key |
 | `capture.profile.unreadable` | 3 | The `--shape-profile` file could not be read |
 | `capture.profile.invalid` | 3 | Profile JSON, values or schedule are invalid, or a change is at or after the duration |
+| `gateway.credential.unavailable` | 3 | The selected foreground-capture credential reference is missing, damaged or bound to another endpoint |
 | `autoresponder.rules.unreadable` | 3 | The `--autoresponder` file could not be read |
 | `autoresponder.rules.invalid` | 3 | The `--autoresponder` file is invalid or exceeds 4 MiB |
 | `autoresponder.rules.indeterminate` | 3 | Enabled unresolved source entries must be reviewed before capture activation |
@@ -1297,6 +1351,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Stream responses and limit how much of each response body a capture keeps (`capture.response-streaming`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Run capture scripts (`capture.scripts`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Stop a running capture (`capture.stop`) | (not available yet) | Planned (S5, XMAT-021) |
+| Route one capture through an explicit upstream HTTP(S) gateway without direct fallback (`capture.upstream-gateway`) | `xmat gateway get --instance ID --capture ID`<br>`xmat gateway set --instance ID --capture ID --revision N (--direct \| --upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]) --accept`<br>`xmat gateway credentials list`<br>`xmat gateway credentials add --alias NAME --upstream-proxy HTTPS_URL [--credential-stdin]`<br>`xmat gateway credentials remove --credential ID --accept`<br>`xmat capture --port N --duration-seconds N --out FILE --upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]` | Supported (S12) |
 | Record WebSocket handshakes and report observed frames without their payloads (`capture.websocket-handshakes`) | (not available yet) | Planned (S4, XMAT-021) |
 | Archive WebSocket message payloads (`capture.websocket-payloads`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Capture an Xbox development kit (`capture.xbox`) | (not available yet) | Planned (S7, XMAT-021) |

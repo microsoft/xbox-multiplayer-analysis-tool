@@ -14,6 +14,7 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Processes;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -174,7 +175,7 @@ namespace XMAT.Tests
                 // The filler header after the last column has none either.
                 Assert.Equal(icons.Skip(1), popup.Buttons);
                 Assert.Equal(
-                    new[] { "Status summary", "Method summary", "Scheme summary", "Host summary", "Process summary", "Path summary" },
+                    new[] { "Status summary", "Method summary", "Scheme summary", "Host summary", "Process summary", "Egress summary", "Path summary" },
                     popup.Buttons.Select(AutomationProperties.GetName));
                 Assert.All(popup.Buttons, icon => Assert.Equal(AutomationProperties.GetName(icon), icon.ToolTip));
 
@@ -348,7 +349,7 @@ namespace XMAT.Tests
                 bool[] Stops() => icons.Select(icon => icon.IsTabStop).ToArray();
                 var before = (GridSplitter)view.FindName("TimelineSplitter");
 
-                Assert.Equal(new[] { true, false, false, false, false, false }, Stops());
+                Assert.Equal(new[] { true, false, false, false, false, false, false }, Stops());
                 InputDevice previous = WpfTestHost.UseLast(Keyboard.PrimaryDevice);
                 try
                 {
@@ -369,14 +370,14 @@ namespace XMAT.Tests
                 Press(icons[1], Key.Right);
                 Assert.True(icons[2].IsKeyboardFocused);
                 Press(icons[2], Key.End);
-                Assert.True(icons[5].IsKeyboardFocused);
-                Press(icons[5], Key.Right);
-                Assert.True(icons[5].IsKeyboardFocused);
-                Press(icons[5], Key.Home);
+                Assert.True(icons[6].IsKeyboardFocused);
+                Press(icons[6], Key.Right);
+                Assert.True(icons[6].IsKeyboardFocused);
+                Press(icons[6], Key.Home);
                 Press(icons[0], Key.Right);
                 Assert.True(icons[1].IsKeyboardFocused);
                 Assert.Equal(Visibility.Collapsed, Part(icons[0], "FocusRing").Visibility);
-                Assert.Equal(new[] { false, true, false, false, false, false }, Stops());
+                Assert.Equal(new[] { false, true, false, false, false, false, false }, Stops());
                 Assert.False(popup.IsOpen);
 
                 // Back in the table, Tab lands on the icon used last.
@@ -407,6 +408,31 @@ namespace XMAT.Tests
 
                     PumpFor(TimeSpan.FromSeconds(1));
                     Assert.False(popup.IsOpen);
+                }
+            });
+        }
+
+        [Fact]
+        public void EgressSummary_UsesTheCellsDisplayTextAndHasNoFilterAction()
+        {
+            RunWithSummaries((view, controller, grid, popup) =>
+            {
+                ProxyConnectionModel[] rows = grid.Items.OfType<ProxyConnectionModel>().ToArray();
+                rows[0].SetEgress(EgressProvenance.Direct);
+                rows[1].SetEgress(EgressProvenance.Upstream);
+                rows[2].SetEgress(EgressProvenance.NotForwarded);
+
+                Assert.True(popup.Open(grid.Columns[6]));
+                foreach (EgressProvenance provenance in
+                    new[]
+                    {
+                        EgressProvenance.Direct,
+                        EgressProvenance.Upstream,
+                        EgressProvenance.NotForwarded,
+                    })
+                {
+                    string display = CaptureConnectionView.EgressDisplayText(provenance);
+                    Assert.False(Row(popup, display).CanSelect);
                 }
             });
         }

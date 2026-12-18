@@ -7,6 +7,8 @@ using System.Net;
 using System.Net.Sockets;
 using System.Linq;
 using System.Reflection;
+using XMAT.SharedInterfaces;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.Proxy
@@ -21,12 +23,82 @@ namespace XMAT.Tests.Proxy
 
         private static int GetFreePort() => ProxyTestHarness.GetAvailableProxyPort();
 
-        private static WebServiceProxyOptions Options(int port) => new()
+        private static WebServiceProxyOptions Options(int port) => new(CaptureGatewayConfiguration.Direct)
         {
             Port = port,
             LogFilePath = LogName,
             CurrentLogLevel = LogLevel.DEBUG
         };
+
+        [Fact]
+        public async Task Start_DefaultOptionsAreRejectedBeforeTransportConstruction()
+        {
+            var proxy = new WebServiceProxy();
+
+            await Assert.ThrowsAsync<ArgumentNullException>(() => proxy.StartProxyAsync(default));
+            WebServiceProxyOptions invalid =
+                (WebServiceProxyOptions)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(
+                        typeof(WebServiceProxyOptions));
+            invalid.Port = GetFreePort();
+            invalid.BodyTimeoutSeconds = -1;
+            ArgumentException missingConfiguration =
+                await Assert.ThrowsAsync<ArgumentException>(() => proxy.StartProxyAsync(invalid));
+
+            Assert.Equal("options", missingConfiguration.ParamName);
+            Assert.IsType<ArgumentException>(missingConfiguration);
+            Assert.Equal(ProxyState.Stopped, proxy.State);
+            Assert.False(proxy.HasOutstandingResources);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task InvalidGatewayOrMissingCredentialNeverConstructsDirectEgress(bool missingCredential)
+        {
+            CaptureGatewayConfiguration gateway;
+            CaptureOperationFailure expected;
+            if (missingCredential)
+            {
+                Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                    "https://127.0.0.1:18443",
+                    GatewayAuthenticationKind.Basic,
+                    Guid.NewGuid(),
+                    15,
+                    out UpstreamGatewayConfiguration upstream,
+                    out _));
+                gateway = upstream;
+                expected = CaptureOperationFailure.GatewayCredentialUnavailable;
+            }
+            else
+            {
+                gateway = new InvalidGatewayConfiguration();
+                expected = CaptureOperationFailure.GatewayConfigurationInvalid;
+            }
+            bool directConstructed = false;
+            var proxy = new WebServiceProxy
+            {
+                DirectHandlerFactory = () =>
+                {
+                    directConstructed = true;
+                    return new HttpClientHandler();
+                },
+            };
+            var options = new WebServiceProxyOptions(gateway)
+            {
+                Port = GetFreePort(),
+                LogFilePath = LogName,
+                CurrentLogLevel = LogLevel.DEBUG,
+                ListenAddress = IPAddress.Loopback,
+            };
+
+            CapturePrerequisiteException failure =
+                await Assert.ThrowsAsync<CapturePrerequisiteException>(() => proxy.StartProxyAsync(options));
+
+            Assert.Equal(expected, failure.Failure);
+            Assert.False(directConstructed);
+            Assert.Equal(ProxyState.Stopped, proxy.State);
+            Assert.False(proxy.HasOutstandingResources);
+        }
 
         private static async Task<bool> CanConnectAsync(int port)
         {
@@ -37,11 +109,15 @@ namespace XMAT.Tests.Proxy
                 await tcp.ConnectAsync(IPAddress.Loopback, port, cts.Token);
                 return true;
             }
+
             catch (Exception ex) when (ex is SocketException or OperationCanceledException)
             {
                 return false;
             }
         }
+
+        private sealed record InvalidGatewayConfiguration()
+            : CaptureGatewayConfiguration((CaptureGatewayMode)int.MaxValue);
 
         private static async Task<string> GetThroughProxyAsync(int proxyPort, string url)
         {

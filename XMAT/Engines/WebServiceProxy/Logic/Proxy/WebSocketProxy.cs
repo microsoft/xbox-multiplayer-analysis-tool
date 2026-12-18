@@ -12,6 +12,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -32,6 +33,12 @@ namespace XMAT.WebServiceCapture.Proxy
         private int _requestNumber;
         private ClientProcessContext _processContext;
         private CaptureRowKey _rowKey;
+        private readonly ICaptureEgress _egress;
+
+        internal WebSocketProxy(ICaptureEgress egress)
+        {
+            _egress = egress ?? throw new ArgumentNullException(nameof(egress));
+        }
 
         public async Task StartWebSocketProxy(
             int connectionID,
@@ -123,33 +130,65 @@ namespace XMAT.WebServiceCapture.Proxy
                 return false;
             }
 
-            _serverWebSocket = new ClientWebSocket();
-
             HeaderCollection clientHeaders = GetNonWebSocketClientHeaders(clientRequest.Headers);
 
+            var headers = new List<KeyValuePair<string, string>>();
             for (int i = 0; i < clientHeaders.Count(); i++)
             {
-                _serverWebSocket.Options.SetRequestHeader(
-                    clientHeaders.ElementAt(i).Key,
-                    clientHeaders[clientHeaders.ElementAt(i).Key]);
+                string name = clientHeaders.ElementAt(i).Key;
+                headers.Add(new(name, clientHeaders[name]));
             }
 
-            foreach (string subProtocol in GetRequestedSubprotocols(clientRequest))
-            {
-                _serverWebSocket.Options.AddSubProtocol(subProtocol);
-            }
-
-            _serverWebSocket.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-            _serverWebSocket.Options.Proxy = null;
-            _serverWebSocket.Options.CollectHttpResponseDetails = true;
+            string[] subProtocols = GetRequestedSubprotocols(clientRequest).ToArray();
 
             try
             {
-                await _serverWebSocket.ConnectAsync(CreateUpstreamUri(uri), ct).ConfigureAwait(false);
+                _serverWebSocket = await _egress.OpenWebSocketAsync(
+                    CreateUpstreamUri(uri),
+                    headers,
+                    subProtocols,
+                    ct).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is WebSocketException or HttpRequestException)
+            catch (Exception ex) when (
+                ex is WebSocketException or HttpRequestException or CaptureWebSocketConnectException ||
+                GatewayFailureDiagnostic.TryGet(ex, out _))
             {
-                _logger.Log(_connectionID, LogLevel.ERROR, $"Upstream WebSocket handshake failed: {ex.Message}");
+                ct.ThrowIfCancellationRequested();
+                if (ex is CaptureWebSocketConnectException failed)
+                {
+                    _serverWebSocket = failed.WebSocket;
+                }
+                if (GatewayFailureDiagnostic.TryGet(ex, out GatewayFailureDiagnostic diagnostic))
+                {
+                    _logger.Log(_connectionID, LogLevel.ERROR, GatewayRouteDiagnostics.RequestFailed(diagnostic.Code));
+                    await WriteErrorResponseAsync(
+                        clientStream,
+                        $"{(int)diagnostic.Status} {diagnostic.Reason}",
+                        ct).ConfigureAwait(false);
+                    return false;
+                }
+                int status = _serverWebSocket == null ? 0 : (int)_serverWebSocket.HttpStatusCode;
+                if (status >= 200)
+                {
+                    _logger.Log(
+                        _connectionID,
+                        LogLevel.INFO,
+                        $"Upstream refused the WebSocket upgrade with status {status}.");
+                    await WriteErrorResponseAsync(
+                        clientStream,
+                        $"{status} {_serverWebSocket.HttpStatusCode}",
+                        GetFailedUpgradeHeaders(_serverWebSocket.HttpResponseHeaders),
+                        ct).ConfigureAwait(false);
+                    return false;
+                }
+                Exception reportedFailure =
+                    ex is CaptureWebSocketConnectException && ex.InnerException != null ? ex.InnerException : ex;
+                _logger.Log(
+                    _connectionID,
+                    LogLevel.ERROR,
+                    _egress.Provenance == EgressProvenance.Upstream
+                        ? "The origin WebSocket handshake failed (origin.websocket)."
+                        : $"Upstream WebSocket handshake failed: {reportedFailure.Message}");
                 await WriteErrorResponseAsync(clientStream, "502 Bad Gateway", ct).ConfigureAwait(false);
                 return false;
             }
@@ -325,7 +364,12 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             catch (WebSocketException wse)
             {
-                _logger.Log(_connectionID, LogLevel.ERROR, $"Server WebSocket exception: {wse}");
+                _logger.Log(
+                    _connectionID,
+                    LogLevel.ERROR,
+                    _egress.Provenance == EgressProvenance.Upstream
+                        ? GatewayRouteDiagnostics.StreamFailed("gateway.websocket-stream")
+                        : $"Server WebSocket exception: {wse}");
                 return false;
             }
 
@@ -456,10 +500,28 @@ namespace XMAT.WebServiceCapture.Proxy
             return bytesToCapture < count;
         }
 
-        private static async Task WriteErrorResponseAsync(Stream clientStream, string status, CancellationToken ct)
+        private static Task WriteErrorResponseAsync(Stream clientStream, string status, CancellationToken ct) =>
+            WriteErrorResponseAsync(clientStream, status, null, ct);
+
+        private static async Task WriteErrorResponseAsync(
+            Stream clientStream,
+            string status,
+            HeaderCollection headers,
+            CancellationToken ct)
         {
+            var responseText = new StringBuilder($"HTTP/1.1 {status}\r\n");
+            foreach (KeyValuePair<string, IEnumerable<string>> header in headers ?? new HeaderCollection())
+            {
+                foreach (string value in header.Value)
+                {
+                    responseText.Append(header.Key);
+                    responseText.Append(": ");
+                    responseText.AppendLine(value);
+                }
+            }
+            responseText.Append("Connection: close\r\nContent-Length: 0\r\n\r\n");
             byte[] response = Encoding.ASCII.GetBytes(
-                $"HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+                responseText.ToString());
             await clientStream.WriteAsync(response, ct).ConfigureAwait(false);
             await clientStream.FlushAsync(ct).ConfigureAwait(false);
         }
@@ -467,16 +529,15 @@ namespace XMAT.WebServiceCapture.Proxy
         private HeaderCollection GetNonWebSocketClientHeaders(HeaderCollection allHeaders)
         {
             HeaderCollection headers = new HeaderCollection();
+            ISet<string> connectionHeaderNames = ProxyHeaderUtilities.GetConnectionHeaderNames(allHeaders);
 
             for (int i = 0; i < allHeaders.Count(); i++)
             {
-                var key = allHeaders.ElementAt(i).Key.ToLower();
-                if (key != "host" && key != "upgrade" && key != "connection" &&
-                    key != "sec-websocket-key" && key != "sec-websocket-version" &&
-                    key != "sec-websocket-protocol" &&
-                    key != "sec-websocket-extensions")
+                string key = allHeaders.ElementAt(i).Key;
+                if (!ProxyHeaderUtilities.IsHopByHopHeader(key, connectionHeaderNames) &&
+                    !ProxyHeaderUtilities.IsWebSocketHandshakeHeader(key))
                 {
-                    headers[allHeaders.ElementAt(i).Key] = allHeaders[allHeaders.ElementAt(i).Key];
+                    headers[key] = allHeaders[key];
                 }
             }
 
@@ -500,6 +561,36 @@ namespace XMAT.WebServiceCapture.Proxy
                 }
             }
 
+            return headers;
+        }
+
+        internal static HeaderCollection GetFailedUpgradeHeaders(
+            IReadOnlyDictionary<string, IEnumerable<string>> allHeaders)
+        {
+            var headers = new HeaderCollection();
+            if (allHeaders == null)
+            {
+                return headers;
+            }
+            var source = new HeaderCollection();
+            foreach (KeyValuePair<string, IEnumerable<string>> header in allHeaders)
+            {
+                source[header.Key] = string.Join(", ", header.Value);
+            }
+            ISet<string> connectionHeaderNames = ProxyHeaderUtilities.GetConnectionHeaderNames(source);
+            foreach (KeyValuePair<string, IEnumerable<string>> header in allHeaders)
+            {
+                if (ProxyHeaderUtilities.IsHopByHopHeader(header.Key, connectionHeaderNames) ||
+                    ProxyHeaderUtilities.IsWebSocketHandshakeHeader(header.Key) ||
+                    string.Equals(header.Key, "Content-Length", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                foreach (string value in header.Value)
+                {
+                    headers.Add(header.Key, value);
+                }
+            }
             return headers;
         }
     }

@@ -22,6 +22,13 @@
         <local:ResponseCaptureNoticeConverter x:Key="responseCaptureNoticeConverter" />
         <local:AutoResponderTabHeaderConverter x:Key="autoResponderTabHeaderConverter" />
         <local:CaptureStartLabelConverter x:Key="captureStartLabelConverter" />
+        <local:EgressDisplayConverter x:Key="egressDisplayConverter" />
+        <Style x:Key="fullValueCellTextStyle" TargetType="TextBlock"
+               BasedOn="{x:Static DataGridTextColumn.DefaultElementStyle}">
+            <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+            <Setter Property="ToolTip" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+            <Setter Property="AutomationProperties.HelpText" Value="{Binding Text, RelativeSource={RelativeSource Self}}"/>
+        </Style>
         <!-- Filled for the right-clicked or focused row when it opens. -->
         <ContextMenu x:Key="HostListRowMenu"
                      Background="{DynamicResource MenuBackgroundBrush}"
@@ -36,6 +43,8 @@
                         Executed="CreateAutoResponderRules_Executed" CanExecute="CreateAutoResponderRules_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.NetworkShaping}"
                         Executed="NetworkShaping_Executed" CanExecute="NetworkShaping_CanExecute"/>
+        <CommandBinding Command="{x:Static local:WebServiceProxyCommands.UpstreamGateway}"
+                        Executed="UpstreamGateway_Executed" CanExecute="UpstreamGateway_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.ChangePort}" Executed="ChangePort_Executed" CanExecute="ChangePort_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.DiscardPortChange}" Executed="DiscardPort_Executed" CanExecute="DiscardPort_CanExecute"/>
         <CommandBinding Command="{x:Static local:WebServiceProxyCommands.CancelPortChange}" Executed="CancelPort_Executed" CanExecute="CancelPort_CanExecute"/>
@@ -68,11 +77,10 @@
         </Grid.ColumnDefinitions>
 
         <!-- Status text yields to toolbar actions; original-look shaping remains above the inspector. -->
-        <Grid Grid.Row="0" Grid.ColumnSpan="{app:Look New=3, Original=2}">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="{app:Look New=Auto, Original=*}"/>
-                <ColumnDefinition Width="{app:Look New=*, Original=Auto}"/>
-            </Grid.ColumnDefinitions>
+        <app:ToolbarStatusPanel x:Name="ToolbarStatusLayout"
+                                Grid.Row="0"
+                                Grid.ColumnSpan="{app:Look New=3, Original=2}"
+                                CanWrap="{app:Look New=True, Original=False}">
             <!-- The new look's order: Start Capture, then the device's setup actions and a port change's, where they apply,
                  then the capture's settings and analysis. A divider shows only between two actions that show (LookToolbar),
                  and the code-behind gives the original look its own order and dividers. Tab continues past the toolbar's
@@ -118,6 +126,13 @@
                 <Button x:Name="ShapingButton" Command="{x:Static local:WebServiceProxyCommands.NetworkShaping}"
                         Style="{DynamicResource CaptureToolbarButtonStyle}"
                         CommandTarget="{Binding ElementName=CaptureConnectionControl}"/>
+                <Button x:Name="GatewayButton" Command="{x:Static local:WebServiceProxyCommands.UpstreamGateway}"
+                        Style="{DynamicResource CaptureToolbarButtonStyle}"
+                        CommandTarget="{Binding ElementName=CaptureConnectionControl}"
+                        ToolBar.OverflowMode="AsNeeded"
+                        ToolTipService.ShowOnDisabled="True"
+                        ToolTip="{Binding CaptureController.GatewayStatusText}"
+                        AutomationProperties.HelpText="{Binding CaptureController.GatewayStatusText}"/>
                 <Separator/>
                 <Button x:Name="AnalyzeButton"
                         Style="{DynamicResource CaptureToolbarButtonStyle}"
@@ -132,19 +147,44 @@
                     <CheckBox x:Name="ToolbarAutoScrollButton" Content="Auto Scroll" IsChecked="{Binding AutoScroll, ElementName=CaptureConnectionControl}"/>
                 </Grid>
             </ToolBar>
-            <!-- The live indicator announces pauses from every tab. -->
-            <DockPanel Grid.Column="1">
-                <TextBlock x:Name="BreakpointStatus" DockPanel.Dock="Right" Style="{DynamicResource ToolbarStatusTextStyle}"
-                           app:LiveRegion.Mode="Polite"
-                           Text="{Binding Breakpoints.IndicatorText, ElementName=CaptureConnectionControl, Mode=OneWay}"
-                           ToolTip="{Binding Breakpoints.IndicatorToolTip, ElementName=CaptureConnectionControl, Mode=OneWay}"
-                           Visibility="{Binding Breakpoints.HasIndicator, ElementName=CaptureConnectionControl, Mode=OneWay, Converter={StaticResource booleanToVisibilityConverter}, FallbackValue=Collapsed}"/>
-                <TextBlock x:Name="ShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"
-                           Visibility="{app:Look New=Visible, Original=Collapsed}"
+            <Grid x:Name="ToolbarStatusGroup" Visibility="{app:Look New=Visible, Original=Collapsed}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition>
+                        <ColumnDefinition.Style>
+                            <Style TargetType="{x:Type ColumnDefinition}">
+                                <Setter Property="Width" Value="*"/>
+                                <Setter Property="MaxWidth" Value="180"/>
+                                <Style.Triggers>
+                                    <DataTrigger Binding="{Binding DataContext.CaptureController.ShowsGatewayStatus, ElementName=CaptureConnectionControl}"
+                                                 Value="False">
+                                        <Setter Property="Width" Value="0"/>
+                                    </DataTrigger>
+                                </Style.Triggers>
+                            </Style>
+                        </ColumnDefinition.Style>
+                    </ColumnDefinition>
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="ShapingStatus" Grid.Column="0" Style="{DynamicResource ToolbarStatusTextStyle}"
+                           TextTrimming="CharacterEllipsis"
                            Text="{Binding CaptureController.ShapingStatusText}"
                            ToolTip="{Binding CaptureController.ShapingStatusText}"/>
-            </DockPanel>
-        </Grid>
+                <Grid Grid.Column="1" MaxWidth="180">
+                    <TextBlock x:Name="GatewayStatus"
+                               Style="{DynamicResource ToolbarStatusTextStyle}"
+                               Visibility="{Binding CaptureController.ShowsGatewayStatus, Converter={StaticResource booleanToVisibilityConverter}}"
+                               TextTrimming="CharacterEllipsis"
+                               Text="{Binding CaptureController.GatewayStatusText}"
+                               ToolTip="{Binding CaptureController.GatewayStatusText}"/>
+                </Grid>
+            </Grid>
+            <!-- The live indicator announces pauses from every tab. -->
+            <TextBlock x:Name="BreakpointStatus" Style="{DynamicResource BreakpointIndicatorTextStyle}"
+                       app:LiveRegion.Mode="Polite"
+                       Text="{Binding Breakpoints.IndicatorText, ElementName=CaptureConnectionControl, Mode=OneWay}"
+                       ToolTip="{Binding Breakpoints.IndicatorToolTip, ElementName=CaptureConnectionControl, Mode=OneWay}"
+                       Visibility="{Binding Breakpoints.HasIndicator, ElementName=CaptureConnectionControl, Mode=OneWay, Converter={StaticResource booleanToVisibilityConverter}, FallbackValue=Collapsed}"/>
+        </app:ToolbarStatusPanel>
         <DockPanel Grid.Row="0" Grid.Column="2" Visibility="{app:Look New=Collapsed, Original=Visible}">
             <TextBlock x:Name="InspectorShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"
                        Text="{Binding CaptureController.ShapingStatusText}"
@@ -293,8 +333,10 @@
                 </DataGridTemplateColumn>
                 <DataGridTextColumn Header="METHOD" Binding="{Binding Method}"        Width="{app:Look New=88, Original=70}" MinWidth="{app:Look New=88, Original=20}"/>
                 <DataGridTextColumn Header="SCHEME" Binding="{Binding Scheme}"        Width="{app:Look New=88, Original=70}" MinWidth="{app:Look New=88, Original=20}"/>
-                <DataGridTextColumn Header="HOST"   Binding="{Binding Host}"          Width="{app:Look New=162, Original=200}" MinWidth="{app:Look New=100, Original=20}"/>
-                <DataGridTextColumn Header="PROCESS" Width="{app:Look New=112, Original=140}" MinWidth="{app:Look New=100, Original=20}" SortMemberPath="ClientProcess.Name">
+                <DataGridTextColumn Header="HOST"   Binding="{Binding Host}"          Width="{app:Look New=162, Original=160}" MinWidth="{app:Look New=100, Original=20}"
+                                    ElementStyle="{StaticResource fullValueCellTextStyle}"/>
+                <DataGridTextColumn Header="PROCESS" Width="{app:Look New=112, Original=115}" MinWidth="{app:Look New=100, Original=20}" SortMemberPath="ClientProcess.Name"
+                                    ElementStyle="{StaticResource fullValueCellTextStyle}">
                     <DataGridTextColumn.Binding>
                         <MultiBinding Converter="{StaticResource processDisplayConverter}" Mode="OneWay">
                             <Binding Path="ClientProcess" />
@@ -302,6 +344,12 @@
                         </MultiBinding>
                     </DataGridTextColumn.Binding>
                 </DataGridTextColumn>
+                <DataGridTextColumn Header="EGRESS"
+                                    Binding="{Binding EgressKind, Converter={StaticResource egressDisplayConverter}}"
+                                    SortMemberPath="EgressKind"
+                                    Width="{app:Look New=104, Original=70}"
+                                    ElementStyle="{StaticResource fullValueCellTextStyle}"
+                                    MinWidth="{app:Look New=88, Original=20}"/>
                 <DataGridTextColumn Header="PATH"   Binding="{Binding Path}"          Width="*" MinWidth="{app:Look New=120, Original=20}"/>
             </DataGrid.Columns>
             <DataGrid.RowStyle>

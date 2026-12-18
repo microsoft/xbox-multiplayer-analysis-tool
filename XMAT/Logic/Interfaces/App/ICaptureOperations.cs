@@ -22,7 +22,9 @@ namespace XMAT.SharedInterfaces
         RecoveryRequired,
         NotInitialized,
         ProxyTrustRequired,
-        BreakpointsUnavailable
+        BreakpointsUnavailable,
+        GatewayConfigurationInvalid,
+        GatewayCredentialUnavailable,
     }
 
     // Breakpoints arm only for an explicitly requesting start.

@@ -19,6 +19,7 @@ using Microsoft.AspNetCore.Connections;
 using XMAT.Operations.AutoResponder;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Export;
+using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -26,7 +27,9 @@ namespace XMAT.Operations.Captures
 {
     internal sealed record CaptureProxyRequest(
         int Port, int DurationSeconds, string OutputPath, NetworkShapingPlan Shaping,
-        string RootPfx = null, IPAddress ListenAddress = null, string AutoResponderFilePath = null);
+        string RootPfx = null, IPAddress ListenAddress = null, string AutoResponderFilePath = null,
+        CaptureGatewayConfiguration GatewayConfiguration = null,
+        IGatewayCredentialStore GatewayCredentialStore = null);
 
     internal sealed record CaptureProxyResult(long Records, PublishedCapture Publication, NetworkShapingMetadata Shaping);
 
@@ -47,6 +50,37 @@ namespace XMAT.Operations.Captures
                 if (invalid != null)
                 {
                     return invalid;
+                }
+                if (request.GatewayConfiguration is UpstreamGatewayConfiguration
+                    {
+                        CredentialId: not null
+                    } &&
+                    request.GatewayCredentialStore == null)
+                {
+                    request = request with
+                    {
+                        GatewayCredentialStore = GatewayCredentialStores.CreateDefault(),
+                    };
+                }
+                if (request.GatewayConfiguration is UpstreamGatewayConfiguration
+                    {
+                        CredentialId: Guid credentialId
+                    } upstream)
+                {
+                    GatewayCredentialSnapshot credential = null;
+                    GatewayCredentialFailure credentialFailure =
+                        request.GatewayCredentialStore == null
+                            ? GatewayCredentialFailure.StoreUnavailable
+                            : request.GatewayCredentialStore.Resolve(credentialId, upstream.Endpoint, out credential);
+                    if (credentialFailure != GatewayCredentialFailure.None)
+                    {
+                        credential?.Dispose();
+                        return Failure(
+                            OperationOutcome.InvalidInput,
+                            "gateway.credential.unavailable",
+                            "The selected upstream gateway credential is missing or unusable; no listener was opened.");
+                    }
+                    credential.Dispose();
                 }
                 AutoResponderRuleSet autoResponderRules = null;
                 if (request.AutoResponderFilePath != null)
@@ -110,7 +144,7 @@ namespace XMAT.Operations.Captures
 
         private static OperationResult<CaptureProxyResult> Validate(CaptureProxyRequest request)
         {
-            if (request == null || request.Port is < 1 or > 65535 ||
+            if (request == null || request.GatewayConfiguration == null || request.Port is < 1 or > 65535 ||
                 request.DurationSeconds is < 1 or > 86400 ||
                 !string.Equals(Path.GetExtension(request.OutputPath), ".xmatcap", StringComparison.OrdinalIgnoreCase))
             {
@@ -210,7 +244,7 @@ namespace XMAT.Operations.Captures
                         {
                             try
                             {
-                                await proxy.StartProxyAsync(new WebServiceProxyOptions
+                                await proxy.StartProxyAsync(new WebServiceProxyOptions(request.GatewayConfiguration)
                                 {
                                     Port = request.Port,
                                     ListenAddress = request.ListenAddress ?? IPAddress.Loopback,
@@ -219,6 +253,8 @@ namespace XMAT.Operations.Captures
                                     CurrentLogLevel = LogLevel.NONE,
                                     RequestBreakpoints = _breakpoints,
                                     BreakpointCaptureEnding = running.Token,
+                                    GatewayCredentialStore = request.GatewayCredentialStore,
+                                    KnownLocalListenerPorts = [request.Port],
                                     Shaping = shaping,
                                     BodyTimeoutSeconds = request.Shaping.BodyTimeoutSeconds,
                                 }, token).ConfigureAwait(false);

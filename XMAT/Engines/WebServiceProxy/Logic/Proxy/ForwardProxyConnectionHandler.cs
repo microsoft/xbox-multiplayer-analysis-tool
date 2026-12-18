@@ -11,6 +11,7 @@ using System.IO.Pipelines;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Authentication;
 using System.Text;
@@ -30,9 +31,14 @@ namespace XMAT.WebServiceCapture.Proxy
         Tls,
     }
 
+    internal interface IInterceptedTunnelProtocol
+    {
+        InterceptedTunnelProtocol Protocol { get; }
+    }
+
     internal class ForwardProxyConnectionHandler : ConnectionHandler
     {
-        private readonly HttpClient _httpClient;
+        private readonly ICaptureEgress _egress;
         private readonly InterceptedHttpHost _interceptedHost;
         private readonly InterceptedTunnelRegistry _interceptedTunnels;
         private readonly Logger _logger;
@@ -99,7 +105,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private static readonly byte[] ChunkTerminator = "\r\n"u8.ToArray();
 
         public ForwardProxyConnectionHandler(
-            HttpClient httpClient,
+            ICaptureEgress egress,
             InterceptedHttpHost interceptedHost,
             InterceptedTunnelRegistry interceptedTunnels,
             Logger logger,
@@ -107,7 +113,7 @@ namespace XMAT.WebServiceCapture.Proxy
             IHostApplicationLifetime applicationLifetime,
             InitialProxyRequestReader requestReader = null)
         {
-            _httpClient = httpClient;
+            _egress = egress;
             _interceptedHost = interceptedHost;
             _interceptedTunnels = interceptedTunnels;
             _logger = logger;
@@ -317,20 +323,13 @@ namespace XMAT.WebServiceCapture.Proxy
             CancellationToken ct)
         {
             connectRequest.Scheme = "https";
-            string clientIP =
-                clientAddress?.ToString() ??
-                "unknown";
-            // This legacy SSL-named policy is CONNECT-level. Provisional tracking
-            // closes the live-script enablement race before the policy starts.
-            Guid? sslRegistration =
-                _proxy.TrackSslConnection(
-                    connectionID,
-                    clientIP,
-                    connectRequest,
-                    abort,
-                    ct);
+            string clientIP = clientAddress?.ToString() ?? "unknown";
+            Guid? sslRegistration = _proxy.TrackSslConnection(connectionID, clientIP, connectRequest, abort, ct);
+            CaptureEgressTunnel bypassTunnel = null;
             try
             {
+                bool incomingGatewayLoop = _egress.IsGatewayLoop(connectRequest.Headers.GetHeaderValuesAsList("Via"));
+
                 if (!await _proxy.RaiseReceivedSslConnectionRequestAsync(
                     connectionID,
                     clientIP,
@@ -344,9 +343,16 @@ namespace XMAT.WebServiceCapture.Proxy
 
                 string hostname = connectRequest.Host ?? GetHostFromPath(connectRequest.Path);
                 int port = connectRequest.Port > 0 ? connectRequest.Port : GetPortFromPath(connectRequest.Path);
-                if (_proxy.IsOwnListener(hostname, port))
+                bool ownListener = _proxy.IsOwnListener(hostname, port);
+                bool currentGatewayLoop = _egress.IsGatewayLoop(connectRequest.Headers.GetHeaderValuesAsList("Via"));
+                if (ownListener || incomingGatewayLoop || currentGatewayLoop)
                 {
-                    LogConnection(connectionID, LogLevel.WARN, "Refused a CONNECT request that targets this proxy's own listener.");
+                    LogConnection(
+                        connectionID,
+                        LogLevel.WARN,
+                        ownListener
+                            ? "Refused a CONNECT request that targets this proxy's own listener."
+                            : "Refused a CONNECT request carrying this run's gateway loop marker (gateway.loop).");
                     await WriteProxyErrorAsync(
                         connectionID,
                         clientStream,
@@ -359,6 +365,93 @@ namespace XMAT.WebServiceCapture.Proxy
                     return;
                 }
 
+                bool bypass = _proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname);
+                OriginAuthority bypassAuthority = null;
+                IDirectCaptureEgress directBypassEgress = null;
+                if (bypass)
+                {
+                    if (_egress.Provenance == EgressProvenance.Direct)
+                    {
+                        if (_egress is not IDirectCaptureEgress direct)
+                        {
+                            LogConnection(
+                                connectionID,
+                                LogLevel.ERROR,
+                                "The Direct CONNECT route is unavailable (egress.direct).");
+                            await WriteProxyErrorAsync(
+                                connectionID,
+                                clientStream,
+                                connectRequest,
+                                HttpStatusCode.BadGateway,
+                                "Bad Gateway",
+                                processContext,
+                                captureCompletion: true,
+                                cancellationToken: ct).ConfigureAwait(false);
+                            return;
+                        }
+                        directBypassEgress = direct;
+                    }
+                    if (_egress.Provenance == EgressProvenance.Upstream &&
+                        !OriginAuthority.TryCreate(hostname, port, out bypassAuthority))
+                    {
+                        await WriteProxyErrorAsync(
+                            connectionID,
+                            clientStream,
+                            connectRequest,
+                            HttpStatusCode.BadRequest,
+                            "Invalid CONNECT target",
+                            processContext,
+                            captureCompletion: true,
+                            cancellationToken: ct).ConfigureAwait(false);
+                        return;
+                    }
+                    if (!_proxy.SelectRequestEgress(connectionID, connectRequest, processContext, _egress, ct))
+                    {
+                        await WriteProxyErrorAsync(
+                            connectionID,
+                            clientStream,
+                            connectRequest,
+                            HttpStatusCode.BadGateway,
+                            "Bad Gateway",
+                            processContext,
+                            captureCompletion: true,
+                            cancellationToken: ct).ConfigureAwait(false);
+                        return;
+                    }
+                    if (_egress.Provenance == EgressProvenance.Upstream)
+                    {
+                        try
+                        {
+                            bypassTunnel = await _egress.OpenTunnelAsync(bypassAuthority, ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        catch (Exception ex) when (
+                            !ExceptionUtilities.IsFatal(ex) &&
+                            ex is IOException or SocketException or AuthenticationException)
+                        {
+                            GatewayFailureDiagnostic.TryGet(ex, out GatewayFailureDiagnostic diagnostic);
+                            LogConnection(
+                                connectionID,
+                                LogLevel.WARN,
+                                $"The CONNECT target could not be reached through the configured egress " +
+                                $"({diagnostic?.Code ?? "egress.connect"}).");
+                            await WriteProxyErrorAsync(
+                                connectionID,
+                                clientStream,
+                                connectRequest,
+                                diagnostic?.Status ?? HttpStatusCode.BadGateway,
+                                diagnostic?.Reason ?? "Bad Gateway",
+                                processContext,
+                                captureCompletion: true,
+                                cancellationToken: ct).ConfigureAwait(false);
+                            return;
+                        }
+                    }
+                }
+
                 // Send 200 Connection Established
                 var response = new ServerResponse
                 {
@@ -367,7 +460,10 @@ namespace XMAT.WebServiceCapture.Proxy
                     Status = "200",
                     StatusDescription = "Connection Established"
                 };
-                response.Headers["FiddlerGateway"] = "Direct";
+                if (_egress.Provenance == EgressProvenance.Direct)
+                {
+                    response.Headers["FiddlerGateway"] = "Direct";
+                }
                 response.Headers["StartTime"] = DateTime.Now.ToString("HH:mm:ss.fff");
 
                 if (!await _proxy.RaiseReceivedWebResponseAsync(
@@ -384,13 +480,55 @@ namespace XMAT.WebServiceCapture.Proxy
                 byte[] responseBytes = response.ToByteArray();
                 await clientStream.WriteAsync(responseBytes, ct).ConfigureAwait(false);
                 await clientStream.FlushAsync(ct).ConfigureAwait(false);
+                if (_egress.Provenance == EgressProvenance.Upstream &&
+                    (!int.TryParse(
+                            response.Status,
+                            NumberStyles.None,
+                            CultureInfo.InvariantCulture,
+                            out int connectStatus) ||
+                        connectStatus is < 200 or >= 300))
+                {
+                    return;
+                }
 
                 // A bypassed CONNECT remains opaque regardless of its tunneled protocol.
-                if (_proxy.BypassList != null && _proxy.BypassList.IsBypassed(hostname))
+                if (bypass)
                 {
-                    _logger.Log(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
-                    _proxy.RaiseCompletedSslConnectionRequest(connectionID, connectRequest, processContext);
-                    await TunnelConnectionAsync(connectionID, clientStream, hostname, port, ct).ConfigureAwait(false);
+                    bool directBypass = directBypassEgress != null;
+                    if (directBypass)
+                    {
+                        LogConnection(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
+                        _proxy.RaiseCompletedSslConnectionRequest(connectionID, connectRequest, processContext);
+                    }
+                    if (bypassTunnel == null)
+                    {
+                        try
+                        {
+                            bypassTunnel = directBypass
+                                ? await directBypassEgress.OpenTunnelAsync(hostname, port, ct).ConfigureAwait(false)
+                                : await _egress.OpenTunnelAsync(bypassAuthority, ct).ConfigureAwait(false);
+                        }
+                        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                        {
+                            return;
+                        }
+                        catch (Exception ex) when (
+                            !ExceptionUtilities.IsFatal(ex) &&
+                            ex is IOException or SocketException or AuthenticationException or ArgumentException)
+                        {
+                            LogConnection(
+                                connectionID,
+                                LogLevel.ERROR,
+                                $"Failed to connect to {hostname}:{port} for bypass tunnel: {ex.Message}");
+                            return;
+                        }
+                    }
+                    if (!directBypass)
+                    {
+                        LogConnection(connectionID, LogLevel.INFO, $"Bypassing TLS interception for {hostname}:{port}");
+                        _proxy.RaiseCompletedSslConnectionRequest(connectionID, connectRequest, processContext);
+                    }
+                    await TunnelRelay.RelayOpaqueAsync(clientStream, bypassTunnel, ct).ConfigureAwait(false);
                     return;
                 }
 
@@ -416,17 +554,55 @@ namespace XMAT.WebServiceCapture.Proxy
                         null;
                 }
 
-                await TunnelInterceptedConnectionAsync(
-                    connectionID,
-                    clientStream,
-                    connectRequest,
-                    processContext,
-                    protocol,
-                    prefix,
-                    ct).ConfigureAwait(false);
+                InterceptedLocalTunnel interceptedTunnel;
+                try
+                {
+                    interceptedTunnel =
+                        await OpenInterceptedConnectionAsync(
+                            connectionID,
+                            connectRequest,
+                            processContext,
+                            protocol,
+                            ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception ex) when (
+                    !ExceptionUtilities.IsFatal(ex) &&
+                    ex is SocketException or IOException or InvalidOperationException)
+                {
+                    LogConnection(
+                        connectionID,
+                        LogLevel.ERROR,
+                        _egress.Provenance == EgressProvenance.Upstream
+                            ? $"The local {(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP/1.1")} " +
+                                "interception tunnel could not be opened."
+                            : $"Failed opening intercepted " +
+                                $"{(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP")} tunnel: {ex.Message}");
+                    if (protocol == InterceptedTunnelProtocol.Tls)
+                    {
+                        _proxy.RaiseFailedSslConnectionRequest(connectionID, ex, processContext);
+                    }
+                    return;
+                }
+
+                using (interceptedTunnel)
+                {
+                    await RelayInterceptedAsync(
+                        connectionID,
+                        interceptedTunnel,
+                        clientStream,
+                        interceptedTunnel.Stream,
+                        prefix,
+                        processContext,
+                        ct).ConfigureAwait(false);
+                }
             }
             finally
             {
+                bypassTunnel?.Dispose();
                 if (sslRegistration.HasValue)
                 {
                     _proxy.UntrackSslConnection(
@@ -444,6 +620,7 @@ namespace XMAT.WebServiceCapture.Proxy
             ManagedReplayConnectionFeature managed,
             CancellationToken ct)
         {
+            bool incomingGatewayLoop = _egress.IsGatewayLoop(request.Headers.GetHeaderValuesAsList("Via"));
             if (!await _proxy.RaiseReceivedWebRequestAsync(
                 connectionID,
                 request,
@@ -522,12 +699,46 @@ namespace XMAT.WebServiceCapture.Proxy
 
             if (WebSocketProxy.IsWebSocketUpgrade(request))
             {
+                if (incomingGatewayLoop || _egress.IsGatewayLoop(request.Headers.GetHeaderValuesAsList("Via")))
+                {
+                    await WriteProxyErrorAsync(
+                        connectionID,
+                        clientStream,
+                        request,
+                        HttpStatusCode.LoopDetected,
+                        "Loop Detected",
+                        processContext,
+                        captureCompletion: true,
+                        cancellationToken: ct).ConfigureAwait(false);
+                    return;
+                }
+                if (!_proxy.SelectRequestEgress(connectionID, request, processContext, _egress, ct))
+                {
+                    await WriteProxyErrorAsync(
+                        connectionID,
+                        clientStream,
+                        request,
+                        HttpStatusCode.BadGateway,
+                        "Bad Gateway",
+                        processContext,
+                        captureCompletion: true,
+                        cancellationToken: ct).ConfigureAwait(false);
+                    return;
+                }
                 await HandleWebSocketAsync(connectionID, uri, clientStream, request, processContext, ct).ConfigureAwait(
                     false);
             }
             else
             {
-                await ForwardHttpAsync(connectionID, uri, clientStream, request, processContext, managed, ct)
+                await ForwardHttpAsync(
+                        connectionID,
+                        uri,
+                        clientStream,
+                        request,
+                        processContext,
+                        managed,
+                        incomingGatewayLoop,
+                        ct)
                     .ConfigureAwait(false);
             }
         }
@@ -642,6 +853,7 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientRequest clientRequest,
             ClientProcessContext processContext,
             ManagedReplayConnectionFeature managed,
+            bool incomingGatewayLoop,
             CancellationToken ct)
         {
             if (ProxyHeaderUtilities.HasUnsupportedTransferCoding(clientRequest))
@@ -683,8 +895,26 @@ namespace XMAT.WebServiceCapture.Proxy
             requestMessage.Headers.Clear();
             requestMessage.Content.Headers.Clear();
 
-            clientRequest.Headers.CopyTo(requestMessage.Headers);
-            clientRequest.ContentHeaders.CopyTo(requestMessage.Content.Headers);
+            foreach (KeyValuePair<string, IEnumerable<string>> header in clientRequest.Headers)
+            {
+                if (!requestMessage.Headers.TryAddWithoutValidation(header.Key, header.Value) &&
+                    _egress.Provenance == EgressProvenance.Direct)
+                {
+                    PublicUtilities.AppLog(
+                        LogLevel.ERROR,
+                        $"(CopyTo) Failed to add request header [{header.Key}]:[{header.Value}]");
+                }
+            }
+            foreach (KeyValuePair<string, IEnumerable<string>> header in clientRequest.ContentHeaders)
+            {
+                if (!requestMessage.Content.Headers.TryAddWithoutValidation(header.Key, header.Value) &&
+                    _egress.Provenance == EgressProvenance.Direct)
+                {
+                    PublicUtilities.AppLog(
+                        LogLevel.ERROR,
+                        $"(CopyTo) Failed to add request header [{header.Key}]:[{header.Value}]");
+                }
+            }
             // Scripts may replace the body; let the buffered content calculate its length.
             requestMessage.Content.Headers.Remove("Content-Length");
 
@@ -698,10 +928,40 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
+            StripHopByHopHeaders(requestMessage);
+
+            if (incomingGatewayLoop || _egress.IsGatewayLoop(clientRequest.Headers.GetHeaderValuesAsList("Via")))
+            {
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    clientRequest,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected",
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+
+            if (!_proxy.SelectRequestEgress(connectionID, clientRequest, processContext, _egress, ct))
+            {
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    clientRequest,
+                    HttpStatusCode.BadGateway,
+                    "Bad Gateway",
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+
             HttpResponseMessage result;
             try
             {
-                result = await _httpClient.SendAsync(
+                result = await _egress.SendAsync(
                     requestMessage,
                     HttpCompletionOption.ResponseHeadersRead,
                     ct).ConfigureAwait(false);
@@ -740,7 +1000,36 @@ namespace XMAT.WebServiceCapture.Proxy
                     cancellationToken: ct).ConfigureAwait(false);
                 return;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (GatewayFailureDiagnostic.TryGet(ex, out GatewayFailureDiagnostic diagnostic))
+            {
+                LogConnection(connectionID, LogLevel.ERROR, GatewayRouteDiagnostics.RequestFailed(diagnostic.Code));
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    clientRequest,
+                    diagnostic.Status,
+                    diagnostic.Reason,
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (
+                _egress.Provenance == EgressProvenance.Upstream && !ExceptionUtilities.IsFatal(ex))
+            {
+                LogConnection(connectionID, LogLevel.ERROR, GatewayRouteDiagnostics.RequestFailed("gateway.request"));
+                await WriteProxyErrorAsync(
+                    connectionID,
+                    clientStream,
+                    clientRequest,
+                    HttpStatusCode.BadGateway,
+                    "Bad Gateway",
+                    processContext,
+                    captureCompletion: true,
+                    cancellationToken: ct).ConfigureAwait(false);
+                return;
+            }
+            catch (Exception ex) when (_egress.Provenance == EgressProvenance.Direct)
             {
                 _logger.Log(connectionID, LogLevel.ERROR, $"Upstream HTTP request to {uri} failed: {ex}");
                 await WriteProxyErrorAsync(
@@ -829,7 +1118,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
             ResponseStreamingOptions options = _proxy.EffectiveResponseStreaming;
             Stream body = await result.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
-            var reader = new IdleTimeoutReader(body, _httpClient.Timeout, ct);
+            var reader = new IdleTimeoutReader(body, _egress.Timeout, ct);
             var capture = new CapturedResponseBody(options.CaptureLimitBytes);
             ReadOnlyMemory<byte> overflow = ReadOnlyMemory<byte>.Empty;
             if (!ProxyResponseStreaming.StreamsImmediately(result, options))
@@ -844,11 +1133,13 @@ namespace XMAT.WebServiceCapture.Proxy
                 }
                 catch (Exception ex) when (ex is IOException or HttpRequestException)
                 {
-                    _logger.Log(
+                    LogConnection(
                         connectionID,
                         LogLevel.ERROR,
-                        $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} failed: " +
-                        ex.Message);
+                        _egress.Provenance == EgressProvenance.Upstream
+                            ? GatewayRouteDiagnostics.RequestFailed("gateway.response")
+                            : $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} failed: " +
+                                ex.Message);
                     await WriteProxyErrorAsync(
                         connectionID,
                         clientStream,
@@ -862,11 +1153,13 @@ namespace XMAT.WebServiceCapture.Proxy
                 }
                 catch (TimeoutException ex)
                 {
-                    _logger.Log(
+                    LogConnection(
                         connectionID,
                         LogLevel.ERROR,
-                        $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} timed out: " +
-                        ex.Message);
+                        _egress.Provenance == EgressProvenance.Upstream
+                            ? GatewayRouteDiagnostics.RequestFailed("gateway.response-timeout")
+                            : $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} timed out: " +
+                                ex.Message);
                     await WriteProxyErrorAsync(
                         connectionID,
                         clientStream,
@@ -1066,7 +1359,9 @@ namespace XMAT.WebServiceCapture.Proxy
                             LogConnection(
                                 connectionID,
                                 LogLevel.WARN,
-                                $"Streamed response ended early: {ex.Message}");
+                                _egress.Provenance == EgressProvenance.Upstream
+                                    ? "The configured gateway stream ended early (gateway.stream)."
+                                    : $"Streamed response ended early: {ex.Message}");
                         }
                     }
                     finally
@@ -1399,7 +1694,7 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientProcessContext processContext,
             CancellationToken ct)
         {
-            var wsProxy = new WebSocketProxy();
+            var wsProxy = new WebSocketProxy(_egress);
             wsProxy.WebSocketOpened += (_, args) => _proxy.RaiseWebSocketOpened(args);
             wsProxy.WebSocketMessage += (_, args) => _proxy.RaiseWebSocketMessage(args);
             wsProxy.WebSocketClosed += (_, args) => _proxy.RaiseWebSocketClosed(args);
@@ -1593,6 +1888,93 @@ namespace XMAT.WebServiceCapture.Proxy
                 : InterceptedTunnelProtocol.Http1;
         }
 
+        internal Action<Exception> CreatePrefixWriteFailureReporter(
+            int connectionID,
+            IInterceptedTunnelProtocol tunnel,
+            ClientProcessContext processContext)
+        {
+            ArgumentNullException.ThrowIfNull(tunnel);
+            return tunnel.Protocol == InterceptedTunnelProtocol.Tls
+                    ? exception => _proxy.RaiseFailedSslConnectionRequest(connectionID, exception, processContext)
+                    : null;
+        }
+
+        internal void ReportInterceptedRelayFailure(
+            int connectionID,
+            InterceptedTunnelProtocol protocol,
+            Exception exception,
+            CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(exception);
+            if (cancellationToken.IsCancellationRequested)
+            {
+                return;
+            }
+            LogConnection(
+                connectionID,
+                LogLevel.ERROR,
+                _egress.Provenance == EgressProvenance.Upstream
+                    ? $"The local {(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP/1.1")} " +
+                        "interception tunnel relay failed (interception.relay)."
+                    : $"Failed opening intercepted " +
+                        $"{(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP")} tunnel: {exception.Message}");
+        }
+
+        internal async Task RelayInterceptedAsync(
+            int connectionID,
+            IInterceptedTunnelProtocol interceptedTunnel,
+            Stream clientStream,
+            Stream serverStream,
+            ReadOnlyMemory<byte> prefix,
+            ClientProcessContext processContext,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(interceptedTunnel);
+            ArgumentNullException.ThrowIfNull(clientStream);
+            ArgumentNullException.ThrowIfNull(serverStream);
+            try
+            {
+                await TunnelRelay.RelayInterceptedAsync(
+                    clientStream,
+                    serverStream,
+                    prefix,
+                    CreatePrefixWriteFailureReporter(connectionID, interceptedTunnel, processContext),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (
+                !ExceptionUtilities.IsFatal(ex) && ex is IOException or SocketException or ObjectDisposedException)
+            {
+                ReportInterceptedRelayFailure(connectionID, interceptedTunnel.Protocol, ex, cancellationToken);
+            }
+        }
+
+        internal static void StripHopByHopHeaders(HttpRequestMessage request)
+        {
+            ArgumentNullException.ThrowIfNull(request);
+            string[] requestHeaderNames = request.Headers.Select(header => header.Key).ToArray();
+            string[] contentHeaderNames =
+                request.Content?.Headers.Select(header => header.Key).ToArray() ?? Array.Empty<string>();
+            IEnumerable<string> connection =
+                request.Headers.NonValidated.TryGetValues("Connection", out HeaderStringValues values)
+                    ? values
+                    : Array.Empty<string>();
+            HashSet<string> connectionHeaderNames = ProxyHeaderUtilities.ParseConnectionTokens(connection);
+            foreach (string name in requestHeaderNames)
+            {
+                if (ProxyHeaderUtilities.IsHopByHopHeader(name, connectionHeaderNames))
+                {
+                    request.Headers.Remove(name);
+                }
+            }
+            foreach (string name in contentHeaderNames)
+            {
+                if (ProxyHeaderUtilities.IsHopByHopHeader(name, connectionHeaderNames))
+                {
+                    request.Content.Headers.Remove(name);
+                }
+            }
+        }
+
         private async Task<byte[]>
             ReadInterceptedTunnelPrefixAsync(
                 int connectionID,
@@ -1647,51 +2029,14 @@ namespace XMAT.WebServiceCapture.Proxy
             }
         }
 
-        private async Task TunnelConnectionAsync(int connectionID, Stream clientStream, string hostname, int port, CancellationToken ct)
-        {
-            using var tcpClient = new TcpClient();
-            try
-            {
-                await tcpClient.ConnectAsync(hostname, port, ct).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch (SocketException ex)
-            {
-                _logger.Log(connectionID, LogLevel.ERROR, $"Failed to connect to {hostname}:{port} for bypass tunnel: {ex.Message}");
-                return;
-            }
-            catch (IOException ex)
-            {
-                _logger.Log(connectionID, LogLevel.ERROR, $"Failed to connect to {hostname}:{port} for bypass tunnel: {ex.Message}");
-                return;
-            }
-            catch (AuthenticationException ex)
-            {
-                _logger.Log(connectionID, LogLevel.ERROR, $"Failed to connect to {hostname}:{port} for bypass tunnel: {ex.Message}");
-                return;
-            }
-
-            using var serverStream = tcpClient.GetStream();
-
-            var clientToServer = RelayAsync(clientStream, serverStream, ct);
-            var serverToClient = RelayAsync(serverStream, clientStream, ct);
-
-            await Task.WhenAny(clientToServer, serverToClient).ConfigureAwait(false);
-        }
-
-        private async Task TunnelInterceptedConnectionAsync(
+        private async Task<InterceptedLocalTunnel> OpenInterceptedConnectionAsync(
             int connectionID,
-            Stream clientStream,
             ClientRequest connectRequest,
             ClientProcessContext processContext,
             InterceptedTunnelProtocol protocol,
-            ReadOnlyMemory<byte> prefix,
             CancellationToken ct)
         {
-            using var tcpClient =
+            var tcpClient =
                 new TcpClient(
                     AddressFamily.InterNetwork);
             int listenerPort =
@@ -1702,6 +2047,7 @@ namespace XMAT.WebServiceCapture.Proxy
             int localPort = 0;
             IPAddress localAddress = null;
             bool registered = false;
+            bool handedOff = false;
 
             try
             {
@@ -1733,82 +2079,66 @@ namespace XMAT.WebServiceCapture.Proxy
                 if (!registered)
                     throw new InvalidOperationException(
                         $"An intercepted tunnel is already registered for listener {listenerPort}, relay port {localPort}.");
-
-                using NetworkStream serverStream = tcpClient.GetStream();
-                await serverStream.WriteAsync(
-                    prefix,
-                    ct).ConfigureAwait(false);
-                await serverStream.FlushAsync(
-                    ct).ConfigureAwait(false);
-                using var relayCancellation =
-                    CancellationTokenSource.CreateLinkedTokenSource(ct);
-                var clientToServer = RelayAsync(
-                    clientStream,
-                    serverStream,
-                    relayCancellation.Token);
-                var serverToClient = RelayAsync(
-                    serverStream,
-                    clientStream,
-                    relayCancellation.Token);
-
-                // Once either direction closes, cancel and drain both pumps
-                // before removing the correlation entry or disposing the socket.
-                await Task.WhenAny(clientToServer, serverToClient).ConfigureAwait(false);
-                relayCancellation.Cancel();
-                await Task.WhenAll(clientToServer, serverToClient).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (
-                ex is SocketException or IOException or AuthenticationException or
-                InvalidOperationException)
-            {
-                _logger.Log(
-                    connectionID,
-                    LogLevel.ERROR,
-                    $"Failed opening intercepted {(protocol == InterceptedTunnelProtocol.Tls ? "TLS" : "HTTP")} tunnel: {ex.Message}");
-                if (protocol ==
-                    InterceptedTunnelProtocol.Tls)
-                {
-                    _proxy.RaiseFailedSslConnectionRequest(
-                        connectionID,
-                        ex,
-                        processContext);
-                }
+                var tunnel = new InterceptedLocalTunnel(
+                    tcpClient,
+                    tcpClient.GetStream(),
+                    _interceptedTunnels,
+                    listenerPort,
+                    localAddress,
+                    localPort,
+                    protocol);
+                handedOff = true;
+                return tunnel;
             }
             finally
             {
-                if (registered)
+                if (!handedOff)
                 {
-                    _interceptedTunnels.Remove(
-                        listenerPort,
-                        localAddress,
-                        localPort);
+                    if (registered)
+                    {
+                        _interceptedTunnels.Remove(listenerPort, localAddress, localPort);
+                    }
+                    tcpClient.Dispose();
                 }
             }
         }
 
-        private static async Task RelayAsync(Stream from, Stream to, CancellationToken ct)
+        private sealed class InterceptedLocalTunnel : IDisposable, IInterceptedTunnelProtocol
         {
-            byte[] buffer = new byte[8192];
-            try
+            private TcpClient _client;
+            private NetworkStream _stream;
+            private InterceptedTunnelRegistry _registry;
+            private readonly int _listenerPort;
+            private readonly IPAddress _localAddress;
+            private readonly int _localPort;
+            public InterceptedTunnelProtocol Protocol { get; }
+
+            internal InterceptedLocalTunnel(
+                TcpClient client,
+                NetworkStream stream,
+                InterceptedTunnelRegistry registry,
+                int listenerPort,
+                IPAddress localAddress,
+                int localPort,
+                InterceptedTunnelProtocol protocol)
             {
-                int bytesRead;
-                while ((bytesRead = await from.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
-                {
-                    await to.WriteAsync(buffer.AsMemory(0, bytesRead), ct).ConfigureAwait(false);
-                    await to.FlushAsync(ct).ConfigureAwait(false);
-                }
+                _client = client;
+                _stream = stream;
+                _registry = registry;
+                _listenerPort = listenerPort;
+                _localAddress = localAddress;
+                _localPort = localPort;
+                Protocol = protocol;
             }
-            catch (OperationCanceledException)
+
+            internal Stream Stream => _stream ?? throw new ObjectDisposedException(nameof(InterceptedLocalTunnel));
+
+            public void Dispose()
             {
-                // Connection closed or cancelled — expected during tunnel teardown
-            }
-            catch (IOException)
-            {
-                // Connection closed or cancelled — expected during tunnel teardown
-            }
-            catch (ObjectDisposedException)
-            {
-                // Connection closed or cancelled — expected during tunnel teardown
+                InterceptedTunnelRegistry registry = Interlocked.Exchange(ref _registry, null);
+                registry?.Remove(_listenerPort, _localAddress, _localPort);
+                Interlocked.Exchange(ref _stream, null)?.Dispose();
+                Interlocked.Exchange(ref _client, null)?.Dispose();
             }
         }
 

@@ -11,6 +11,8 @@ jobs:
 
   build:
 
+    timeout-minutes: 120
+
     strategy:
       matrix:
         configuration: [Debug, Release]
@@ -116,6 +118,10 @@ jobs:
         dotnet test $env:Solution_Name
         -c $env:Configuration
         --no-build
+        --blame-crash
+        --blame-crash-dump-type mini
+        --blame-hang-timeout 15m
+        --blame-hang-dump-type mini
         --verbosity normal
         --logger "trx;LogFileName=test-results.trx"
         --collect:"XPlat Code Coverage"

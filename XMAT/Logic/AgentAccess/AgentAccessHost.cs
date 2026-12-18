@@ -36,6 +36,7 @@ namespace XMAT.AgentAccess
         private readonly AgentScriptApplication _scripts;
         private readonly AgentDeviceApplication _devices;
         private readonly AgentProxyApplication _proxy;
+        private readonly AgentGatewayApplication _gateway;
         private readonly AgentCaptureFileApplication _captureFiles;
         private readonly AgentClearApplication _clear;
         private readonly AgentAdministrationApplication _administration;
@@ -68,6 +69,7 @@ namespace XMAT.AgentAccess
             ICaptureOperations operations = null,
             ICaptureDevices devices = null,
             ICaptureProxyOperations proxyOperations = null,
+            ICaptureGatewayOperations gatewayOperations = null,
             ICaptureEtlImports etlImports = null,
             AgentAccessPolicyService policy = null,
             Guid? instanceId = null,
@@ -98,6 +100,11 @@ namespace XMAT.AgentAccess
             _devices = new AgentDeviceApplication(Runtime, devices ?? model.CaptureDevices, _catalog, () => IsAccepting);
             _proxy = new AgentProxyApplication(Runtime, _catalog, proxyOperations ?? model.CaptureProxyOperations,
                 _application, () => IsAccepting);
+            _gateway = new AgentGatewayApplication(
+                Runtime,
+                _catalog,
+                gatewayOperations ?? model.CaptureGatewayOperations,
+                () => IsAccepting);
             _captureFiles = new AgentCaptureFileApplication(Runtime, model.CaptureQueries, model.CaptureFiles,
                 model.CaptureFileExports, () => IsAccepting, model.CaptureFileInputs, model.CaptureFileLoads,
                 model.CaptureSazImports, etlImports ?? model.CaptureEtlImports, model.CaptureReadonlySources);
@@ -384,7 +391,7 @@ namespace XMAT.AgentAccess
                 _data.OpenReplyClassification(connection.Session);
                 await using var bounded = new BoundedMcpInputStream(pipe);
                 McpServer server = null;
-                var tools = new AgentMcpTools(Runtime, connection.Session, _application, _queries, _data, _scripts, _devices, _proxy, _captureFiles, _clear, _administration,
+                var tools = new AgentMcpTools(Runtime, connection.Session, _application, _queries, _data, _scripts, _devices, _proxy, _gateway, _captureFiles, _clear, _administration,
                     () => server?.ClientInfo?.Name ?? "MCP client", _lifecycle, _model.IsHeadless, () => CloseConnection(connection));
                 server = McpServer.Create(new StreamServerTransport(bounded, pipe), new McpServerOptions
                 {

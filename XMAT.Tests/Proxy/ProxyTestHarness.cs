@@ -25,6 +25,7 @@ namespace XMAT.Tests.Proxy
         private readonly IHost _forwardHost;
         private readonly InterceptedHttpHost _intercepted;
         private readonly HttpClient _upstream;
+        private readonly ICaptureEgress _egress;
         private readonly X509Certificate2 _certificate;
 
         public WebServiceProxy Proxy { get; }
@@ -42,6 +43,7 @@ namespace XMAT.Tests.Proxy
             IHost forwardHost,
             InterceptedHttpHost intercepted,
             HttpClient upstream,
+            ICaptureEgress egress,
             X509Certificate2 certificate,
             ProxyRequestBufferBudget requestBufferBudget,
             ForwardProxyConnectionHandler connectionHandler,
@@ -51,6 +53,7 @@ namespace XMAT.Tests.Proxy
             _forwardHost = forwardHost;
             _intercepted = intercepted;
             _upstream = upstream;
+            _egress = egress;
             _certificate = certificate;
             RequestBufferBudget = requestBufferBudget;
             ConnectionHandler = connectionHandler;
@@ -67,8 +70,13 @@ namespace XMAT.Tests.Proxy
             Action<int, LogLevel, string> logObserver = null,
             HttpMessageHandler upstreamHandler = null,
             Action<IConnectionBuilder> configureListen = null,
+            ICaptureEgress egress = null,
             IPAddress listenAddress = null)
         {
+            if (upstreamHandler != null && egress != null)
+            {
+                throw new ArgumentException("Choose either an upstream handler or an egress.", nameof(egress));
+            }
             X509Certificate2 certificate = CreateCertificate();
             proxy ??= new WebServiceProxy();
             proxy.Reset();
@@ -92,17 +100,23 @@ namespace XMAT.Tests.Proxy
             }
 
             var tunnels = new InterceptedTunnelRegistry();
-            var upstream = new HttpClient(
-                upstreamHandler ?? WebServiceProxy.CreateUpstreamHandler());
+            HttpClient upstream = egress == null
+                ? new HttpClient(upstreamHandler ?? WebServiceProxy.CreateDirectHandler())
+                : null;
+            egress ??= new BorrowedHttpClientEgress(upstream);
             var logger = new Logger();
             var application = new InterceptedProxyApplication(
                 proxy,
-                upstream,
+                egress,
                 tunnels,
                 requestReadPolicy: requestPolicy,
                 requestBufferBudget: requestBufferBudget,
                 logObserver: logObserver);
-            var intercepted = new InterceptedHttpHost((_, _, _, _) => certificate, application.InvokeAsync);
+            var intercepted = new InterceptedHttpHost(
+                (_, _, _, _) => certificate,
+                application.InvokeAsync,
+                application.RawHttp1Requests,
+                application.RequestReadPolicy);
             await intercepted.StartAsync(CancellationToken.None);
 
             IHost forwardHost = Host.CreateDefaultBuilder()
@@ -115,7 +129,7 @@ namespace XMAT.Tests.Proxy
                     }));
                     web.ConfigureServices(s =>
                     {
-                        s.AddSingleton(upstream);
+                        s.AddSingleton(egress);
                         s.AddSingleton(intercepted);
                         s.AddSingleton(tunnels);
                         s.AddSingleton(logger);
@@ -149,6 +163,7 @@ namespace XMAT.Tests.Proxy
                 forwardHost,
                 intercepted,
                 upstream,
+                egress,
                 certificate,
                 connectionHandler
                     .RequestBufferBudget,
@@ -181,8 +196,9 @@ namespace XMAT.Tests.Proxy
         // Set it before the first request.
         public TimeSpan UpstreamTimeout
         {
-            get => _upstream.Timeout;
-            set => _upstream.Timeout = value;
+            get => (_upstream ?? throw new InvalidOperationException("The harness uses an injected egress.")).Timeout;
+            set => (_upstream ??
+                throw new InvalidOperationException("The harness uses an injected egress.")).Timeout = value;
         }
 
         public async ValueTask DisposeAsync()
@@ -191,7 +207,8 @@ namespace XMAT.Tests.Proxy
             _forwardHost.Dispose();
             Proxy.SetListenEndpoint(null, 0);
             await _intercepted.DisposeAsync();
-            _upstream.Dispose();
+            await _egress.DisposeAsync();
+            _upstream?.Dispose();
             _certificate.Dispose();
         }
 

@@ -581,6 +581,1007 @@ namespace XMAT.Tests.Proxy
             });
         }
 
+        [Fact]
+        public void NewLookOverflowKeepsMenuAndFocusWhenIndicatorGrows()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                Assert.True(capture.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                _ = run.Pause(1);
+                CaptureConnectionView view =
+                    ShowCapture(window, Context(capture), newLook: true, width: 700, textScale: 2.25);
+                ToolBar toolbar = view.CaptureToolbar;
+                ToggleButton more = MoreActions(toolbar);
+                Assert.True(toolbar.HasOverflowItems);
+                Assert.True(ToolBar.GetIsOverflowItem(view.ShapingButton));
+                toolbar.IsOverflowOpen = true;
+                WpfTestHost.Pump();
+                Assert.True(view.ShapingButton.IsEnabled);
+                Assert.True(view.ShapingButton.Focus());
+                Assert.True(view.ShapingButton.IsKeyboardFocused);
+
+                for (int number = 2; number <= 10; number++)
+                {
+                    _ = run.Pause(number);
+                }
+                WpfTestHost.Pump();
+
+                Assert.Equal(Text("BREAKPOINTS_INDICATOR_PAUSED", 10), view.BreakpointStatus.Text);
+                Assert.True(toolbar.IsOverflowOpen);
+                Assert.True(view.ShapingButton.IsKeyboardFocused);
+                Assert.True(more.IsVisible);
+                Rect bounds = Bounds(more, toolbar);
+                Assert.True(bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void BreakpointIndicatorFormattingComesFromTheLook(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook);
+                TextBlock indicator = view.BreakpointStatus;
+
+                if (newLook)
+                {
+                    Assert.Equal(TextWrapping.Wrap, indicator.TextWrapping);
+                    Assert.Equal(TextTrimming.None, indicator.TextTrimming);
+                    Assert.Equal(HorizontalAlignment.Stretch, indicator.HorizontalAlignment);
+                    Assert.Equal(TextAlignment.Right, indicator.TextAlignment);
+                    Assert.True(view.ShapingStatus.IsVisible);
+                    Assert.Equal(view.ShapingStatus.Margin, indicator.Margin);
+                    Assert.Same(view.ShapingStatus.Foreground, indicator.Foreground);
+                    var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                    Rect slot = LayoutInformation.GetLayoutSlot(indicator);
+                    Rect bounds = Bounds(indicator, layout);
+                    Assert.True(
+                        indicator.Margin.Left > 0 && indicator.Margin.Right > 0,
+                        "The indicator did not inherit the toolbar status spacing.");
+                    Assert.InRange(bounds.Left - slot.Left, indicator.Margin.Left - 0.5, indicator.Margin.Left + 0.5);
+                    Assert.InRange(
+                        slot.Right - bounds.Right,
+                        indicator.Margin.Right - 0.5,
+                        indicator.Margin.Right + 0.5);
+                }
+                else
+                {
+                    var baseline = new TextBlock
+                    {
+                        Style = Assert.IsType<Style>(view.FindResource("ToolbarStatusTextStyle")),
+                    };
+                    Assert.Equal(baseline.TextWrapping, indicator.TextWrapping);
+                    Assert.Equal(baseline.TextTrimming, indicator.TextTrimming);
+                    Assert.Equal(baseline.HorizontalAlignment, indicator.HorizontalAlignment);
+                    Assert.Equal(baseline.TextAlignment, indicator.TextAlignment);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(1.0)]
+        [InlineData(2.25)]
+        public void SingleRowIndicator_RoundsFractionalNaturalWidthUp(double textScale)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                CaptureConnectionView view =
+                    ShowCapture(window, Context(capture), newLook: true, width: 2000, textScale: textScale);
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                TextBlock indicator = view.BreakpointStatus;
+                var oneLine = new TextBlock
+                {
+                    Text = indicator.Text,
+                    FontFamily = indicator.FontFamily,
+                    FontSize = indicator.FontSize,
+                    FontStretch = indicator.FontStretch,
+                    FontStyle = indicator.FontStyle,
+                    FontWeight = indicator.FontWeight,
+                    TextWrapping = TextWrapping.NoWrap,
+                };
+                oneLine.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+                Assert.Equal(Text("BREAKPOINTS_INDICATOR_LOCAL"), indicator.Text);
+                Assert.False(layout.IsStatusWrapped);
+                Assert.Equal(TextWrapping.Wrap, indicator.TextWrapping);
+                Assert.Equal(TextTrimming.None, indicator.TextTrimming);
+                Assert.Null(LayoutInformation.GetLayoutClip(indicator));
+                Assert.True(indicator.ActualWidth + 1 >= TextWidth(indicator));
+                Assert.InRange(indicator.ActualHeight, oneLine.DesiredSize.Height - 1, oneLine.DesiredSize.Height + 1);
+            });
+        }
+
+        [Theory]
+        [InlineData(1.0)]
+        [InlineData(2.25)]
+        public void WrappedIndicator_RoundsFractionalNaturalWidthUp(double textScale)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                Assert.True(capture.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                CaptureConnectionView view =
+                    ShowCapture(window, Context(capture), newLook: true, width: 700, textScale: textScale);
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                TextBlock indicator = view.BreakpointStatus;
+                double startingFontSize = indicator.FontSize;
+                double adjustedFontSize =
+                    FontSizeWithDeviceFraction(
+                        indicator,
+                        minimumFraction: 0.2,
+                        maximumFraction: 0.3,
+                        maximumAdjustment: 1);
+                Assert.True(
+                    double.IsFinite(adjustedFontSize),
+                    $"No font size within 1 DIP of {startingFontSize:F2} gives the indicator a 0.2-0.3 device-pixel fraction.");
+                Assert.InRange(Math.Abs(adjustedFontSize - startingFontSize), 0, 1);
+                indicator.FontSize = adjustedFontSize;
+                WpfTestHost.Pump();
+                double unroundedExtent = TextWidth(indicator) + indicator.Margin.Left + indicator.Margin.Right;
+                double deviceExtent = unroundedExtent * VisualTreeHelper.GetDpi(indicator).DpiScaleX;
+                double fraction = deviceExtent - Math.Floor(deviceExtent);
+
+                Assert.True(layout.IsStatusWrapped);
+                Assert.True(indicator.IsVisible);
+                Assert.Equal(Text("BREAKPOINTS_INDICATOR_LOCAL"), indicator.Text);
+                Assert.True(
+                    unroundedExtent < layout.ActualWidth * 0.45,
+                    "The wrapped allocation does not give the indicator its full natural width.");
+                Assert.InRange(fraction, 0.2, 0.3);
+                Rect first = indicator.ContentStart.GetCharacterRect(System.Windows.Documents.LogicalDirection.Forward);
+                Rect last = indicator.ContentEnd.GetCharacterRect(System.Windows.Documents.LogicalDirection.Backward);
+                AssertFiniteCharacterRect(first, "first");
+                AssertFiniteCharacterRect(last, "last");
+                Assert.InRange(Math.Abs(first.Top - last.Top), 0, 0.5);
+                Assert.True(
+                    last.Bottom <= indicator.ActualHeight + 0.5,
+                    "The indicator does not render on one complete line.");
+                double contentSlotWidth =
+                    Math.Max(
+                        0,
+                        LayoutInformation.GetLayoutSlot(indicator).Width - indicator.Margin.Left -
+                        indicator.Margin.Right);
+                Assert.True(
+                    contentSlotWidth >= TextWidth(indicator),
+                    $"The indicator received {contentSlotWidth:F2} of {TextWidth(indicator):F2} pixels.");
+                AssertNoLayoutClipThrough(indicator, view);
+            });
+        }
+
+        [Fact]
+        public void GenericIndicatorAloneForcesStatusWrap()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                Assert.True(capture.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: true, width: 2000);
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+                TextBlock indicator = view.BreakpointStatus;
+                double chrome = window.ActualWidth - layout.ActualWidth;
+                double targetWidth =
+                    view.CaptureToolbar.DesiredSize.Width + statuses.DesiredSize.Width +
+                    indicator.DesiredSize.Width / 2 +
+                    chrome;
+
+                indicator.Visibility = Visibility.Collapsed;
+                window.Width = targetWidth;
+                WpfTestHost.Pump();
+                Assert.False(layout.IsStatusWrapped);
+
+                indicator.Visibility = Visibility.Visible;
+                WpfTestHost.Pump();
+                Assert.True(layout.IsStatusWrapped);
+            });
+        }
+
+        public static IEnumerable<object[]> StatusRowCases()
+        {
+            foreach (string scenario in
+                new[]
+                {
+                    "upstream",
+                    "invalid",
+                    "direct-paused",
+                    "xbox-pending",
+                })
+            {
+                foreach (double width in
+                    new[]
+                    {
+                        700d,
+                        1024d,
+                        1280d,
+                    })
+                {
+                    foreach (double textScale in
+                        new[]
+                        {
+                            1d,
+                            2.25d,
+                        })
+                    {
+                        yield return
+                        [
+                            scenario,
+                            width,
+                            textScale,
+                        ];
+                    }
+                }
+            }
+        }
+
+        [Theory]
+        [MemberData(nameof(StatusRowCases))]
+        public void StatusRow_KeepsBreakpointWholeAndReclaimsCollapsedGatewaySpace(
+            string scenario,
+            double width,
+            double textScale)
+        {
+            Run(window =>
+            {
+                bool xbox = scenario == "xbox-pending";
+                var capture = NewCapture(xbox ? DeviceType.XboxConsole : DeviceType.GenericProxyDevice);
+                Assert.True(capture.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                if (scenario is "upstream" or "xbox-pending")
+                {
+                    capture.SetGatewayConfiguration(GatewayConfiguration("http://127.0.0.1:18080"));
+                }
+                else if (scenario == "invalid")
+                {
+                    capture.RestoreGatewayParameters(
+                        new WebServiceDeviceCaptureController.GatewayParameterSnapshot(
+                            nameof(CaptureGatewayMode.Upstream),
+                            "http://127.1:8080",
+                            nameof(GatewayAuthenticationKind.None),
+                            CredentialId: null,
+                            ConnectTimeoutSeconds: 15,
+                            Malformed: false,
+                            Configuration: null));
+                    capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                }
+                if (xbox)
+                {
+                    capture.Port = 9000;
+                }
+                CaptureConnectionView view =
+                    ShowCapture(
+                        window,
+                        Context(capture, type: xbox ? DeviceType.XboxConsole : DeviceType.GenericProxyDevice),
+                        newLook: true,
+                        width: width,
+                        textScale: textScale);
+                TextBlock shaping = view.ShapingStatus;
+                TextBlock gateway = view.GatewayStatus;
+                TextBlock indicator = view.BreakpointStatus;
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+
+                void AssertLayout(bool? expectedWrapped = null)
+                {
+                    WpfTestHost.Pump();
+                    Rect toolbarBounds = Bounds(view.CaptureToolbar, view);
+                    TextBlock[] visible =
+                        new[]
+                        {
+                            shaping,
+                            gateway,
+                            indicator,
+                        }
+                        .Where(status => status.IsVisible)
+                        .ToArray();
+                    foreach (TextBlock status in visible)
+                    {
+                        Rect bounds = Bounds(status, view);
+                        Assert.True(bounds.Right <= view.ActualWidth + 1, $"{status.Name} extends past the view.");
+                        Assert.True(
+                            layout.IsStatusWrapped
+                                ? bounds.Top >= toolbarBounds.Bottom - 1
+                                : bounds.Left >= toolbarBounds.Right - 1,
+                            $"{status.Name} covers the toolbar.");
+                    }
+                    foreach (TextBlock status in
+                        new[]
+                        {
+                            shaping,
+                            gateway,
+                        }.Where(status => status.IsVisible))
+                    {
+                        Point start =
+                            status.TranslatePoint(
+                                new Point(Math.Min(2, status.ActualWidth / 2), status.ActualHeight / 2),
+                                view);
+                        DependencyObject hit = VisualTreeHelper.HitTest(view, start)?.VisualHit;
+                        Assert.NotNull(hit);
+                        Assert.True(ReferenceEquals(hit, status) || status.IsAncestorOf(hit));
+                    }
+                    if (indicator.IsVisible)
+                    {
+                        if (layout.IsStatusWrapped)
+                        {
+                            Rect first =
+                                indicator.ContentStart.GetCharacterRect(
+                                    System.Windows.Documents.LogicalDirection.Forward);
+                            Rect last =
+                                indicator.ContentEnd.GetCharacterRect(
+                                    System.Windows.Documents.LogicalDirection.Backward);
+                            AssertFiniteCharacterRect(first, "first");
+                            AssertFiniteCharacterRect(last, "last");
+                            Assert.True(
+                                last.Bottom <= indicator.ActualHeight + 0.5,
+                                "The wrapped breakpoint indicator is clipped.");
+                            Assert.True(
+                                last.Right <= indicator.ActualWidth + 1,
+                                $"The last breakpoint indicator character ends at {last.Right:F2} of {indicator.ActualWidth:F2} pixels.");
+                            for (var position = indicator.ContentStart;
+                                position != null && position.CompareTo(indicator.ContentEnd) < 0;
+                                position =
+                                    position.GetNextInsertionPosition(
+                                        System.Windows.Documents.LogicalDirection.Forward))
+                            {
+                                Rect character =
+                                    position.GetCharacterRect(System.Windows.Documents.LogicalDirection.Forward);
+                                AssertFiniteCharacterRect(character, "indicator");
+                                Assert.True(
+                                    character.Left >= -1 && character.Right <= indicator.ActualWidth + 1,
+                                    $"A breakpoint indicator character spans {character.Left:F2} to {character.Right:F2} of {indicator.ActualWidth:F2} pixels.");
+                            }
+                            AssertNoLayoutClipThrough(indicator, view);
+                            Rect inLayout = Bounds(indicator, layout);
+                            Assert.True(
+                                inLayout.Left >= -0.5 && inLayout.Top >= -0.5 &&
+                                inLayout.Right <= layout.ActualWidth + 0.5 &&
+                                inLayout.Bottom <= layout.ActualHeight + 0.5,
+                                $"The indicator spans {inLayout} inside {layout.RenderSize}.");
+                            if (Math.Abs(first.Top - last.Top) <= 0.5)
+                            {
+                                double contentSlotWidth =
+                                    Math.Max(
+                                        0,
+                                        LayoutInformation.GetLayoutSlot(indicator).Width - indicator.Margin.Left -
+                                        indicator.Margin.Right);
+                                Assert.True(
+                                    contentSlotWidth >= TextWidth(indicator),
+                                    $"The indicator received {contentSlotWidth:F2} of {TextWidth(indicator):F2} pixels.");
+                            }
+                        }
+                        else
+                        {
+                            Assert.Null(LayoutInformation.GetLayoutClip(indicator));
+                            Assert.True(
+                                indicator.ActualWidth + 1 >= TextWidth(indicator),
+                                "The breakpoint indicator is clipped.");
+                        }
+                        Point center =
+                            indicator.TranslatePoint(
+                                new Point(indicator.ActualWidth / 2, indicator.ActualHeight / 2),
+                                view);
+                        DependencyObject hit = VisualTreeHelper.HitTest(view, center)?.VisualHit;
+                        Assert.NotNull(hit);
+                        Assert.True(ReferenceEquals(hit, indicator) || indicator.IsAncestorOf(hit));
+                    }
+                    else if (layout.IsStatusWrapped)
+                    {
+                        Assert.InRange(statuses.ActualWidth, view.ActualWidth - 1, view.ActualWidth + 1);
+                    }
+                    if (gateway.IsVisible)
+                    {
+                        Assert.True(gateway.ActualWidth > 0);
+                        Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0.1, 180.5);
+                    }
+                    else
+                    {
+                        Assert.InRange(statuses.ColumnDefinitions[1].ActualWidth, 0, 0.5);
+                        Assert.InRange(
+                            statuses.ColumnDefinitions[0].ActualWidth,
+                            statuses.ActualWidth - 0.5,
+                            statuses.ActualWidth + 0.5);
+                    }
+                    if (expectedWrapped.HasValue)
+                    {
+                        Assert.Equal(expectedWrapped.Value, layout.IsStatusWrapped);
+                    }
+                }
+
+                if (scenario == "upstream")
+                {
+                    AssertLayout(width == 700 ? true : null);
+                    capture.SetGatewayConfiguration(
+                        GatewayConfiguration("http://gateway-status-with-a-much-longer-name.example.test:18080"));
+                    AssertLayout(width == 700 ? true : null);
+                }
+                else if (scenario == "direct-paused")
+                {
+                    AssertLayout();
+                    using var run = new TestRun(capture, BreakpointStage.Request);
+                    var waits = new List<Task<BreakpointWaitStatus>>
+                    {
+                        run.Pause(1),
+                    };
+                    AssertLayout();
+                    Assert.Equal(Text("BREAKPOINTS_INDICATOR_PAUSED", 1), indicator.Text);
+                    for (int number = 2; number <= BreakpointCoordinator.MaximumQueueCapacity; number++)
+                    {
+                        waits.Add(run.Pause(number));
+                    }
+                    AssertLayout();
+                    Assert.Equal(
+                        Text("BREAKPOINTS_INDICATOR_PAUSED", BreakpointCoordinator.MaximumQueueCapacity),
+                        indicator.Text);
+                    foreach (var row in
+                        BreakpointsPresenter.For(capture).Rows.Where(row => row.RequestNumber != 1).ToArray())
+                    {
+                        _ = BreakpointsPresenter.For(capture).Decide(row, resume: true);
+                    }
+                    run.Update();
+                    foreach (Task<BreakpointWaitStatus> wait in waits.Skip(1))
+                    {
+                        Assert.Equal(BreakpointWaitStatus.Resumed, WpfTestHost.Complete(wait, Patience));
+                    }
+                    Assert.Equal(1, Assert.Single(BreakpointsPresenter.For(capture).Rows).RequestNumber);
+                    AssertLayout();
+                    Assert.Equal(Text("BREAKPOINTS_INDICATOR_PAUSED", 1), indicator.Text);
+                }
+                else if (scenario == "xbox-pending")
+                {
+                    AssertLayout();
+                    capture.QueuePortChange(9001, () => { });
+                    AssertLayout(expectedWrapped: true);
+                }
+                else
+                {
+                    AssertLayout();
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ToolbarOverflow_RemainsStableAcrossWidthCrossings(bool newLook)
+        {
+            Run(window =>
+            {
+                CaptureConnectionView view = ShowCapture(window, Context(NewCapture()), newLook: newLook, width: 2000);
+                ToolBar toolbar = view.CaptureToolbar;
+                ToggleButton more = MoreActions(toolbar);
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                double naturalToolbar = toolbar.DesiredSize.Width;
+                int overflowSamples = 0;
+                int crossings = 0;
+                bool? previousOverflow = null;
+
+                void Observe(string step, bool countCrossing)
+                {
+                    WpfTestHost.Pump();
+                    bool overflow = toolbar.HasOverflowItems;
+                    if (countCrossing && previousOverflow.HasValue && previousOverflow.Value != overflow)
+                    {
+                        crossings++;
+                    }
+                    if (countCrossing)
+                    {
+                        previousOverflow = overflow;
+                    }
+                    Assert.Equal(overflow, more.IsVisible);
+                    if (overflow)
+                    {
+                        overflowSamples++;
+                        if (newLook)
+                        {
+                            Assert.True(layout.IsStatusWrapped);
+                        }
+                        Rect bounds = Bounds(more, toolbar);
+                        Assert.True(
+                            bounds.Width > 1 && bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1,
+                            $"{step}: More actions spans {bounds.Left:F1} to {bounds.Right:F1} of {toolbar.ActualWidth:F1} pixels.");
+                    }
+                    else
+                    {
+                        Assert.InRange(Math.Abs(toolbar.DesiredSize.Width - naturalToolbar), 0, 0.5);
+                    }
+                }
+
+                Assert.False(toolbar.HasOverflowItems);
+                Assert.False(more.IsVisible);
+                Assert.True(view.StartButton.Focus());
+                bool reachedOutside = false;
+                for (int step = 0; step < toolbar.Items.Count + 8; step++)
+                {
+                    Assert.NotSame(more, Keyboard.FocusedElement);
+                    DependencyObject focused = Assert.IsAssignableFrom<DependencyObject>(Keyboard.FocusedElement);
+                    if (!ReferenceEquals(focused, toolbar) && !toolbar.IsAncestorOf(focused))
+                    {
+                        reachedOutside = true;
+                        break;
+                    }
+                    Assert.True(
+                        Assert.IsAssignableFrom<UIElement>(focused).MoveFocus(
+                            new TraversalRequest(FocusNavigationDirection.Next)));
+                }
+                Assert.True(reachedOutside, "Tab did not leave the toolbar.");
+
+                for (double width = 1700; width >= 560; width -= 60)
+                {
+                    window.Width = 2000;
+                    Observe("wide before jump", countCrossing: true);
+                    window.Width = width;
+                    Observe($"jump to {width:F0}", countCrossing: true);
+                }
+
+                window.Width = 2000;
+                Observe("drag start", countCrossing: true);
+                for (double width = 1700; width >= 560; width -= 60)
+                {
+                    window.Width = width;
+                    Observe($"drag narrower to {width:F0}", countCrossing: true);
+                }
+                for (double width = 620; width <= 1700; width += 60)
+                {
+                    window.Width = width;
+                    Observe($"drag wider to {width:F0}", countCrossing: true);
+                }
+                window.Width = 2000;
+                Observe("final wide", countCrossing: true);
+
+                Assert.True(overflowSamples > 0, "The sweep did not cross into overflow.");
+                Assert.True(crossings >= 4, $"The sweeps crossed the overflow threshold {crossings} times.");
+            });
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void ToolbarOverflow_SeparatorsStayBetweenRenderedActions(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: newLook, width: 2000);
+                ToolBar toolbar = view.CaptureToolbar;
+                ToggleButton more = MoreActions(toolbar);
+                var overflowCounts = new HashSet<int>();
+                var suppressed = new HashSet<Separator>();
+                var restored = new HashSet<Separator>();
+                Dictionary<Separator, Visibility> separatorVisibility =
+                    toolbar.Items.OfType<Separator>().ToDictionary(
+                            separator => separator,
+                            separator => separator.Visibility);
+
+                void Inspect(double width)
+                {
+                    window.Width = width;
+                    PumpToolbarOverflow($"resizing the {newLook} look to {width:F0}px");
+                    foreach ((Separator separator, Visibility visibility) in separatorVisibility)
+                    {
+                        Assert.Equal(visibility, separator.Visibility);
+                    }
+                    Assert.Equal(toolbar.HasOverflowItems, more.IsVisible);
+                    toolbar.IsOverflowOpen = toolbar.HasOverflowItems;
+                    PumpToolbarOverflow($"opening More at {width:F0}px");
+                    try
+                    {
+                        FrameworkElement[] strip = RenderedToolbarItems(toolbar, overflow: false);
+                        FrameworkElement[] overflow = RenderedToolbarItems(toolbar, overflow: true);
+                        AssertToolbarSeparatorGroups(strip, "strip", width);
+                        AssertOverflowActions(overflow, toolbar.HasOverflowItems, width);
+                        foreach (Separator separator in
+                            toolbar.Items.OfType<Separator>().Where(
+                                    separator => separator.Visibility == Visibility.Visible && separator.IsVisible))
+                        {
+                            if (AssertSeparatorAutomation(separator))
+                            {
+                                suppressed.Add(separator);
+                            }
+                            else if (suppressed.Contains(separator))
+                            {
+                                restored.Add(separator);
+                            }
+                        }
+                        overflowCounts.Add(overflow.Count(item => item is not Separator));
+                    }
+                    finally
+                    {
+                        toolbar.IsOverflowOpen = false;
+                        PumpToolbarOverflow($"closing More at {width:F0}px");
+                    }
+                }
+
+                for (double width = 2000; width >= 560; width -= 20)
+                {
+                    Inspect(width);
+                }
+                Inspect(2000);
+
+                Assert.Contains(0, overflowCounts);
+                int maximum = overflowCounts.Max();
+                Assert.True(maximum > 0, "No actions moved into More.");
+                Assert.Equal(Enumerable.Range(0, maximum + 1), overflowCounts.OrderBy(count => count));
+                Assert.NotEmpty(suppressed);
+                Assert.True(suppressed.Overlaps(restored), "No suppressed separator returned to normal.");
+            });
+        }
+
+        [Fact]
+        public void ToolbarOverflow_KeepsFirstInternalSeparatorAndSuppressesOtherRuns()
+        {
+            Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var leadingFirst = new Separator();
+                var leadingSecond = new Separator();
+                var internalFirst = new Separator();
+                var internalSecond = new Separator();
+                var trailing = new Separator();
+                var toolbar = new ToolBar
+                {
+                    Width = 800,
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                };
+                toolbar.Items.Add(leadingFirst);
+                toolbar.Items.Add(leadingSecond);
+                toolbar.Items.Add(new Button
+                {
+                    Content = "A",
+                    Width = 100,
+                });
+                toolbar.Items.Add(internalFirst);
+                toolbar.Items.Add(internalSecond);
+                toolbar.Items.Add(new Button
+                {
+                    Content = "B",
+                    Width = 100,
+                });
+                toolbar.Items.Add(trailing);
+                WpfTestHost.Show(window, toolbar);
+                WpfTestHost.Pump();
+
+                Assert.False(ToolbarOverflow.GetIsOrphanSeparator(internalFirst));
+                Assert.Equal(1, internalFirst.Opacity);
+                foreach (Separator separator in
+                    new[]
+                    {
+                        leadingFirst,
+                        leadingSecond,
+                        internalSecond,
+                        trailing,
+                    })
+                {
+                    Assert.True(ToolbarOverflow.GetIsOrphanSeparator(separator));
+                    Assert.Equal(0, separator.Opacity);
+                }
+                Assert.All(toolbar.Items.OfType<Separator>(), separator =>
+                {
+                    Assert.Equal(Visibility.Visible, separator.Visibility);
+                    Assert.True(separator.ActualWidth > 0);
+                });
+            });
+        }
+
+        [Fact]
+        public void ToolbarOverflow_UnloadRestoresAndRemountRecomputesSeparator()
+        {
+            Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var separator = new Separator();
+                var toolbar = new ToolBar();
+                toolbar.Resources = Look(newLook: true);
+                ToolbarOverflow.SetSuppressOrphanSeparators(toolbar, true);
+                toolbar.Items.Add(new Button
+                {
+                    Content = "A",
+                });
+                toolbar.Items.Add(separator);
+                var host = new Border
+                {
+                    Child = toolbar,
+                };
+                WpfTestHost.Show(window, host);
+                WpfTestHost.Pump();
+
+                Assert.True(toolbar.IsLoaded);
+                Assert.True(ToolbarOverflow.GetIsOrphanSeparator(separator));
+                Assert.Equal(0, separator.Opacity);
+                Assert.Equal(IsOffscreenBehavior.Offscreen, AutomationProperties.GetIsOffscreenBehavior(separator));
+
+                host.Child = null;
+                WpfTestHost.Pump();
+                Assert.False(toolbar.IsLoaded);
+                Assert.False(ToolbarOverflow.GetIsOrphanSeparator(separator));
+                Assert.Equal(1, separator.Opacity);
+                Assert.Equal(IsOffscreenBehavior.Default, AutomationProperties.GetIsOffscreenBehavior(separator));
+
+                host.Child = toolbar;
+                WpfTestHost.Pump();
+                Assert.True(toolbar.IsLoaded);
+                Assert.True(ToolbarOverflow.GetIsOrphanSeparator(separator));
+                Assert.Equal(0, separator.Opacity);
+                Assert.Equal(IsOffscreenBehavior.Offscreen, AutomationProperties.GetIsOffscreenBehavior(separator));
+            });
+        }
+
+        [Fact]
+        public void ToolbarOverflow_StaleUnloadedEventKeepsTracking()
+        {
+            Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                var separator = new Separator();
+                var following = new Button
+                {
+                    Content = "B",
+                };
+                var toolbar = new ToolBar();
+                toolbar.Items.Add(new Button
+                {
+                    Content = "A",
+                });
+                toolbar.Items.Add(separator);
+                toolbar.Items.Add(following);
+                WpfTestHost.Show(window, toolbar);
+                WpfTestHost.Pump();
+                Assert.True(toolbar.IsLoaded);
+                Assert.False(ToolbarOverflow.GetIsOrphanSeparator(separator));
+
+                toolbar.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent, toolbar));
+                Assert.True(toolbar.IsLoaded);
+                following.Visibility = Visibility.Collapsed;
+                WpfTestHost.Pump();
+
+                Assert.True(ToolbarOverflow.GetIsOrphanSeparator(separator));
+                Assert.Equal(0, separator.Opacity);
+                Assert.Equal(IsOffscreenBehavior.Offscreen, AutomationProperties.GetIsOffscreenBehavior(separator));
+            });
+        }
+
+        [Fact]
+        public void ToolbarOverflow_SeparatorsStayGroupedAfterLookReordering()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: true, width: 820);
+                ToolBar toolbar = view.CaptureToolbar;
+
+                void AssertLook(bool newLook, double width)
+                {
+                    LookState.Current.IsNewLook = newLook;
+                    ResourceDictionary look = ThemeManager.CreateLook(newLook);
+                    ThemeManager.LoadTheme(look, "Light", newLook, highContrast: false);
+                    window.Resources = look;
+                    window.UseLayoutRounding = newLook;
+                    window.Width = width;
+                    PumpToolbarOverflow($"switching to the {newLook} look at {width:F0}px");
+                    PumpToolbarOverflow($"settling the {newLook} look at {width:F0}px");
+                    ToggleButton more = MoreActions(toolbar);
+                    Assert.True(toolbar.HasOverflowItems);
+                    Assert.True(more.IsVisible);
+                    toolbar.IsOverflowOpen = true;
+                    PumpToolbarOverflow($"opening More after switching to the {newLook} look");
+                    try
+                    {
+                        AssertToolbarSeparatorGroups(RenderedToolbarItems(toolbar, overflow: false), "strip", width);
+                        AssertOverflowActions(
+                            RenderedToolbarItems(toolbar, overflow: true),
+                            toolbar.HasOverflowItems,
+                            width);
+                        foreach (Separator separator in
+                            toolbar.Items.OfType<Separator>().Where(
+                                    separator => separator.Visibility == Visibility.Visible && separator.IsVisible))
+                        {
+                            _ = AssertSeparatorAutomation(separator);
+                        }
+                    }
+                    finally
+                    {
+                        toolbar.IsOverflowOpen = false;
+                        PumpToolbarOverflow($"closing More after switching to the {newLook} look");
+                    }
+                }
+
+                AssertLook(newLook: true, width: 820);
+                AssertLook(newLook: false, width: 1740);
+                AssertLook(newLook: true, width: 820);
+            });
+        }
+
+        [Fact]
+        public void NewLookToolbarOverflow_ResizeConvergesAndRestoresFullWidthState()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: true, width: 2000);
+
+                string AtWidth(double width)
+                {
+                    int updates = 0;
+                    EventHandler handler = (_, _) => updates++;
+                    view.LayoutUpdated += handler;
+                    try
+                    {
+                        window.Width = width;
+                        PumpToolbarOverflow($"resizing the convergence case to {width:F0}px");
+                        Assert.InRange(updates, 0, 16);
+                        string first = ToolbarLayoutState(view);
+                        int beforeSecond = updates;
+                        window.UpdateLayout();
+                        Assert.InRange(updates - beforeSecond, 0, 1);
+                        Assert.Equal(first, ToolbarLayoutState(view));
+                        return first;
+                    }
+                    finally
+                    {
+                        view.LayoutUpdated -= handler;
+                    }
+                }
+
+                string initial = AtWidth(2000);
+                for (double width = 1980; width >= 560; width -= 20)
+                {
+                    _ = AtWidth(width);
+                }
+                for (double width = 580; width <= 2000; width += 20)
+                {
+                    _ = AtWidth(width);
+                }
+                Assert.Equal(initial, AtWidth(2000));
+            });
+        }
+
+        [Fact]
+        public void NewLookToolbarOverflowWrapsStatusesWhenMeasuredWidthsFit()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture(DeviceType.XboxConsole);
+                capture.Port = 9000;
+                CaptureConnectionView view =
+                    ShowCapture(window, Context(capture, type: DeviceType.XboxConsole), newLook: true, width: 2000);
+                var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+                var statuses = (Grid)view.FindName("ToolbarStatusGroup");
+                TextBlock indicator = view.BreakpointStatus;
+                ToolBar toolbar = view.CaptureToolbar;
+                double chrome = window.ActualWidth - layout.ActualWidth;
+                double naturalToolbarWidth = toolbar.DesiredSize.Width;
+                double statusExtent = DevicePixelExtent(statuses.DesiredSize.Width, statuses);
+                Assert.Equal(Visibility.Collapsed, indicator.Visibility);
+                double spareWidth = 2 / VisualTreeHelper.GetDpi(layout).DpiScaleX;
+                window.Width = naturalToolbarWidth + statusExtent + chrome + 4;
+                WpfTestHost.Pump();
+                Assert.False(toolbar.HasOverflowItems);
+                Assert.False(layout.IsStatusWrapped);
+
+                capture.QueuePortChange(9001, () => { });
+                WpfTestHost.Pump();
+
+                Assert.True(view.DiscardPortButton.IsVisible);
+                bool foundOtherwiseFittingOverflow = false;
+                for (double extra = 4; extra <= 240; extra += 4)
+                {
+                    window.Width = naturalToolbarWidth + statusExtent + chrome + extra;
+                    WpfTestHost.Pump();
+                    if (toolbar.HasOverflowItems &&
+                        toolbar.DesiredSize.Width + statusExtent <= layout.ActualWidth - spareWidth)
+                    {
+                        foundOtherwiseFittingOverflow = true;
+                        Assert.True(layout.IsStatusWrapped);
+                        break;
+                    }
+                }
+                Assert.True(
+                    foundOtherwiseFittingOverflow,
+                    "No overflow width had a measured toolbar and statuses that otherwise fit.");
+            });
+        }
+
+        [Fact]
+        public void ToolbarStatusPanel_TracksEqualWidthOverflowInBothDirections()
+        {
+            Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                (ToolBar toolbar, Button toggle) = EqualWidthToolbar();
+                (ToolbarStatusPanel panel, TextBlock status) = EqualWidthStatusPanel(toolbar);
+                WpfTestHost.Show(window, panel);
+                WpfTestHost.Pump();
+                double toolbarWidth = SizeEqualWidthStatusPanel(panel, toolbar, status, toggle);
+
+                Assert.False(toolbar.HasOverflowItems);
+                Assert.False(panel.IsStatusWrapped);
+
+                toggle.Visibility = Visibility.Visible;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.Equal(toolbarWidth, toolbar.DesiredSize.Width);
+                Assert.True(toolbar.HasOverflowItems);
+                Assert.True(panel.IsStatusWrapped);
+
+                toggle.Visibility = Visibility.Collapsed;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.Equal(toolbarWidth, toolbar.DesiredSize.Width);
+                Assert.False(toolbar.HasOverflowItems);
+                Assert.False(panel.IsStatusWrapped);
+            });
+        }
+
+        [Fact]
+        public void ToolbarStatusPanel_RebindsWhenToolbarIsReplaced()
+        {
+            Run(window =>
+            {
+                window.Resources = Look(newLook: true);
+                (ToolBar oldToolbar, Button oldToggle) = EqualWidthToolbar();
+                (ToolBar newToolbar, Button newToggle) = EqualWidthToolbar();
+                (ToolbarStatusPanel panel, TextBlock status) = EqualWidthStatusPanel(oldToolbar);
+                var oldHost = new Border
+                {
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                };
+                var root = new StackPanel();
+                root.Children.Add(panel);
+                root.Children.Add(oldHost);
+                WpfTestHost.Show(window, root);
+                WpfTestHost.Pump();
+
+                panel.Children.RemoveAt(0);
+                panel.Children.Insert(0, newToolbar);
+                Assert.Equal(3, panel.Children.Count);
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                double toolbarWidth = SizeEqualWidthStatusPanel(panel, newToolbar, status, newToggle);
+                Assert.False(newToolbar.HasOverflowItems);
+                Assert.False(panel.IsStatusWrapped);
+
+                oldHost.Child = oldToolbar;
+                WpfTestHost.Pump();
+                double oldToolbarWidth = oldToolbar.DesiredSize.Width;
+                const double oldToolbarHeadroom = 8;
+                Assert.True(oldToolbarHeadroom < oldToggle.Width);
+                oldHost.Width = oldToolbarWidth + oldToolbarHeadroom;
+                WpfTestHost.Pump();
+                Assert.False(oldToolbar.HasOverflowItems);
+                oldToggle.Visibility = Visibility.Visible;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.True(oldToolbar.HasOverflowItems);
+                Assert.Equal(oldToolbarWidth, oldToolbar.DesiredSize.Width);
+                Assert.False(newToolbar.HasOverflowItems);
+                Assert.False(panel.IsStatusWrapped);
+
+                newToggle.Visibility = Visibility.Visible;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.Equal(toolbarWidth, newToolbar.DesiredSize.Width);
+                Assert.True(newToolbar.HasOverflowItems);
+                Assert.True(panel.IsStatusWrapped);
+
+                newToggle.Visibility = Visibility.Collapsed;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.Equal(toolbarWidth, newToolbar.DesiredSize.Width);
+                Assert.False(newToolbar.HasOverflowItems);
+                Assert.False(panel.IsStatusWrapped);
+            });
+        }
+
         // At 1280 px, actions that don't fit move to More actions rather than vanish (a PC capture arming breakpoints, an
         // Xbox capture's console actions); with room they return and the button hides.
         [Theory]
@@ -590,13 +1591,10 @@ namespace XMAT.Tests.Proxy
         {
             Run(window =>
             {
-                var capture = NewCapture();
-                TestCaptureContext context = Context(capture);
-                if (xbox)
-                {
-                    context = new TestCaptureContext(capture, "Breakpoints test", false, DeviceType.XboxConsole);
-                }
-                else
+                DeviceType type = xbox ? DeviceType.XboxConsole : DeviceType.GenericProxyDevice;
+                var capture = NewCapture(type);
+                TestCaptureContext context = Context(capture, type: type);
+                if (!xbox)
                 {
                     capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
                 }
@@ -726,6 +1724,249 @@ namespace XMAT.Tests.Proxy
                     toolbar.IsOverflowOpen = false;
                     WpfTestHost.Pump();
                 }
+            });
+        }
+
+        [Fact]
+        public void OriginalLookOverflowKeepsMenuAndFocusWhenIndicatorChanges()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: false, width: 1280);
+                ToolBar toolbar = view.CaptureToolbar;
+                ToggleButton more = MoreActions(toolbar);
+                for (double width = window.Width;
+                    !ToolBar.GetIsOverflowItem(view.ToolbarAutoScroll) && width > 400;
+                    width -= 20)
+                {
+                    window.Width = width - 20;
+                    WpfTestHost.Pump();
+                }
+                Assert.True(ToolBar.GetIsOverflowItem(view.ToolbarAutoScroll));
+                toolbar.IsOverflowOpen = true;
+                WpfTestHost.Pump();
+                Assert.True(view.ToolbarAutoScrollButton.Focus());
+
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                _ = run.Pause(1);
+                WpfTestHost.Pump();
+
+                Assert.True(toolbar.IsOverflowOpen);
+                Assert.True(view.ToolbarAutoScrollButton.IsKeyboardFocused);
+                Assert.True(more.IsVisible);
+                Rect bounds = Bounds(more, toolbar);
+                Assert.True(bounds.Left >= 0 && bounds.Right <= toolbar.ActualWidth + 1);
+            });
+        }
+
+        [Fact]
+        public void NewLookToolbar_OverflowKeepsEveryActionAccessible()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture(DeviceType.XboxConsole);
+                capture.Port = 9000;
+                capture.QueuePortChange(9001, () => { });
+                capture.SetGatewayConfiguration(GatewayConfiguration("http://127.0.0.1:18080"));
+                Assert.True(capture.Shaping.Apply(NetworkShapingProfile.Preset("avg")));
+                CaptureConnectionView view =
+                    ShowCapture(
+                        window,
+                        Context(capture, type: DeviceType.XboxConsole),
+                        newLook: true,
+                        width: 700,
+                        textScale: 2.25);
+                ToolBar toolbar = view.CaptureToolbar;
+                ToggleButton more = MoreActions(toolbar);
+
+                Assert.True(toolbar.HasOverflowItems);
+                Assert.True(more.IsVisible);
+                Rect moreBounds = Bounds(more, toolbar);
+                Assert.True(
+                    moreBounds.Left >= 0 && moreBounds.Right <= toolbar.ActualWidth + 1,
+                    "The More actions button is outside the toolbar.");
+                Assert.True(ToolBar.GetIsOverflowItem(view.GatewayButton));
+
+                toolbar.IsOverflowOpen = true;
+                WpfTestHost.Pump();
+                ButtonBase[] overflowed =
+                    toolbar.Items.OfType<ButtonBase>().Where(ToolBar.GetIsOverflowItem).Where(
+                            action => action.Visibility == Visibility.Visible)
+                        .ToArray();
+                Assert.NotEmpty(overflowed);
+                Assert.All(overflowed, action =>
+                {
+                    Assert.True(action.IsVisible);
+                });
+                Assert.True(view.GatewayButton.IsVisible);
+                Assert.True(view.GatewayButton.IsEnabled);
+                Assert.True(view.GatewayButton.IsHitTestVisible);
+                Assert.NotNull(
+                    view.GatewayButton.InputHitTest(
+                        new Point(view.GatewayButton.ActualWidth / 2, view.GatewayButton.ActualHeight / 2)));
+                AutomationPeer gatewayPeer = UIElementAutomationPeer.CreatePeerForElement(view.GatewayButton);
+                Assert.NotNull(gatewayPeer);
+                Assert.IsAssignableFrom<IInvokeProvider>(gatewayPeer.GetPattern(PatternInterface.Invoke));
+                toolbar.IsOverflowOpen = false;
+                WpfTestHost.Pump();
+
+                ButtonBase lastMain =
+                    toolbar.Items.OfType<ButtonBase>().Where(
+                            action => action.IsVisible && !ToolBar.GetIsOverflowItem(action))
+                        .Last();
+                Assert.True(lastMain.Focus());
+                Assert.True(lastMain.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+                Assert.True(more.IsKeyboardFocused);
+                Assert.True(more.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+                UIElement afterToolbar = Assert.IsAssignableFrom<UIElement>(Keyboard.FocusedElement);
+                Assert.False(
+                    toolbar.IsAncestorOf(afterToolbar),
+                    $"Tab from More actions stayed inside the toolbar on {afterToolbar}.");
+                Assert.True(afterToolbar.MoveFocus(new TraversalRequest(FocusNavigationDirection.Previous)));
+                Assert.True(
+                    more.IsKeyboardFocused,
+                    $"Shift+Tab from {afterToolbar} goes to {Keyboard.FocusedElement}.");
+
+                InputDevice used = WpfTestHost.UseLast(Keyboard.PrimaryDevice);
+                try
+                {
+                    Press(more, Key.Enter);
+                    WpfTestHost.Pump();
+                    Assert.True(toolbar.IsOverflowOpen);
+                    ButtonBase focused = Assert.IsAssignableFrom<ButtonBase>(Keyboard.FocusedElement);
+                    Assert.Same(overflowed[0], focused);
+                    Press(focused, Key.Escape);
+                    WpfTestHost.Pump();
+                    Assert.False(toolbar.IsOverflowOpen);
+                    Assert.True(more.IsKeyboardFocused);
+
+                    Press(more, Key.Space);
+                    Release(more, Key.Space);
+                    WpfTestHost.Pump();
+                    Assert.True(toolbar.IsOverflowOpen);
+                    Assert.Same(overflowed[0], Assert.IsAssignableFrom<ButtonBase>(Keyboard.FocusedElement));
+                }
+                finally
+                {
+                    WpfTestHost.UseLast(used);
+                    toolbar.IsOverflowOpen = false;
+                    WpfTestHost.Pump();
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void GatewayToolbarShowsItsStateAccessiblyInBothLooks(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.SetGatewayConfiguration(GatewayConfiguration("https://gateway.example.test:8443"));
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook);
+                ToolBar toolbar = view.CaptureToolbar;
+                string status = capture.GatewayStatusText;
+
+                Assert.Equal(newLook, view.GatewayStatus.IsVisible);
+                Assert.Contains(status, Assert.IsType<string>(view.GatewayButton.ToolTip), StringComparison.Ordinal);
+                Assert.Contains(status, AutomationProperties.GetHelpText(view.GatewayButton), StringComparison.Ordinal);
+                Assert.True(ToolTipService.GetShowOnDisabled(view.GatewayButton));
+                Assert.Equal(OverflowMode.AsNeeded, ToolBar.GetOverflowMode(view.GatewayButton));
+                Assert.Equal(toolbar.Items.IndexOf(view.ShapingButton) + 1, toolbar.Items.IndexOf(view.GatewayButton));
+
+                try
+                {
+                    capture.IsRunning = true;
+                    CommandManager.InvalidateRequerySuggested();
+                    WpfTestHost.Pump();
+                    Assert.False(view.GatewayButton.IsEnabled);
+                    Assert.Contains(
+                        status,
+                        Assert.IsType<string>(view.GatewayButton.ToolTip),
+                        StringComparison.Ordinal);
+                    Assert.Contains(
+                        status,
+                        AutomationProperties.GetHelpText(view.GatewayButton),
+                        StringComparison.Ordinal);
+                }
+                finally
+                {
+                    capture.IsRunning = false;
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void GatewayToolbarUsesAsNeededOverflowAndKeyboard(bool newLook)
+        {
+            Run(window =>
+            {
+                CaptureConnectionView view = ShowCapture(window, Context(NewCapture()), newLook);
+                ToolBar toolbar = view.CaptureToolbar;
+                if (newLook)
+                {
+                    Assert.False(ToolBar.GetIsOverflowItem(view.GatewayButton));
+                    Assert.True(view.GatewayButton.IsVisible);
+                    Assert.True(view.ShapingButton.Focus());
+                    Assert.True(view.ShapingButton.MoveFocus(new TraversalRequest(FocusNavigationDirection.Next)));
+                    Assert.True(view.GatewayButton.IsKeyboardFocused);
+                    return;
+                }
+
+                ToggleButton more = MoreActions(toolbar);
+
+                for (double width = 1280; !ToolBar.GetIsOverflowItem(view.GatewayButton) && width > 400; width -= 40)
+                {
+                    window.Width = width;
+                    WpfTestHost.Pump();
+                }
+
+                Assert.True(
+                    ToolBar.GetIsOverflowItem(view.GatewayButton),
+                    "Upstream gateway did not move to More actions.");
+                Assert.True(more.IsVisible);
+                try
+                {
+                    toolbar.IsOverflowOpen = true;
+                    WpfTestHost.Pump();
+                    Assert.True(view.GatewayButton.IsVisible);
+                    Assert.True(view.GatewayButton.Focus());
+                    Assert.True(view.GatewayButton.IsKeyboardFocused);
+                }
+                finally
+                {
+                    toolbar.IsOverflowOpen = false;
+                    WpfTestHost.Pump();
+                }
+
+                window.Width = 1920;
+                WpfTestHost.Pump();
+                WpfTestHost.Pump();
+                Assert.False(ToolBar.GetIsOverflowItem(view.GatewayButton));
+            });
+        }
+
+        [Fact]
+        public void NewLookGatewayStatusTrimsBeforeActionsOverflow()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.SetGatewayConfiguration(
+                    GatewayConfiguration(
+                        "https://" + new string('a', 50) + "." + new string('b', 50) + ".example.test:8443"));
+                CaptureConnectionView view = ShowCapture(window, Context(capture), newLook: true, width: 1280);
+                TextBlock status = view.GatewayStatus;
+
+                Assert.True(status.IsVisible);
+                Assert.Equal(TextTrimming.CharacterEllipsis, status.TextTrimming);
+                Assert.False(view.CaptureToolbar.HasOverflowItems);
+                Assert.True(status.ActualWidth + 1 < TextWidth(status), "The gateway status did not trim.");
             });
         }
 
@@ -900,8 +2141,227 @@ namespace XMAT.Tests.Proxy
                 $"{bounds.Bottom:F1} of {holder.ActualHeight:F1} in {holder.GetType().Name} {holder.Name}.");
         }
 
+        private static FrameworkElement[] RenderedToolbarItems(ToolBar toolbar, bool overflow) =>
+            toolbar.Items.OfType<FrameworkElement>().Where(
+                    item =>
+                        item.Visibility == Visibility.Visible && ToolBar.GetIsOverflowItem(item) == overflow &&
+                        item.IsVisible &&
+                        item.Opacity > 0 &&
+                        (item.ActualWidth > 0 || item.ActualHeight > 0))
+                .ToArray();
+
+        private static void AssertToolbarSeparatorGroups(
+            IReadOnlyList<FrameworkElement> items,
+            string container,
+            double width)
+        {
+            for (int index = 0; index < items.Count; index++)
+            {
+                if (items[index] is not Separator)
+                {
+                    continue;
+                }
+                Assert.True(
+                    index > 0 && index < items.Count - 1,
+                    $"{container} at {width:F0}px has a separator at its edge.");
+                Assert.IsNotType<Separator>(items[index - 1]);
+                Assert.IsNotType<Separator>(items[index + 1]);
+            }
+        }
+
+        private static void AssertOverflowActions(IReadOnlyList<FrameworkElement> items, bool hasOverflow, double width)
+        {
+            if (hasOverflow)
+            {
+                Assert.NotEmpty(items);
+            }
+            foreach (FrameworkElement item in items)
+            {
+                Assert.IsNotType<Separator>(item);
+                Assert.True(item.IsVisible);
+                ButtonBase action = item as ButtonBase ?? Assert.Single(Descendants(item).OfType<ButtonBase>());
+                Assert.True(action.IsVisible);
+                AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(action);
+                Assert.NotNull(peer);
+                Assert.True(
+                    peer.GetPattern(PatternInterface.Invoke) is IInvokeProvider ||
+                    peer.GetPattern(PatternInterface.Toggle) is IToggleProvider,
+                    $"{action.Name} in More at {width:F0}px has no invoke or toggle pattern.");
+            }
+        }
+
+        private static bool AssertSeparatorAutomation(Separator separator)
+        {
+            AutomationPeer peer = UIElementAutomationPeer.CreatePeerForElement(separator);
+            Assert.NotNull(peer);
+            bool suppressed = separator.Opacity == 0;
+            if (suppressed)
+            {
+                Assert.False(separator.IsHitTestVisible);
+                Assert.Equal(IsOffscreenBehavior.Offscreen, AutomationProperties.GetIsOffscreenBehavior(separator));
+                Assert.False(peer.IsContentElement());
+                Assert.True(peer.IsOffscreen());
+            }
+            else
+            {
+                Assert.Equal(1, separator.Opacity);
+                Assert.True(separator.IsHitTestVisible);
+                Assert.Equal(IsOffscreenBehavior.Default, AutomationProperties.GetIsOffscreenBehavior(separator));
+                Assert.False(peer.IsContentElement());
+                Assert.False(peer.IsOffscreen());
+            }
+            return suppressed;
+        }
+
+        private static void PumpToolbarOverflow(string operation)
+        {
+            Dispatcher dispatcher = Dispatcher.CurrentDispatcher;
+            var frame = new DispatcherFrame();
+            bool timedOut = false;
+            var timer = new DispatcherTimer(DispatcherPriority.Send, dispatcher)
+            {
+                Interval = TimeSpan.FromSeconds(2),
+            };
+            EventHandler timeout = (_, _) =>
+            {
+                timedOut = true;
+                frame.Continue = false;
+            };
+            timer.Tick += timeout;
+            DispatcherOperation idle =
+                dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => frame.Continue = false));
+            timer.Start();
+            try
+            {
+                Dispatcher.PushFrame(frame);
+            }
+            finally
+            {
+                timer.Stop();
+                timer.Tick -= timeout;
+                if (idle.Status == DispatcherOperationStatus.Pending)
+                {
+                    idle.Abort();
+                }
+            }
+            Assert.False(
+                timedOut,
+                $"Toolbar overflow did not reach dispatcher idle within two seconds while {operation}.");
+        }
+
+        private static string ToolbarLayoutState(CaptureConnectionView view)
+        {
+            ToolBar toolbar = view.CaptureToolbar;
+            ToggleButton more = MoreActions(toolbar);
+            var layout = (ToolbarStatusPanel)view.FindName("ToolbarStatusLayout");
+            Rect moreBounds = Bounds(more, toolbar);
+            string items =
+                string.Join(
+                    "|",
+                    toolbar.Items.OfType<FrameworkElement>().Select(
+                            (item, index) =>
+                                string.Join(
+                                    ",",
+                                    index,
+                                    item.GetType().Name,
+                                    item.Visibility,
+                                    ToolBar.GetIsOverflowItem(item),
+                                    item.IsVisible,
+                                    LayoutNumber(item.Opacity),
+                                    LayoutNumber(item.DesiredSize.Width),
+                                    LayoutNumber(item.ActualWidth))));
+            return string.Join(
+                ";",
+                toolbar.HasOverflowItems,
+                more.IsVisible,
+                layout.IsStatusWrapped,
+                LayoutNumber(toolbar.DesiredSize.Width),
+                LayoutNumber(toolbar.ActualWidth),
+                LayoutNumber(moreBounds.Left),
+                LayoutNumber(moreBounds.Right),
+                items);
+        }
+
+        private static string LayoutNumber(double value) => value.ToString("R", CultureInfo.InvariantCulture);
+
+        private static (ToolBar Toolbar, Button Toggle) EqualWidthToolbar()
+        {
+            var toolbar = new ToolBar();
+            toolbar.Items.Add(new Button
+            {
+                Content = "A",
+                Width = 100,
+            });
+            var toggle = new Button
+            {
+                Content = "B",
+                Width = 100,
+                Visibility = Visibility.Collapsed,
+            };
+            toolbar.Items.Add(toggle);
+            toolbar.Items.Add(new Button
+            {
+                Content = "C",
+                Width = 100,
+            });
+            return (toolbar, toggle);
+        }
+
+        private static (ToolbarStatusPanel Panel, TextBlock Status) EqualWidthStatusPanel(ToolBar toolbar)
+        {
+            var status = new TextBlock
+            {
+                Text = "s",
+                Width = 20,
+            };
+            var panel = new ToolbarStatusPanel
+            {
+                CanWrap = true,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            panel.Children.Add(toolbar);
+            panel.Children.Add(status);
+            panel.Children.Add(new TextBlock
+            {
+                Text = "i",
+                Visibility = Visibility.Collapsed,
+            });
+            return (panel, status);
+        }
+
+        private static double SizeEqualWidthStatusPanel(
+            ToolbarStatusPanel panel,
+            ToolBar toolbar,
+            FrameworkElement status,
+            Button toggle)
+        {
+            const double headroom = 8;
+            double statusExtent = DevicePixelExtent(status.DesiredSize.Width, status);
+            Assert.True(statusExtent + headroom < toggle.Width);
+            double toolbarWidth = toolbar.DesiredSize.Width;
+            panel.Width = toolbarWidth + statusExtent + headroom;
+            WpfTestHost.Pump();
+            Assert.Equal(toolbarWidth, toolbar.DesiredSize.Width);
+            return toolbarWidth;
+        }
+
         private static ToggleButton MoreActions(ToolBar toolbar) =>
             Assert.IsType<ToggleButton>(toolbar.Template.FindName("OverflowButton", toolbar));
+
+        private static UpstreamGatewayConfiguration
+            GatewayConfiguration(string endpoint)
+        {
+            Assert.True(
+                UpstreamGatewayConfiguration.TryCreate(
+                    endpoint,
+                    GatewayAuthenticationKind.None,
+                    null,
+                    15,
+                    out UpstreamGatewayConfiguration configuration,
+                    out GatewayConfigurationFailure failure),
+                failure.ToString());
+            return configuration;
+        }
 
         // With the look, theme, text size and spacing given, and the main window's background, text color and font size.
         private static CaptureConnectionView ShowCapture(
@@ -950,8 +2410,10 @@ namespace XMAT.Tests.Proxy
             Assert.Equal(new[] { 0, 0, 0, 0 }, Handlers(hidden));
         }
 
-        private static TestCaptureContext Context(WebServiceDeviceCaptureController capture, bool readOnly = false) =>
-            new(capture, "Breakpoints test", readOnly, DeviceType.GenericProxyDevice);
+        private static TestCaptureContext Context(
+            WebServiceDeviceCaptureController capture,
+            bool readOnly = false,
+            DeviceType type = DeviceType.GenericProxyDevice) => new(capture, "Breakpoints test", readOnly, type);
 
         private static ProxyConnectionModel[] AddRows(
             WebServiceDeviceCaptureController capture, Guid source, params (int Number, long RowId, string Status)[] rows) =>
@@ -980,6 +2442,31 @@ namespace XMAT.Tests.Proxy
         private static Rect Bounds(UIElement element, Visual ancestor) =>
             element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));
 
+        private static void AssertFiniteCharacterRect(Rect character, string position)
+        {
+            Assert.False(character.IsEmpty, $"The {position} character rectangle is empty.");
+            Assert.True(
+                double.IsFinite(character.X) && double.IsFinite(character.Y) && double.IsFinite(character.Width) &&
+                double.IsFinite(character.Height),
+                $"The {position} character rectangle is not finite: {character}.");
+        }
+
+        private static void AssertNoLayoutClipThrough(FrameworkElement element, FrameworkElement ancestor)
+        {
+            for (DependencyObject current = element; current != null; current = VisualTreeHelper.GetParent(current))
+            {
+                if (current is FrameworkElement framework)
+                {
+                    Assert.Null(LayoutInformation.GetLayoutClip(framework));
+                }
+                if (ReferenceEquals(current, ancestor))
+                {
+                    return;
+                }
+            }
+            Assert.Fail($"{ancestor.Name} is not an ancestor of {element.Name}.");
+        }
+
         private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)
         {
             for (int index = 0; index < VisualTreeHelper.GetChildrenCount(parent); index++)
@@ -993,9 +2480,52 @@ namespace XMAT.Tests.Proxy
             }
         }
 
-        private static double TextWidth(TextBlock text) =>
+        private static double DevicePixelExtent(double width, UIElement visual)
+        {
+            if (width <= 0 || visual.Visibility == Visibility.Collapsed)
+            {
+                return 0;
+            }
+            double scale = VisualTreeHelper.GetDpi(visual).DpiScaleX;
+            return (Math.Floor(width * scale) + 1) / scale;
+        }
+
+        private static double FontSizeWithDeviceFraction(
+            TextBlock text,
+            double minimumFraction,
+            double maximumFraction,
+            double maximumAdjustment)
+        {
+            double scale = VisualTreeHelper.GetDpi(text).DpiScaleX;
+            bool Matches(double fontSize)
+            {
+                double extent = (TextWidth(text, fontSize) + text.Margin.Left + text.Margin.Right) * scale;
+                double fraction = extent - Math.Floor(extent);
+                return fraction >= minimumFraction && fraction <= maximumFraction;
+            }
+
+            for (int step = 0; step <= 100; step++)
+            {
+                double adjustment = maximumAdjustment * step / 100;
+                double smaller = text.FontSize - adjustment;
+                if (smaller > 0 && Matches(smaller))
+                {
+                    return smaller;
+                }
+                double larger = text.FontSize + adjustment;
+                if (step != 0 && Matches(larger))
+                {
+                    return larger;
+                }
+            }
+            return double.NaN;
+        }
+
+        private static double TextWidth(TextBlock text) => TextWidth(text, text.FontSize);
+
+        private static double TextWidth(TextBlock text, double fontSize) =>
             new FormattedText(text.Text, CultureInfo.CurrentUICulture, text.FlowDirection,
-                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch), text.FontSize, Brushes.Black,
+                new Typeface(text.FontFamily, text.FontStyle, text.FontWeight, text.FontStretch), fontSize, Brushes.Black,
                 VisualTreeHelper.GetDpi(text).PixelsPerDip).WidthIncludingTrailingWhitespace + text.Padding.Left + text.Padding.Right;
 
         // The color of the first opaque background behind ELEMENT.

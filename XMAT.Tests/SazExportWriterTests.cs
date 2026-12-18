@@ -35,6 +35,7 @@ namespace XMAT.Tests
         private const string InterventionFlag = "x-xmat-response-intervention";
         private const string UninspectableFlag = "x-xmat-headers-uninspectable";
         private const string ManagedReplayFlag = "x-xmat-managed-replay";
+        private const string EgressFlag = "x-xmat-egress";
         private const string RequestEncodingFlag = "x-xmat-request-header-encoding";
         private const string ResponseEncodingFlag = "x-xmat-response-header-encoding";
         // Characters above U+00FF, one of them outside the Basic Multilingual Plane, as a device could send in UTF-8.
@@ -290,6 +291,23 @@ namespace XMAT.Tests
             RawExportRow altered = Row(8, 8, ProcessCaptures.Device, change: values =>
                 values[WebProxyCaptureSchema.ManagedReplay] = hop.ToStoredValue().ToUpperInvariant());
             Assert.False(Flags(Write(true, altered).Path).ContainsKey(ManagedReplayFlag));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Write_KeepsOnlyDescriptiveEgressInOrdinaryAndSanitizedArchives(bool sanitized)
+        {
+            RawExportRow row = Row(8, 8, ProcessCaptures.Device, change: values =>
+                values[WebProxyCaptureSchema.Egress] = EgressProvenance.Upstream.ToStoredValue());
+
+            string path = Write(sanitized, row).Path;
+
+            Assert.Equal("upstream", Flags(path).GetValueOrDefault(EgressFlag));
+            ProxyConnectionModel imported = Assert.Single(
+                FiddlerSazHandler.ImportSazFile(path, CancellationToken.None));
+            Assert.Equal(EgressProvenance.Upstream, imported.Egress);
+            Assert.DoesNotContain("gateway", imported.EgressKind, StringComparison.OrdinalIgnoreCase);
         }
 
         // The flag comes from an untrusted file: only one exact value, or repeats of it, restores a hop.

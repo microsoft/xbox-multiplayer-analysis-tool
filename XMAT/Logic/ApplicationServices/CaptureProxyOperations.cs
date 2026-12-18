@@ -70,6 +70,21 @@ namespace XMAT.ApplicationServices
                 cancellationToken.ThrowIfCancellationRequested();
                 var proxy = DemandProxy(target);
                 DemandAction(target, proxy, action);
+                if (action != CaptureProxyAction.Disable && proxy.GatewayConfiguration == null)
+                {
+                    throw new CaptureProxyException(CaptureProxyFailure.GatewayConfigurationInvalid);
+                }
+                bool startsGatewayRun =
+                    action == CaptureProxyAction.ApplyPendingPort ||
+                    action == CaptureProxyAction.Enable && !proxy.IsRunning;
+                if (startsGatewayRun && proxy.GatewayConfiguration is UpstreamGatewayConfiguration
+                {
+                    CredentialId: not null
+                } &&
+                    await Task.Run(proxy.ValidateGatewayCredential, cancellationToken) != GatewayCredentialFailure.None)
+                {
+                    throw new CaptureProxyException(CaptureProxyFailure.GatewayCredentialUnavailable);
+                }
                 if (target.DeviceType == DeviceType.XboxConsole && !_gdkInstalled())
                     throw new CaptureProxyException(CaptureProxyFailure.GdkRequired);
                 if (action == CaptureProxyAction.Disable)
@@ -235,6 +250,16 @@ namespace XMAT.ApplicationServices
                 _model.CaptureCatalog.SetRecoveryRequired(target, recovery);
                 proxy.SetProxyOperationStatus(recovery ? "PROXY_ENABLE_LISTENER_KEPT" : "PROXY_ENABLE_FAILED");
                 var failure = exception is CaptureProxyException proxyException ? proxyException.Failure :
+                    exception is CapturePrerequisiteException
+                    {
+                        Failure: CaptureOperationFailure.GatewayConfigurationInvalid
+                    }
+                        ? CaptureProxyFailure.GatewayConfigurationInvalid :
+                    exception is CapturePrerequisiteException
+                    {
+                        Failure: CaptureOperationFailure.GatewayCredentialUnavailable
+                    }
+                        ? CaptureProxyFailure.GatewayCredentialUnavailable :
                     exception is TimeoutException ? CaptureProxyFailure.ConfigurationTimeout :
                     exception is OperationCanceledException && !recovery ? CaptureProxyFailure.ExecutionFailed :
                     recovery ? CaptureProxyFailure.RecoveryRequired : CaptureProxyFailure.ExecutionFailed;

@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Text.Json;
 using System.Windows;
 using XMAT.AgentAccess;
@@ -24,11 +25,19 @@ namespace XMAT.Tests
     {
         internal const string DirectoryPrefix = "XMAT.AgentHost.Tests.";
         internal const string RuntimeDiagnosticsName = "runtime.log";
+        internal const string CancelAttemptsPrefix = "cancel-attempts=";
         internal static string StateDirectory(string installation) => Path.Combine(installation, "HostState");
 
         [STAThread]
         private static int Main(string[] args)
         {
+            if (args is ["--test-credential-terminal", string root, string canary, string cancelError])
+            {
+                return RunTerminalCredentialCancellationAsync(
+                    root,
+                    canary,
+                    int.Parse(cancelError, System.Globalization.CultureInfo.InvariantCulture)).GetAwaiter().GetResult();
+            }
             var installation = AppContext.BaseDirectory;
             if (!new DirectoryInfo(installation).Name.StartsWith(DirectoryPrefix, StringComparison.Ordinal) ||
                 !File.Exists(Path.Combine(installation, "test-owned.marker")))
@@ -81,6 +90,57 @@ namespace XMAT.Tests
             finally { policy.DisposeAsync().AsTask().GetAwaiter().GetResult(); }
         }
 
+        private static async Task<int>
+            RunTerminalCredentialCancellationAsync(string root, string canary, int cancelError)
+        {
+            int attempts = 0;
+            CredentialInputReader.CancelSynchronousIoOverride = _ =>
+            {
+                Interlocked.Increment(ref attempts);
+                return cancelError;
+            };
+            AppDomain.CurrentDomain.ProcessExit +=
+                (_, _) => Console.Error.WriteLine(
+                    CancelAttemptsPrefix +
+                    Volatile.Read(ref attempts).ToString(System.Globalization.CultureInfo.InvariantCulture));
+            using var input = new NeverEndingCredentialStream(canary);
+            using var output = new MemoryStream();
+            using var error = new StringWriter();
+            var console = new CliConsole(
+                output,
+                error,
+                credentialInput: input,
+                isInputRedirected: true,
+                isErrorRedirected: true);
+            CliParseResult parsed = CliCommandLine.Parse(
+            [
+                "gateway",
+                "credentials",
+                "add",
+                "--alias",
+                "xmat-test-" + Guid.NewGuid().ToString("N"),
+                "--upstream-proxy",
+                "https://127.0.0.1:18443",
+                "--credential-stdin",
+            ]);
+            if (!parsed.Succeeded)
+            {
+                return 92;
+            }
+            using var cancellation = new CancellationTokenSource();
+            Task<CliReport> running =
+                CliGatewayCommand.RunAsync(
+                    parsed.Request.Gateway,
+                    "terminal-cancellation",
+                    console,
+                    root,
+                    cancellation.Token);
+            await input.Started.WaitAsync(TimeSpan.FromSeconds(5));
+            await cancellation.CancelAsync();
+            _ = await running.WaitAsync(TimeSpan.FromSeconds(5));
+            return 91;
+        }
+
         private static int CountWindows()
         {
             var count = 0;
@@ -92,6 +152,51 @@ namespace XMAT.Tests
                 return true;
             }, IntPtr.Zero);
             return count;
+        }
+
+        private sealed class NeverEndingCredentialStream(string canary) : Stream
+        {
+            private readonly byte _canary = Encoding.UTF8.GetBytes(canary)[0];
+            private readonly ManualResetEventSlim _release = new();
+            private readonly TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            internal Task Started => _started.Task;
+
+            public override int Read(byte[] buffer, int offset, int count)
+            {
+                buffer[offset] = _canary;
+                _started.TrySetResult();
+                _release.Wait();
+                return 1;
+            }
+
+            public override bool CanRead => true;
+            public override bool CanSeek => false;
+            public override bool CanWrite => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+
+            public override void Flush() => throw new NotSupportedException();
+
+            public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+            public override void SetLength(long value) => throw new NotSupportedException();
+
+            public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+            protected override void Dispose(bool disposing)
+            {
+                if (disposing)
+                {
+                    _release.Set();
+                    _release.Dispose();
+                }
+                base.Dispose(disposing);
+            }
         }
 
         private delegate bool WindowCallback(IntPtr window, IntPtr parameter);

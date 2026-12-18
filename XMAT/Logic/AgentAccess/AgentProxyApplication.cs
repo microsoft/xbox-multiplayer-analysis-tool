@@ -164,6 +164,8 @@ namespace XMAT.AgentAccess
             CaptureProxyFailure.InvalidRequest or CaptureProxyFailure.NoLocalAddress => AgentAccessError.InvalidRequest,
             CaptureProxyFailure.GdkRequired => AgentAccessError.GdkRequired,
             CaptureProxyFailure.PersistenceFailed => AgentAccessError.PersistenceFailed,
+            CaptureProxyFailure.GatewayConfigurationInvalid => AgentAccessError.InvalidRequest,
+            CaptureProxyFailure.GatewayCredentialUnavailable => AgentAccessError.OperationUnavailable,
             CaptureProxyFailure.RecoveryRequired or CaptureProxyFailure.ConfigurationUnknown or
                 CaptureProxyFailure.ForeignEndpoint or CaptureProxyFailure.ConfigurationTimeout => AgentAccessError.RecoveryRequired,
             _ => AgentAccessError.OperationUnavailable

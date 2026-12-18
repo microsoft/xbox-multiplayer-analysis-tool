@@ -151,6 +151,8 @@ namespace XMAT.Models
         internal ICaptureScripts CaptureScripts { get; }
         internal ApplicationServices.CaptureDevices CaptureDevices { get; }
         internal ICaptureProxyOperations CaptureProxyOperations { get; }
+        internal ICaptureGatewayOperations CaptureGatewayOperations { get; }
+        internal IGatewayCredentialStore GatewayCredentials { get; }
         internal ICaptureFileExports CaptureFileExports { get; }
         internal ICaptureFileInputs CaptureFileInputs { get; }
         internal ICaptureReadonlySources CaptureReadonlySources { get; }
@@ -376,9 +378,13 @@ namespace XMAT.Models
         {
         }
 
-        internal CaptureAppModel(Dispatcher dispatcher)
+        internal CaptureAppModel(
+            Dispatcher dispatcher,
+            IGatewayCredentialStore gatewayCredentials = null,
+            Func<Task> gatewaySave = null)
         {
             _dispatcher = dispatcher ?? throw new ArgumentNullException(nameof(dispatcher));
+            GatewayCredentials = gatewayCredentials ?? GatewayCredentialStores.CreateDefault();
             CaptureCatalog = new ApplicationServices.CaptureCatalog(this, _dispatcher);
             var captureOperations = new ApplicationServices.CaptureOperations(this, _dispatcher);
             CaptureOperations = captureOperations;
@@ -392,6 +398,10 @@ namespace XMAT.Models
             CaptureScripts = new ApplicationServices.CaptureScripts(this, CaptureCatalog);
             CaptureDevices = new ApplicationServices.CaptureDevices(this, _dispatcher);
             CaptureProxyOperations = new ApplicationServices.CaptureProxyOperations(this);
+            CaptureGatewayOperations = new ApplicationServices.CaptureGatewayOperations(
+                this,
+                GatewayCredentials,
+                gatewaySave);
             CaptureFileExports = new ApplicationServices.CaptureFileExports(() =>
                 ApplicationDispatch.QueueOnUi<IReadOnlyList<string>>(_dispatcher, () => new[] { LoadedCaptureFilePath }).Task);
             CaptureFileInputs = new ApplicationServices.CaptureFileInputs();
@@ -1782,7 +1792,9 @@ namespace XMAT.Models
                     readOnly,
                     serializedParameters,
                     deferPortAllocation,
-                    HostListPolicy, deferProxyCreation: DeferProxyCreation);
+                    HostListPolicy,
+                    deferProxyCreation: DeferProxyCreation,
+                    gatewayCredentialStore: GatewayCredentials);
                 _captureDeviceContexts.Add(newCaptureDeviceModel);
 
                 if (!readOnly)

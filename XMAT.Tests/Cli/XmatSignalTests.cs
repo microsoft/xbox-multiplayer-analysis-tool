@@ -225,6 +225,7 @@ namespace XMAT.Tests.Cli
         private const string Source = """
             using System;
             using System.Runtime.InteropServices;
+            using System.Text;
             using System.Threading;
 
             public static class XmatConsoleSignal
@@ -243,6 +244,27 @@ namespace XMAT.Tests.Cli
                 [DllImport("kernel32.dll", SetLastError = true)]
                 private static extern bool GenerateConsoleCtrlEvent(uint controlEvent, uint processGroupId);
 
+                [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                private static extern IntPtr CreateFileW(
+                    string name,
+                    uint access,
+                    uint share,
+                    IntPtr security,
+                    uint disposition,
+                    uint flags,
+                    IntPtr template);
+
+                [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+                private static extern bool ReadConsoleOutputCharacterW(
+                    IntPtr output,
+                    StringBuilder text,
+                    uint length,
+                    uint coordinate,
+                    out uint read);
+
+                [DllImport("kernel32.dll", SetLastError = true)]
+                private static extern bool CloseHandle(IntPtr handle);
+
                 // Returns TRUE for every event, so neither the default handler (which ends the process) nor
                 // PowerShell's own handler runs when the helper receives the event that it raised.
                 private static readonly ControlHandler Swallow = delegate (uint controlType)
@@ -253,13 +275,27 @@ namespace XMAT.Tests.Cli
 
                 private static int lastError;
 
-                public static string Send(uint processId, uint controlEvent)
+                public static string Send(
+                    uint processId,
+                    uint controlEvent,
+                    string prompt,
+                    int promptTimeoutMilliseconds)
                 {
                     Console.Error.WriteLine("request process " + processId + " event " + controlEvent);
                     Step("free", FreeConsole());
-                    if (!Step("attach", AttachConsole(processId)))
+                    if (!Attach(
+                            processId,
+                            string.IsNullOrEmpty(prompt) ? 0 : promptTimeoutMilliseconds))
                     {
                         return "error attach " + lastError;
+                    }
+
+                    if (!string.IsNullOrEmpty(prompt) &&
+                        !WaitForPrompt(prompt, promptTimeoutMilliseconds))
+                    {
+                        int promptError = lastError;
+                        Step("detach", FreeConsole());
+                        return "error prompt " + promptError;
                     }
 
                     if (!Step("handler", SetConsoleCtrlHandler(Swallow, true)))
@@ -283,6 +319,78 @@ namespace XMAT.Tests.Cli
                     Thread.Sleep(1000);
                     Step("detach", FreeConsole());
                     return "done";
+                }
+
+                // A child that has only just started may not have its console yet (ERROR_INVALID_HANDLE).
+                private static bool Attach(
+                    uint processId,
+                    int timeoutMilliseconds)
+                {
+                    DateTime deadline = DateTime.UtcNow.AddMilliseconds(
+                        timeoutMilliseconds);
+                    while (true)
+                    {
+                        if (AttachConsole(processId))
+                        {
+                            return Step("attach", true);
+                        }
+                        int error = Marshal.GetLastWin32Error();
+                        if (error != 6 || DateTime.UtcNow >= deadline)
+                        {
+                            lastError = error;
+                            Console.Error.WriteLine(
+                                "attach failed with Win32 error " + error);
+                            return false;
+                        }
+                        Thread.Sleep(50);
+                    }
+                }
+
+                private static bool WaitForPrompt(
+                    string prompt,
+                    int timeoutMilliseconds)
+                {
+                    IntPtr output = CreateFileW(
+                        "CONOUT$",
+                        0xC0000000,
+                        3,
+                        IntPtr.Zero,
+                        3,
+                        0,
+                        IntPtr.Zero);
+                    if (output == new IntPtr(-1))
+                    {
+                        return Step("prompt-open", false);
+                    }
+                    try
+                    {
+                        DateTime deadline = DateTime.UtcNow.AddMilliseconds(
+                            timeoutMilliseconds);
+                        while (DateTime.UtcNow < deadline)
+                        {
+                            var text = new StringBuilder(4096);
+                            uint read;
+                            if (ReadConsoleOutputCharacterW(
+                                    output,
+                                    text,
+                                    4096,
+                                    0,
+                                    out read) &&
+                                text.ToString(0, (int)read).Contains(prompt))
+                            {
+                                return Step("prompt", true);
+                            }
+                            Thread.Sleep(100);
+                        }
+                        lastError = 1460;
+                        Console.Error.WriteLine(
+                            "prompt failed with Win32 error " + lastError);
+                        return false;
+                    }
+                    finally
+                    {
+                        CloseHandle(output);
+                    }
                 }
 
                 private static bool Step(string name, bool succeeded)
@@ -321,7 +429,8 @@ namespace XMAT.Tests.Cli
                 "'@",
                 "[Console]::Out.WriteLine('ready')",
                 "$request = [Console]::In.ReadLine().Split(' ')",
-                "[Console]::Out.WriteLine([XmatConsoleSignal]::Send([uint32]$request[0], [uint32]$request[1]))");
+                "$prompt = if ($request[3] -eq '-') { $null } else { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($request[3])) }",
+                "[Console]::Out.WriteLine([XmatConsoleSignal]::Send([uint32]$request[0], [uint32]$request[1], $prompt, [int]$request[2]))");
             var startInfo = new ProcessStartInfo(Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"))
             {
@@ -348,10 +457,18 @@ namespace XMAT.Tests.Cli
             return signal;
         }
 
-        internal async Task SendAsync(int processId, int controlEvent)
+        internal async Task SendAsync(
+            int processId,
+            int controlEvent,
+            string prompt = null,
+            TimeSpan? promptTimeout = null)
         {
+            int timeoutMilliseconds = checked((int)(promptTimeout ?? TimeSpan.FromSeconds(20)).TotalMilliseconds);
+            string encodedPrompt = prompt == null ? "-" : Convert.ToBase64String(Encoding.UTF8.GetBytes(prompt));
             await _process.StandardInput.WriteLineAsync(
-                string.Create(CultureInfo.InvariantCulture, $"{processId} {controlEvent}"));
+                string.Create(
+                    CultureInfo.InvariantCulture,
+                    $"{processId} {controlEvent} {timeoutMilliseconds} {encodedPrompt}"));
             await _process.StandardInput.FlushAsync();
             await ExpectLineAsync("sent", "signal xmat");
         }

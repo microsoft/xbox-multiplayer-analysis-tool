@@ -377,6 +377,24 @@ Request and mock-response pauses never reach the origin, but at the `OriginRespo
 already received each matching request, and revocation does not undo its effects. For a local test capture,
 `xmat_get_proxy_options` reports `localTestCapture` and offers only `127.0.0.1` as its source address.
 
+### Upstream gateway configuration
+
+`xmat_get_upstream_gateway` returns one capture's Direct/Upstream settings, running/transitioning state and revision.
+`xmat_set_upstream_gateway` changes only a writable, stopped and non-transitioning capture, binds the exact expected
+revision and idempotency key, rechecks ownership immediately before mutation, and requires capture-scoped
+`DeviceConfiguration`, **Full control**, and explicit network-configuration confirmation. The operation never starts,
+stops or rebinds the capture, never changes machine/device proxy settings, and never falls back to Direct. A save
+failure restores the in-memory setting and reports failure.
+
+`xmat_list_upstream_gateway_credentials` returns bounded metadata only: immutable reference id, alias, canonical
+endpoint and authentication kind. Agents can select a reference but can never submit or retrieve a password.
+Provisioning is local-only through the GUI or `xmat gateway credentials add`, where the user name and password are read
+locally (the password is not echoed), or as two bounded standard-input lines. Basic references are endpoint-bound and valid only for HTTPS gateways.
+Missing or unusable references block capture startup; they do not become anonymous.
+The desktop host, headless host and CLI share
+`%LOCALAPPDATA%\Microsoft\Xbox Multiplayer Analysis Tool\GatewayCredentials`. Machine-local application data is used
+because DPAPI CurrentUser ciphertext does not roam safely between machines.
+
 ### Replay preview
 
 Under the configured global policy, `xmat_preview_replay` checks one replay candidate as a send would check it before
@@ -462,7 +480,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
 | Open, save or import capture data | `xmat_open_capture`, `xmat_load_capture`, `xmat_save_capture`, `xmat_import_saz`, `xmat_import_etl`, `xmat_clear_capture` |
-| Manage devices, capture and proxy state under Full control | `xmat_add_device`, `xmat_remove_device`, `xmat_describe_devices`, `xmat_set_capture_running`, `xmat_set_device_proxy`, `xmat_set_pending_proxy_port`, `xmat_apply_proxy_port` |
+| Manage devices, capture, proxy and per-capture gateway state under Full control | `xmat_add_device`, `xmat_remove_device`, `xmat_describe_devices`, `xmat_set_capture_running`, `xmat_set_device_proxy`, `xmat_set_pending_proxy_port`, `xmat_apply_proxy_port`, `xmat_get_upstream_gateway`, `xmat_set_upstream_gateway`, `xmat_list_upstream_gateway_credentials` |
 | Work with scripts under Full control | `xmat_list_scripts`, `xmat_read_script`, `xmat_update_script`, `xmat_validate_script`, `xmat_set_script_enabled`, `xmat_save_script` |
 | Recover or stop owned work | `xmat_resolve_startup_recovery`, `xmat_acknowledge_trace_recovery`, `xmat_retry_resource_cleanup`, `xmat_take_over_resource`, `xmat_stop_host` |
 

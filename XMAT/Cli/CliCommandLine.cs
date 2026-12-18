@@ -17,6 +17,7 @@ using XMAT.Operations.Processes;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Proxy;
+using XMAT.SharedInterfaces;
 
 namespace XMAT.Cli
 {
@@ -36,10 +37,11 @@ namespace XMAT.Cli
         internal const string SaveRequest = "save-request";
         internal const string Version = "version";
         internal const string Agent = "agent";
+        internal const string Gateway = "gateway";
 
         // The commands xmat.exe runs. Each one needs a Supported capability in the registry (XMAT.Tests/Cli checks it).
         internal static IReadOnlyList<string> Implemented { get; } =
-            new[] { Agent, Analyze, AutoResponder, Capture, Compose, Curl, Doctor, Export, MarkCaptureText, Replay, ReplayRoutes, SaveRequest };
+            new[] { Agent, Analyze, AutoResponder, Capture, Compose, Curl, Doctor, Export, Gateway, MarkCaptureText, Replay, ReplayRoutes, SaveRequest };
     }
 
     internal sealed record CliRequest(
@@ -65,7 +67,19 @@ namespace XMAT.Cli
         AutoResponderFarxRequest AutoResponderFarx = null,
         string BreakpointUrl = null,
         BreakpointStage BreakpointStage = BreakpointStage.Request,
-        Guid? ReplayRouteInstanceId = null);
+        Guid? ReplayRouteInstanceId = null,
+        CliGatewayRequest Gateway = null);
+
+    internal sealed record CliGatewayRequest(
+        string Action,
+        Guid? InstanceId = null,
+        Guid? CaptureId = null,
+        long? ExpectedRevision = null,
+        CaptureGatewaySettings Settings = null,
+        bool Accept = false,
+        string Alias = null,
+        bool CredentialFromStandardInput = false,
+        Guid? CredentialId = null);
 
     // What xmat replay, compose and save-request send or save, as their command lines give it. Headers and RemoveHeaders
     // keep the order they were given in; BodyFile and RequestFile are read when the run starts. Selection is the --request
@@ -616,6 +630,10 @@ namespace XMAT.Cli
             if (first == CliCommands.Capture)
             {
                 return CliCaptureCommand.Parse(args);
+            }
+            if (first == CliCommands.Gateway)
+            {
+                return CliGatewayCommand.Parse(args);
             }
 
             if (first == CliCommands.MarkCaptureText)

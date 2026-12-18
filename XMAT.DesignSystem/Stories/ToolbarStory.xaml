@@ -10,13 +10,13 @@
     <StackPanel>
         <ds:StorySection Title="Toolbar" StyleName="ToolBar (default style)"
                          Description="A web proxy capture's toolbar before the capture starts.">
-            <ds:StoryExample Caption="Ready to capture">
+            <ds:StoryExample Caption="Simplified stopped layout, other actions omitted — ready to capture">
                 <ToolBar ToolBarTray.IsLocked="True" KeyboardNavigation.TabNavigation="Continue">
                     <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}"/>
                     <Separator/>
-                    <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Analyze Capture"/>
+                    <Button x:Name="ReadyAnalyzeButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
                     <Separator/>
-                    <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Clear Capture"/>
+                    <Button x:Name="ReadyClearButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
                 </ToolBar>
             </ds:StoryExample>
         </ds:StorySection>
@@ -49,12 +49,12 @@
                          Description="A text action, as tall as the controls beside it, with a focus ring when it is reached from the keyboard.">
             <ds:StoryExample Caption="Rest">
                 <ToolBar ToolBarTray.IsLocked="True">
-                    <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Analyze Capture"/>
+                    <Button x:Name="ActionAnalyzeButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
                 </ToolBar>
             </ds:StoryExample>
             <ds:StoryExample Caption="Unavailable">
                 <ToolBar ToolBarTray.IsLocked="True">
-                    <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Clear Capture" IsEnabled="False"/>
+                    <Button x:Name="ActionClearButton" Style="{DynamicResource CaptureToolbarButtonStyle}" IsEnabled="False"/>
                 </ToolBar>
             </ds:StoryExample>
         </ds:StorySection>
@@ -68,44 +68,59 @@
                     <ToggleButton Content="Pause"/>
                     <ToggleButton Content="Pause" IsChecked="True"/>
                     <Separator/>
-                    <CheckBox Content="Auto Scroll" IsChecked="True"/>
+                    <CheckBox x:Name="AutoScrollCheckBox" IsChecked="True"/>
                 </ToolBar>
             </ds:StoryExample>
         </ds:StorySection>
 
-        <ds:StorySection Title="Toolbar status" StyleName="ToolbarStatusTextStyle"
-                         Description="A capture's state at the end of the toolbar's row, such as its network shaping, in the status text's color. It takes the width the actions leave, and trims rather than wraps or covers them; its tooltip has the whole text.">
-            <ds:StoryExample Caption="Network shaping on">
-                <Grid Width="640">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+        <ds:StorySection Title="Toolbar status"
+                         StyleName="ToolbarStatusTextStyle, BreakpointIndicatorTextStyle, ToolbarStatusPanel"
+                         Description="A capture's state at the end of the toolbar row, such as network shaping or breakpoints. Statuses and the breakpoint indicator stay inline while they fit; otherwise they move below the actions, including when actions move into More. Statuses trim, the breakpoint indicator stays whole, and tooltips keep the full status text.">
+            <ds:StoryExample Caption="Simplified layout, other actions omitted — breakpoints armed inline">
+                <local:ToolbarStatusPanel CanWrap="True" Width="640" HorizontalAlignment="Left">
                     <ToolBar ToolBarTray.IsLocked="True" Margin="{DynamicResource SectionBottomSpacing}">
-                        <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}"/>
+                        <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}" IsChecked="True"/>
                         <Separator/>
-                        <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Network Shaping"/>
+                        <Button x:Name="InlineShapingButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
                     </ToolBar>
-                    <TextBlock Grid.Column="1" Style="{DynamicResource ToolbarStatusTextStyle}"
-                               Text="Shaping: down 1000 / up 700 kbps (0 unlimited), RTT 50 +/- 0 ms"
-                               ToolTip="Shaping: down 1000 / up 700 kbps (0 unlimited), RTT 50 +/- 0 ms"/>
-                </Grid>
+                    <Grid>
+                        <TextBlock x:Name="InlineShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"/>
+                    </Grid>
+                    <TextBlock x:Name="InlineBreakpointStatus" Style="{DynamicResource BreakpointIndicatorTextStyle}"/>
+                </local:ToolbarStatusPanel>
             </ds:StoryExample>
-            <ds:StoryExample Caption="A tight row: the status trims">
-                <Grid Width="420">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
+            <ds:StoryExample Caption="Simplified tight layout, other actions omitted — statuses wrap">
+                <local:ToolbarStatusPanel CanWrap="True" Width="420" HorizontalAlignment="Left">
                     <ToolBar ToolBarTray.IsLocked="True" Margin="{DynamicResource SectionBottomSpacing}">
-                        <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}"/>
+                        <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}" IsChecked="True"/>
                         <Separator/>
-                        <Button Style="{DynamicResource CaptureToolbarButtonStyle}" Content="Network Shaping"/>
+                        <Button x:Name="WrappedShapingButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
                     </ToolBar>
-                    <TextBlock Grid.Column="1" Style="{DynamicResource ToolbarStatusTextStyle}"
-                               Text="Shaping: down 1000 / up 700 kbps (0 unlimited), RTT 50 +/- 0 ms"
-                               ToolTip="Shaping: down 1000 / up 700 kbps (0 unlimited), RTT 50 +/- 0 ms"/>
-                </Grid>
+                    <Grid>
+                        <TextBlock x:Name="WrappedShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"/>
+                    </Grid>
+                    <TextBlock x:Name="WrappedBreakpointStatus" Style="{DynamicResource BreakpointIndicatorTextStyle}"/>
+                </local:ToolbarStatusPanel>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Complete running PC capture — actions in More">
+                <local:ToolbarStatusPanel CanWrap="True" Width="420" HorizontalAlignment="Left">
+                    <ToolBar ToolBarTray.IsLocked="True" Margin="{DynamicResource SectionBottomSpacing}">
+                        <local:ActionToggleButton Style="{DynamicResource CaptureStartStopButtonStyle}" IsChecked="True"/>
+                        <Separator/>
+                        <Button x:Name="OverflowProxySetupButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
+                        <Separator/>
+                        <Button x:Name="OverflowShapingButton" Style="{DynamicResource CaptureToolbarButtonStyle}"/>
+                        <Button x:Name="OverflowGatewayButton" Style="{DynamicResource CaptureToolbarButtonStyle}" IsEnabled="False"/>
+                        <Separator/>
+                        <Button x:Name="OverflowAnalyzeButton" Style="{DynamicResource CaptureToolbarButtonStyle}" IsEnabled="False"/>
+                        <Separator/>
+                        <Button x:Name="OverflowClearButton" Style="{DynamicResource CaptureToolbarButtonStyle}" IsEnabled="False"/>
+                    </ToolBar>
+                    <Grid>
+                        <TextBlock x:Name="OverflowShapingStatus" Style="{DynamicResource ToolbarStatusTextStyle}"/>
+                    </Grid>
+                    <TextBlock x:Name="OverflowBreakpointStatus" Style="{DynamicResource BreakpointIndicatorTextStyle}"/>
+                </local:ToolbarStatusPanel>
             </ds:StoryExample>
         </ds:StorySection>
 

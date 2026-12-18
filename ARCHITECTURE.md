@@ -149,12 +149,14 @@ Captures HTTP/HTTPS traffic by acting as a forward proxy. Supports Xbox developm
 **Key components:**
 - **WebServiceProxy** — Core proxy server that listens on allocated ports, intercepts requests, forwards to origin servers, and captures responses
 - **WebServiceDeviceCaptureController** — Per-device proxy lifecycle management and port allocation via `ProxyPortPool`
+- **ICaptureEgress** — Run-owned outbound boundary shared by HTTP, intercepted HTTPS, WebSockets and opaque tunnels; separate `DirectCaptureEgress` and `UpstreamCaptureEgress` implementations prevent gateway failure from becoming a Direct retry
+- **CaptureGatewayOperations / GatewayCredentialStore** — Expected-revision, stopped-capture gateway settings and endpoint-bound DPAPI CurrentUser Basic credentials; settings remain per capture and secrets never enter traffic/provenance
 - **InternetProxy** — Windows WinInet P/Invoke wrapper for system-level proxy configuration
 - **CertificateManager** — SSL/TLS certificate handling for HTTPS decryption
 - **FiddlerSazHandler** — Import/export support for Fiddler SAZ archive format
 - **ScriptHost** — Roslyn-based C# script execution for on-the-fly traffic modification
 
-**Data storage:** `WebProxyConnections` table with request/response metadata (timestamps, headers, bodies, status codes, client IP), for traffic from a PC the client process (image name, PID, start time and status), and response trailers and where a capture truncated a long response body.
+**Data storage:** `WebProxyConnections` table with request/response metadata (timestamps, headers, bodies, status codes, client IP), for traffic from a PC the client process (image name, PID, start time and status), response trailers and where a capture truncated a long response body, and only the descriptive egress value (`Unknown`, `NotForwarded`, `Direct` or `Upstream`)—never a gateway endpoint or credential reference.
 
 **Streaming:** `WebServiceProxy` buffers a response for its Web Response script, or streams it as it arrives (`ResponseStreamingOptions`, set from Preferences). For a streamed response it publishes the captured body prefix, an array it never changes, when the headers arrive (`WebResponseProgressAsync`), when the prefix fills the capture limit and when the body passes it, then reports the end once with the time the stream ended (`ResponseForwarded`), after the client has the end of the response. The controller updates the row at each step, stores an unchanged prefix once, and records the end before it runs the script on a copy. A response that the proxy sends itself instead of the server's (502 or 504) is reported the same way, marked `ProxyGenerated`, and recorded without a script. A proxy stop completes only after it has reported the end of every stream it admitted, so `WebServiceDeviceCaptureController` keeps its capture callbacks open until the proxy has stopped, also after a failed start, and until a later stop when the proxy is still stopping after the capture budget.
 

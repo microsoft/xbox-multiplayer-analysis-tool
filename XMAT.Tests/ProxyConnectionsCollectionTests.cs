@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
@@ -15,6 +16,34 @@ namespace XMAT.Tests
 {
     public sealed class ProxyConnectionsCollectionTests
     {
+        [Theory]
+        [InlineData(nameof(EgressProvenance.Unknown), "EGRESS_UNKNOWN")]
+        [InlineData(nameof(EgressProvenance.NotForwarded), "EGRESS_NOT_FORWARDED")]
+        [InlineData(nameof(EgressProvenance.Direct), "EGRESS_DIRECT")]
+        [InlineData(nameof(EgressProvenance.Upstream), "EGRESS_UPSTREAM")]
+        public void EgressDisplayConverterUsesLocalizedResources(string egress, string resource)
+        {
+            Localization.LoadLanguage("en-us");
+            var converter = new EgressDisplayConverter();
+
+            Assert.Equal(
+                Localization.GetLocalizedString(resource),
+                converter.Convert(egress, typeof(string), null, CultureInfo.InvariantCulture));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData(42)]
+        public void EgressDisplayConverterMapsNonStringsToUnknown(object value)
+        {
+            Localization.LoadLanguage("en-us");
+            var converter = new EgressDisplayConverter();
+
+            Assert.Equal(
+                Localization.GetLocalizedString("EGRESS_UNKNOWN"),
+                converter.Convert(value, typeof(string), null, CultureInfo.InvariantCulture));
+        }
+
         [Fact]
         public void RowKeyIsPrimaryAndLegacyRequestLookupRejectsAmbiguity()
         {

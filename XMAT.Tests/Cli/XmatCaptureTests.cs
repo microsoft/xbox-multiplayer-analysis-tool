@@ -7,12 +7,14 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Channels;
 using XMAT.Cli;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.Tests.Proxy;
+using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -40,6 +42,7 @@ namespace XMAT.Tests.Cli
         [InlineData("--break-origin-response secret-canary --break-request secret-canary", "cli.usage.invalid-value", "--break-origin-response")]
         [InlineData("--latency-ms 50 --jitter-ms 60", "cli.usage.invalid-value", "--jitter-ms")]
         [InlineData("--down-kbps 1000001", "cli.usage.invalid-value", "--down-kbps")]
+        [InlineData("--gateway-timeout-seconds 10", "cli.usage.invalid-value", "--gateway-timeout-seconds")]
         public void InvalidCaptureOptionsAreDataFreeAndCannotStartAListener(string options, string code, string option)
         {
             CliParseResult result = CliCommandLine.Parse(
@@ -80,6 +83,79 @@ namespace XMAT.Tests.Cli
             Assert.Equal(new[] { "capture.listen.unavailable" }, run.ErrorCodes());
             Assert.DoesNotContain(directory.Name, run.Stdout + run.Stderr);
             Assert.Empty(directory.Entries());
+        }
+
+        [Fact]
+        public async Task ForegroundCaptureRoutesThroughUpstreamWithoutDirectFallbackAndRecordsProvenance()
+        {
+            using var directory = new CliTestDirectory();
+            await using var gateway = new LoopbackProxy(_ =>
+                new ProxyAnswer.Respond(new(Status: 201, Reason: "Gateway", Body: "gateway-response"u8.ToArray())));
+            int port = AvailablePort();
+            using XmatChild child = XmatProcess.Start(
+                XmatProcess.CliDirectory,
+                directory.Root,
+                "capture",
+                "--port", port.ToString(),
+                "--duration-seconds", "2",
+                "--out", "capture.xmatcap",
+                "--upstream-proxy", gateway.Url);
+            await child.WaitForCaptureReadinessAsync();
+
+            using HttpClient client = Client(port);
+            using var request = new HttpRequestMessage(HttpMethod.Get, "http://origin.invalid/gateway");
+            request.Headers.TryAddWithoutValidation("Proxy-Authorization", "Basic eA==");
+            using HttpResponseMessage response = await client.SendAsync(request);
+            Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+            Assert.Equal("gateway-response", await response.Content.ReadAsStringAsync());
+
+            XmatRun run = await child.CompleteAsync();
+            CliAssert.ExitCode(0, run);
+            JsonElement gatewayReport = run.Json().GetProperty("capture").GetProperty("gateway");
+            Assert.Equal("Upstream", gatewayReport.GetProperty("kind").GetString());
+            Assert.Equal(gateway.Url, gatewayReport.GetProperty("endpoint").GetString());
+            Assert.False(gatewayReport.TryGetProperty("password", out _));
+            LoopbackRequest observed = Assert.Single(gateway.Requests);
+            Assert.Equal("http://origin.invalid/gateway", observed.Target);
+            Assert.Null(observed.Header("Proxy-Authorization"));
+            using var capture = new SqLtReadonlyDatabase(Path.Join(directory.Root, "capture.xmatcap"));
+            IDataRecord row = Assert.Single(capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal("upstream", row.Str(WebProxyCaptureSchema.Egress));
+            Assert.DoesNotContain("origin.invalid", run.Stdout + run.Stderr);
+        }
+
+        [Fact]
+        public async Task AutoResponderAnswerInGatewayModeContactsNeitherGatewayNorOrigin()
+        {
+            using var directory = new CliTestDirectory();
+            const string Url = "http://origin.invalid/local-answer";
+            var rules = new AutoResponderRules();
+            rules.Add(new AutoResponderRule(Url, "GET", 203, "", "local", 0));
+            File.WriteAllText(Path.Join(directory.Root, "rules.json"), rules.Export(), new UTF8Encoding(false));
+            await using var gateway = new LoopbackProxy(_ => new ProxyAnswer.Respond(LoopbackResponse.Ok("wrong")));
+            int port = AvailablePort();
+            using XmatChild child = XmatProcess.Start(
+                XmatProcess.CliDirectory,
+                directory.Root,
+                "capture",
+                "--port", port.ToString(),
+                "--duration-seconds", "2",
+                "--out", "capture.xmatcap",
+                "--autoresponder", "rules.json",
+                "--upstream-proxy", gateway.Url);
+            await child.WaitForCaptureReadinessAsync();
+
+            using HttpClient client = Client(port);
+            using HttpResponseMessage response = await client.GetAsync(Url);
+            Assert.Equal((HttpStatusCode)203, response.StatusCode);
+            Assert.Equal("local", await response.Content.ReadAsStringAsync());
+            XmatRun run = await child.CompleteAsync();
+
+            CliAssert.ExitCode(0, run);
+            Assert.Empty(gateway.Requests);
+            using var capture = new SqLtReadonlyDatabase(Path.Join(directory.Root, "capture.xmatcap"));
+            IDataRecord row = Assert.Single(capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal("not-forwarded", row.Str(WebProxyCaptureSchema.Egress));
         }
 
         [Theory]

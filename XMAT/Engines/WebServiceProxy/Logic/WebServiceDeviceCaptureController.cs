@@ -50,14 +50,24 @@ namespace XMAT.WebServiceCapture
         class ControllerParameters : ICaptureMethodParameters
         {
             private readonly WebServiceDeviceCaptureController _owner;
+            private bool _gatewaySettingsMalformed;
             public UInt16 Port { get; internal set; }
             public UInt16 PendingPort { get; internal set; }
             public string ProxyHost { get; internal set; }
+            public string GatewayMode { get; internal set; }
+            public string GatewayEndpoint { get; internal set; }
+            public string GatewayAuthentication { get; internal set; }
+            public Guid? GatewayCredentialId { get; internal set; }
+            public int? GatewayConnectTimeoutSeconds { get; internal set; }
+            internal bool GetGatewaySettingsMalformed() => _gatewaySettingsMalformed;
+
+            internal void SetGatewaySettingsMalformed(bool value) => _gatewaySettingsMalformed = value;
 
             internal ControllerParameters(WebServiceDeviceCaptureController owner)
             {
                 _owner = owner;
                 Port = 0;
+                SetGatewayConfiguration(CaptureGatewayConfiguration.Direct);
             }
 
             public void Serialized() { }
@@ -82,6 +92,137 @@ namespace XMAT.WebServiceCapture
                 {
                     ProxyHost = prop.GetString();
                 }
+                bool hasGatewayMode = serializedObject.TryGetProperty(nameof(GatewayMode), out prop);
+                GatewayMode = hasGatewayMode
+                    ? ReadString(prop, nameof(GatewayMode))
+                    : nameof(CaptureGatewayMode.Direct);
+                bool hasEndpoint = serializedObject.TryGetProperty(nameof(GatewayEndpoint), out prop);
+                GatewayEndpoint = hasEndpoint ? ReadString(prop, nameof(GatewayEndpoint), allowNull: true) : null;
+                bool hasAuthentication = serializedObject.TryGetProperty(nameof(GatewayAuthentication), out prop);
+                GatewayAuthentication = hasAuthentication
+                    ? ReadString(prop, nameof(GatewayAuthentication), allowNull: true)
+                    : null;
+                bool hasCredential = serializedObject.TryGetProperty(nameof(GatewayCredentialId), out prop);
+                GatewayCredentialId = hasCredential ? ReadGuid(prop) : null;
+                bool hasTimeout = serializedObject.TryGetProperty(nameof(GatewayConnectTimeoutSeconds), out prop);
+                GatewayConnectTimeoutSeconds = hasTimeout ? ReadInt32(prop) : null;
+                if (!hasGatewayMode && (hasEndpoint || hasAuthentication || hasCredential || hasTimeout))
+                {
+                    _gatewaySettingsMalformed = true;
+                }
+            }
+
+            internal bool TryGetGatewayConfiguration(
+                out CaptureGatewayConfiguration configuration,
+                out GatewayConfigurationFailure failure)
+            {
+                configuration = null;
+                if (_gatewaySettingsMalformed)
+                {
+                    failure = GatewayConfigurationFailure.InvalidMode;
+                    return false;
+                }
+                if (string.Equals(GatewayMode, nameof(CaptureGatewayMode.Direct), StringComparison.Ordinal))
+                {
+                    if (GatewayEndpoint != null || GatewayAuthentication != null || GatewayCredentialId.HasValue ||
+                        GatewayConnectTimeoutSeconds.HasValue)
+                    {
+                        failure = GatewayConfigurationFailure.InvalidMode;
+                        return false;
+                    }
+                    configuration = CaptureGatewayConfiguration.Direct;
+                    failure = GatewayConfigurationFailure.None;
+                    return true;
+                }
+
+                if (!string.Equals(GatewayMode, nameof(CaptureGatewayMode.Upstream), StringComparison.Ordinal))
+                {
+                    failure = GatewayConfigurationFailure.InvalidMode;
+                    return false;
+                }
+                if (!Enum.TryParse(
+                        GatewayAuthentication,
+                        ignoreCase: false,
+                        out GatewayAuthenticationKind authentication))
+                {
+                    failure = GatewayConfigurationFailure.InvalidAuthentication;
+                    return false;
+                }
+                if (!UpstreamGatewayConfiguration.TryCreate(
+                        GatewayEndpoint,
+                        authentication,
+                        GatewayCredentialId,
+                        GatewayConnectTimeoutSeconds ?? UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                        out UpstreamGatewayConfiguration upstream,
+                        out failure))
+                {
+                    return false;
+                }
+                configuration = upstream;
+                return true;
+            }
+
+            internal void SetGatewayConfiguration(CaptureGatewayConfiguration configuration)
+            {
+                ArgumentNullException.ThrowIfNull(configuration);
+                _gatewaySettingsMalformed = false;
+                GatewayMode = configuration.Mode.ToString();
+                if (configuration is UpstreamGatewayConfiguration upstream)
+                {
+                    GatewayEndpoint = upstream.Endpoint.Display;
+                    GatewayAuthentication = upstream.Authentication.ToString();
+                    GatewayCredentialId = upstream.CredentialId;
+                    GatewayConnectTimeoutSeconds = upstream.ConnectTimeoutSeconds;
+                }
+                else
+                {
+                    GatewayEndpoint = null;
+                    GatewayAuthentication = null;
+                    GatewayCredentialId = null;
+                    GatewayConnectTimeoutSeconds = null;
+                }
+            }
+
+            private string ReadString(JsonElement value, string property, bool allowNull = false)
+            {
+                if (value.ValueKind == JsonValueKind.String)
+                {
+                    return value.GetString();
+                }
+                if (allowNull && value.ValueKind == JsonValueKind.Null)
+                {
+                    return null;
+                }
+                _gatewaySettingsMalformed = true;
+                return "\0" + property;
+            }
+
+            private Guid? ReadGuid(JsonElement value)
+            {
+                if (value.ValueKind == JsonValueKind.Null)
+                {
+                    return null;
+                }
+                if (value.ValueKind == JsonValueKind.String && value.TryGetGuid(out Guid id))
+                {
+                    return id;
+                }
+                _gatewaySettingsMalformed = true;
+                return Guid.Empty;
+            }
+
+            private int? ReadInt32(JsonElement value)
+            {
+                if (value.ValueKind == JsonValueKind.Null)
+                {
+                    return null;
+                }
+                if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out int number))
+                {
+                    return number;
+                }
+                _gatewaySettingsMalformed = true;
+                return 0;
             }
         }
 
@@ -132,6 +273,28 @@ namespace XMAT.WebServiceCapture
         }
         public UInt16 PendingPort => _parameters.PendingPort;
         internal string ProxyHost => _parameters.ProxyHost;
+        internal CaptureGatewayConfiguration GatewayConfiguration =>
+            _parameters.TryGetGatewayConfiguration(out CaptureGatewayConfiguration configuration, out _)
+                ? configuration
+                : null;
+        internal GatewayConfigurationFailure GatewayConfigurationError =>
+            _parameters.TryGetGatewayConfiguration(out _, out GatewayConfigurationFailure failure)
+                ? GatewayConfigurationFailure.None
+                : failure;
+        internal bool UsesUpstreamGateway => GatewayConfiguration?.Mode == CaptureGatewayMode.Upstream;
+        public bool ShowsGatewayStatus => GatewayConfiguration is not DirectGatewayConfiguration;
+        public string GatewayStatusText => GatewayConfiguration switch
+        {
+            UpstreamGatewayConfiguration upstream =>
+                Localization.GetLocalizedString(
+                    "GATEWAY_STATUS_UPSTREAM",
+                    upstream.Endpoint.Display.Length <= 80
+                        ? upstream.Endpoint.Display
+                        : string.Concat(upstream.Endpoint.Display.AsSpan(0, 79), "…")),
+            DirectGatewayConfiguration =>
+                Localization.GetLocalizedString("GATEWAY_STATUS_DIRECT"),
+            _ => Localization.GetLocalizedString("GATEWAY_STATUS_INVALID"),
+        };
         internal bool HasPortReservation => _portReservation != null;
         internal bool HasPendingPortReservation => _pendingPortReservation != null;
         public bool HasPendingPort => PendingPort != 0;
@@ -765,6 +928,7 @@ namespace XMAT.WebServiceCapture
         private readonly IProxyDeviceConfiguration _deviceConfiguration;
         private readonly Func<IWebServiceProxy> _proxyFactory;
         private readonly bool _usesDefaultProxyFactory;
+        private readonly IGatewayCredentialStore _gatewayCredentialStore;
         private bool _deferProxyCreation;
         private ProxyPortPool.Reservation _portReservation;
         private ProxyPortPool.Reservation _pendingPortReservation;
@@ -812,7 +976,8 @@ namespace XMAT.WebServiceCapture
             Func<IEnumerable<IPAddress>> getClassifierIp4Addresses = null,
             TimeSpan? enableFailureProbeTimeout = null,
             HostListPolicy hostListPolicy = null,
-            Func<IWebServiceProxy> proxyFactory = null)
+            Func<IWebServiceProxy> proxyFactory = null,
+            IGatewayCredentialStore gatewayCredentialStore = null)
         {
             _scriptExecutionDeadline =
                 scriptExecutionDeadline ?? DefaultScriptExecutionDeadline;
@@ -833,6 +998,7 @@ namespace XMAT.WebServiceCapture
                 getClassifierIp4Addresses ?? GetAssignedUnicastIp4Addresses;
             _proxyFactory = proxyFactory ?? (() => WebServiceProxy.CreateProxy());
             _usesDefaultProxyFactory = proxyFactory == null;
+            _gatewayCredentialStore = gatewayCredentialStore ?? GatewayCredentialStores.CreateDefault();
             HostListPolicy = hostListPolicy ?? new HostListPolicy();
             DeviceName = deviceName;
             Shaping.Changed += (_, _) =>
@@ -931,6 +1097,30 @@ namespace XMAT.WebServiceCapture
                     }
                     using (lease)
                         intervention.CaptureSucceeded = UpdateRequestInterventionRow(intervention);
+                };
+                streamingProxy.RequestEgressSelected += (_, egress) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease))
+                    {
+                        egress.CaptureSucceeded = false;
+                        return;
+                    }
+                    using (lease)
+                        egress.CaptureSucceeded = UpdateRequestEgressRow(egress);
+                };
+                streamingProxy.RequestEgressCorrected += (_, egress) =>
+                {
+                    if (!_captureCallbacks.TryBegin(out var lease))
+                    {
+                        egress.CaptureSucceeded = false;
+                        return;
+                    }
+                    using (lease)
+                    {
+                        bool updated = UpdateRequestEgressRow(egress);
+                        egress.CaptureSucceeded &= updated;
+                        egress.FailureReported |= !updated;
+                    }
                 };
                 streamingProxy.BufferedOriginResponseWritten += (_, response) =>
                 {
@@ -1255,6 +1445,14 @@ namespace XMAT.WebServiceCapture
         {
             _parameters.ProxyHost = host;
             RaisePropertyChange(nameof(ProxyHost));
+        }
+
+        internal void SetGatewayConfiguration(CaptureGatewayConfiguration configuration)
+        {
+            ArgumentNullException.ThrowIfNull(configuration);
+            DemandGatewayMutation();
+            _parameters.SetGatewayConfiguration(configuration);
+            NotifyGatewayConfigurationChanged();
         }
 
         internal void SetProxyOperationStatus(string key) => PortStatus = Localization.GetLocalizedString(key);
@@ -1700,6 +1898,10 @@ namespace XMAT.WebServiceCapture
         // Callers hold the lifecycle-owned lease until replay ends; stop or rebind cancels it.
         internal ManagedReplayRouteLease AcquireManagedReplayRoute()
         {
+            if (UsesUpstreamGateway)
+            {
+                return null;
+            }
             lock (_managedReplayRouteGate)
             {
                 return _managedReplayRoute?.Acquire();
@@ -1708,6 +1910,11 @@ namespace XMAT.WebServiceCapture
 
         internal bool TryGetManagedReplayRoute(out ManagedReplayRouteDescriptor descriptor)
         {
+            if (UsesUpstreamGateway)
+            {
+                descriptor = null;
+                return false;
+            }
             lock (_managedReplayRouteGate)
             {
                 if (_managedReplayRoute is { IsCurrent: true } route)
@@ -1728,6 +1935,10 @@ namespace XMAT.WebServiceCapture
         // Observation exposes only current run availability; it acquires or probes nothing.
         internal (Guid? RunId, bool EligibleListener) ObserveManagedReplayRoute()
         {
+            if (UsesUpstreamGateway)
+            {
+                return (null, false);
+            }
             lock (_managedReplayRouteGate)
             {
                 if (_managedReplayRoute is { IsCurrent: true } route)
@@ -1742,6 +1953,10 @@ namespace XMAT.WebServiceCapture
 
         private void PublishManagedReplayRoute()
         {
+            if (UsesUpstreamGateway)
+            {
+                return;
+            }
             // The port that the listener is bound to, not the configured one: they differ once the setting changes.
             if (_webProxy is not WebServiceProxy proxy || !proxy.IsProxyEnabled ||
                 proxy.ListenAddress is not IPAddress listen || ManagedReplayRouteHost(listen) is not string host ||
@@ -1834,6 +2049,10 @@ namespace XMAT.WebServiceCapture
 
             BreakpointConfiguration breakpoints = Breakpoints.Configuration;
             bool arm = intent == CaptureStartIntent.ArmBreakpoints;
+            if (!_parameters.TryGetGatewayConfiguration(out CaptureGatewayConfiguration gateway, out _))
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayConfigurationInvalid);
+            }
             if (arm && !(SupportsBreakpoints && breakpoints.CanArm))
             {
                 throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
@@ -1844,13 +2063,15 @@ namespace XMAT.WebServiceCapture
             {
                 throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
             }
-            var options = new WebServiceProxyOptions
+            var options = new WebServiceProxyOptions(gateway)
             {
                 LogFilePath = $"{DeviceName.Replace(" ", "")}-wspe.log",
                 Port = port,
                 Shaping = Shaping,
                 BodyTimeoutSeconds = BodyTimeoutSeconds,
                 ListenAddress = breakpoints.LocalTestCapture ? IPAddress.Loopback : null,
+                GatewayCredentialStore = _gatewayCredentialStore,
+                KnownLocalListenerPorts = _portPool.GetReservedPorts(),
             };
 
             _captureCallbacks.StartAccepting();
@@ -3092,6 +3313,7 @@ namespace XMAT.WebServiceCapture
                                 // The managed replay hop that this request is, which only XMAT's own replay can open.
                                 [WebProxyCaptureSchema.ManagedReplay] =
                                     requestEvent.ManagedReplay?.Provenance.ToStoredValue() ?? string.Empty,
+                                [WebProxyCaptureSchema.Egress] = requestEvent.Request.Egress.ToStoredValue(),
                             },
                             requestEvent.ProcessContext,
                             requestEvent.Request
@@ -3346,6 +3568,36 @@ namespace XMAT.WebServiceCapture
             if (updatedRecord != null)
                 _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updatedRecord, key));
             return true;
+        }
+
+        private bool UpdateRequestEgressRow(RequestEgressEventArgs egress)
+        {
+            if (!TryFindCaptureRow(egress.ProcessContext, egress.Request, out CaptureRowKey key))
+            {
+                LogWarning("Request egress could not be recorded because its captured request row is missing.");
+                return false;
+            }
+            string value = egress.Egress.ToStoredValue();
+            if (string.IsNullOrEmpty(value) ||
+                !TryUpdateCaptureRecord(
+                    egress.ProcessContext,
+                    key,
+                    () => _dataTable.UpdateRow(key.RowId, new FieldValue<string>(WebProxyCaptureSchema.Egress, value))))
+            {
+                LogWarning("Request egress could not be recorded in the capture.");
+                return false;
+            }
+            _uiUpdateQueue.TryEnqueue(() => ApplyRequestEgressToUi(key, egress.Egress));
+            return true;
+        }
+
+        private void ApplyRequestEgressToUi(CaptureRowKey key, EgressProvenance provenance)
+        {
+            if (!_captureRows.IsCurrent(key))
+            {
+                return;
+            }
+            ProxyConnections.ByKey(key)?.SetEgress(provenance);
         }
 
         private void LogWarning(string message)

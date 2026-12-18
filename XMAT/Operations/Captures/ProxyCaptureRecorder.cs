@@ -73,6 +73,14 @@ namespace XMAT.Operations.Captures
                 args.AcceptRequest &= RecordRequest(args.Request, args.Timestamp, args.ConnectionID, DeviceName);
             proxy.RequestIntervention += (_, args) =>
                 args.CaptureSucceeded &= RecordRequestIntervention(args.Request, args.Intervention);
+            proxy.RequestEgressSelected += (_, args) =>
+                args.CaptureSucceeded &= RecordRequestEgress(args.Request, args.Egress);
+            proxy.RequestEgressCorrected += (_, args) =>
+            {
+                bool recorded = RecordRequestEgress(args.Request, args.Egress);
+                args.CaptureSucceeded &= recorded;
+                args.FailureReported |= !recorded;
+            };
             // Terminal events also complete streams during shutdown; progress snapshots would double-charge prefixes.
             proxy.ReceivedWebResponse += (_, args) =>
                 args.SendResponse &= args.DeferCaptureUntilWrite
@@ -165,6 +173,24 @@ namespace XMAT.Operations.Captures
             }
         });
 
+        private bool RecordRequestEgress(ClientRequest request, EgressProvenance egress) => Guard(() =>
+        {
+            string value = egress.ToStoredValue();
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new InvalidOperationException("The request egress is invalid.");
+            }
+            using var command = _connection.CreateCommand();
+            command.CommandText = $"UPDATE {WebServiceCaptureMethod.TableName} SET " +
+                $"\"{WebProxyCaptureSchema.Egress}\"=$egress WHERE id=$id";
+            command.Parameters.AddWithValue("$egress", value);
+            command.Parameters.AddWithValue("$id", request.RequestNumber);
+            if (command.ExecuteNonQuery() != 1)
+            {
+                throw new InvalidOperationException("The request row is missing.");
+            }
+        });
+
         private bool RecordRequest(ClientRequest request, DateTime timestamp, int connection, string clientIp) => Guard(() =>
         {
             if (Records >= 100_000)
@@ -188,6 +214,7 @@ namespace XMAT.Operations.Captures
                 [WebServiceCaptureMethod.FieldKey_RequestBody] = Convert.ToBase64String(bodyBytes),
                 [WebServiceCaptureMethod.FieldKey_ClientIP] = clientIp,
                 [WebProxyCaptureSchema.HeadersUninspectable] = (long)HeaderProvenance.NoKnownLoss,
+                [WebProxyCaptureSchema.Egress] = request.Egress.ToStoredValue(),
             };
             object[] fields = WebProxyCaptureSchema.Project(values, ClientProcessInfo.NotRecorded);
             CheckBudget(fields.OfType<string>().Sum(value => (long)Encoding.UTF8.GetByteCount(value)));

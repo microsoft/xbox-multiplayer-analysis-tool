@@ -213,6 +213,51 @@ namespace XMAT.Tests.Replay
             Assert.Equal((0, 0), (origin.Requests, senders.Direct));
         }
 
+        [Theory]
+        [InlineData(
+            "request.Headers[\"Upgrade\"] = \"h2c\"; " + "request.Headers[\"Connection\"] = \"Upgrade\";",
+            "unsupported")]
+        [InlineData(
+            "request.Headers[\"Host\"] = \"127.0.0.1:10\"; " + "request.Headers[\"Connection\"] = \"Host\";",
+            "changed")]
+        public async Task PostPauseConnectionHeadersAreCheckedBeforeTheyAreStripped(
+            string headerChanges,
+            string refusal)
+        {
+            var origin = GateOrigin.Answering();
+            var senders = new GateSenders();
+            using var change = new ScriptSignal();
+            using var changed = new ScriptSignal();
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = await AcceptanceCapture.StartPausingAsync(
+                certificate,
+                origin.Handler,
+                GateCapture.OriginUrl + "/outbound-headers",
+                BreakpointStage.Request);
+            await GateCapture.EnableRequestScriptAsync(
+                capture,
+                "var request = Params.Request; _ = System.Threading.Tasks.Task.Run(() => { " +
+                    $"using var change = {change.Open}; using var changed = {changed.Open}; " +
+                    $"if (change.WaitOne(30000)) {{ {headerChanges} changed.Set(); }} }});");
+            using ManagedReplayRouteLease lease = capture.Controller.AcquireManagedReplayRoute();
+
+            Task<OperationResult<ReplayResult>> running =
+                AcceptanceCapture.StartRun(senders.Operation(), lease, GateCapture.Draft("/outbound-headers"));
+            BreakpointOperatorView view =
+                await AcceptanceCapture.PausesAsync(capture, shown => shown.Pending.Count == 1);
+            change.Set();
+            Assert.True(await changed.WaitAsync());
+            Assert.Equal(BreakpointDecisionStatus.Accepted, AcceptanceCapture.Resume(capture, view, view.Pending[0]));
+            OperationResult<ReplayResult> run = await running.WaitAsync(GateCapture.Wait);
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+
+            ReplayItemResult item = Assert.Single(run.Value.Items);
+            Assert.Equal(
+                (ReplayOutcome.Failed, 0, ReplayOperation.ManagedRouteRefusedCode, refusal, 0L),
+                (item.Outcome, item.StatusCode, item.Code, item.ManagedRefusal, item.ResponseBytes));
+            Assert.Equal((0, 0), (origin.Requests, senders.Direct));
+        }
+
         // A HEAD 200 stating an unsent body's length, a 204 and a 304: the send completes without a body, on its own row
         // with its method, status and provenance; the origin answered exactly one request.
         [Theory]

@@ -348,6 +348,11 @@ namespace XMAT.ApplicationServices
                     ? $"CASE WHEN typeof(\"{managedReplay}\")='text' AND length(CAST(\"{managedReplay}\" AS BLOB))<={replayLength} THEN \"{managedReplay}\" END"
                     : "NULL";
                 projection += $",{replay} AS \"{managedReplay}\"";
+                const string egress = WebProxyCaptureSchema.Egress;
+                string route = available.Contains(egress)
+                    ? $"CASE WHEN typeof(\"{egress}\")='text' AND length(CAST(\"{egress}\" AS BLOB))<=16 THEN \"{egress}\" END"
+                    : "NULL";
+                projection += $",{route} AS \"{egress}\"";
             }
             var sql = $"SELECT {projection} FROM \"{table}\" ORDER BY \"id\"";
             await using var data = await snapshot.ExecuteAsync(sql, options, cancellationToken);
@@ -355,7 +360,8 @@ namespace XMAT.ApplicationServices
             var optionalOrdinals = data.Columns.Where(column =>
                     WebProcessFields.Contains(column.Name, StringComparer.Ordinal) ||
                     column.Name == WebProxyCaptureSchema.ResponseInterventionField ||
-                    column.Name == WebProxyCaptureSchema.ManagedReplay)
+                    column.Name == WebProxyCaptureSchema.ManagedReplay ||
+                    column.Name == WebProxyCaptureSchema.Egress)
                 .ToDictionary(column => column.Name, column => column.Ordinal, StringComparer.Ordinal);
             var records = new List<CaptureRecordSummary>();
             var webRecords = new List<IDataRecord>();
@@ -673,6 +679,8 @@ namespace XMAT.ApplicationServices
                     reader.Text(row, WebProxyCaptureSchema.ResponseInterventionField)).Kind.ToString(),
                 ManagedSendId = managed?.SendId.ToString("N"),
                 ManagedHop = managed?.Hop,
+                Egress = EgressProvenanceStorage.ParseStoredValue(
+                    reader.Text(row, WebProxyCaptureSchema.Egress)).ToString(),
             };
         }
 

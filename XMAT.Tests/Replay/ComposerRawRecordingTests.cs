@@ -1001,6 +1001,34 @@ namespace XMAT.Tests.Replay
             IReadOnlyList<ComposeRegistrationScan.CommandBindingsItem> items = ComposeRegistrationScan.CommandBindingsItems();
             IReadOnlyList<ComposeRegistrationScan.CommandBindingsMention> mentions =
                 ComposeRegistrationScan.CommandBindingsMentions();
+            const string toolbarBinding = "XMAT.ToolbarStatusPanel::UpdateToolbarOverflowBinding";
+            IReadOnlyList<ComposeRegistrationScan.MemberUse> dependencyProperties =
+                ComposeRegistrationScan.FieldUses(
+                    product,
+                    field => field.EndsWith("Property", StringComparison.Ordinal));
+            var toolbarBindingUses = new HashSet<(string User, string Operand)>
+            {
+                (toolbarBinding, "System.Windows.Data.Binding::.ctor"),
+                (toolbarBinding, "System.Windows.Data.Binding::set_Source"),
+                (toolbarBinding, "System.Windows.PropertyPath::.ctor"),
+                (toolbarBinding, "System.Windows.Data.Binding::set_Path"),
+                (toolbarBinding, "System.Windows.Data.Binding::set_Mode"),
+                (toolbarBinding, "System.Windows.Data.BindingOperations::SetBinding"),
+                (toolbarBinding, "System.Windows.Data.BindingOperations::ClearBinding"),
+            };
+            const string separatorBinding = "XMAT.ToolbarOverflow::BindObservedProperty";
+            const string separatorBindingCleanup = "XMAT.ToolbarOverflow::ClearObservedProperty";
+            const string separatorObserver = "XMAT.ToolbarOverflow+SeparatorTracker::Observe";
+            var separatorBindingUses = new HashSet<(string User, string Operand)>
+            {
+                (separatorBinding, "System.Windows.Data.Binding::.ctor"),
+                (separatorBinding, "System.Windows.Data.Binding::set_Source"),
+                (separatorBinding, "System.Windows.PropertyPath::.ctor"),
+                (separatorBinding, "System.Windows.Data.Binding::set_Path"),
+                (separatorBinding, "System.Windows.Data.Binding::set_Mode"),
+                (separatorBinding, "System.Windows.Data.BindingOperations::SetBinding"),
+                (separatorBindingCleanup, "System.Windows.Data.BindingOperations::ClearBinding"),
+            };
 
             Assert.DoesNotContain(commands, use => !use.InGeneratedConnect);
             Assert.Contains(
@@ -1015,7 +1043,34 @@ namespace XMAT.Tests.Replay
                 !ReviewedReflectionTypes.Contains(TypeOf(use.User)) &&
                 // SQL result columns bind only to cell text and tooltips, not routed commands.
                 !(use.User == "XMAT.SqlQueryResultsView::RebuildColumns" &&
-                    use.Operand == "System.Windows.Data.Binding::.ctor"));
+                    use.Operand == "System.Windows.Data.Binding::.ctor") &&
+                !toolbarBindingUses.Contains((use.User, use.Operand)) &&
+                !separatorBindingUses.Contains((use.User, use.Operand)));
+            foreach ((string user, string operand) in toolbarBindingUses.Concat(separatorBindingUses))
+            {
+                Assert.Contains(new ComposeRegistrationScan.OperandUse(user, operand, false, false), reflection);
+            }
+            Assert.Equal(
+                new[]
+                {
+                    "System.Windows.Controls.ToolBar::HasOverflowItemsProperty",
+                    "XMAT.ToolbarStatusPanel::ToolbarHasOverflowItemsProperty",
+                },
+                dependencyProperties.Where(use => use.User == toolbarBinding).Select(use => use.Member).Distinct(
+                        StringComparer.Ordinal)
+                    .OrderBy(operand => operand, StringComparer.Ordinal));
+            Assert.Equal(
+                new[]
+                {
+                    "System.Windows.Controls.ToolBar::IsOverflowItemProperty",
+                    "System.Windows.UIElement::VisibilityProperty",
+                    "XMAT.ToolbarOverflow::ObservedOverflowProperty",
+                    "XMAT.ToolbarOverflow::ObservedVisibilityProperty",
+                    "XMAT.ToolbarOverflow::TrackerProperty",
+                },
+                dependencyProperties.Where(use => use.User == separatorObserver).Select(use => use.Member).Distinct(
+                        StringComparer.Ordinal)
+                    .OrderBy(operand => operand, StringComparer.Ordinal));
             Assert.Contains(
                 reflection, use => !use.InXamlCompilerCode && TypeOf(use.User) == "XboxClient.XboxClientConnection");
             Assert.Contains(

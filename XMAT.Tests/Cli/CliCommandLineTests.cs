@@ -11,6 +11,7 @@ using XMAT.Operations;
 using XMAT.Operations.CaptureFiles;
 using XMAT.Operations.Capabilities;
 using XMAT.Operations.Replay;
+using XMAT.SharedInterfaces;
 
 namespace XMAT.Tests.Cli
 {
@@ -494,6 +495,70 @@ namespace XMAT.Tests.Cli
                 CliCommandLine.Parse(new[] { "replay-routes", "capture-id" }).Error?.Code);
         }
 
+        [Fact]
+        public void Parse_GatewaySetRequiresExactCaptureRevisionRouteAndConsent()
+        {
+            string instance = Guid.NewGuid().ToString("D");
+            string capture = Guid.NewGuid().ToString("D");
+            CliParseResult parsed = CliCommandLine.Parse(
+            [
+                "gateway", "set",
+                "--instance", instance,
+                "--capture", capture,
+                "--revision", "12",
+                "--upstream-proxy", "https://gateway.test:8443",
+                "--upstream-credential", Guid.NewGuid().ToString("D"),
+                "--gateway-timeout-seconds", "20",
+                "--accept",
+            ]);
+
+            Assert.True(parsed.Succeeded, parsed.Error?.Message);
+            Assert.Equal(CliCommands.Gateway, parsed.Request.Command);
+            Assert.Equal(CaptureGatewayKind.Upstream, parsed.Request.Gateway.Settings.Kind);
+            Assert.Equal(CaptureGatewayAuthentication.Basic, parsed.Request.Gateway.Settings.Authentication);
+            Assert.Equal(20, parsed.Request.Gateway.Settings.ConnectTimeoutSeconds);
+            Assert.True(parsed.Request.Gateway.Accept);
+            Assert.False(CliCommandLine.Parse(
+            [
+                "gateway", "set",
+                "--instance", instance,
+                "--capture", capture,
+                "--revision", "12",
+                "--direct",
+            ]).Succeeded);
+        }
+
+        [Fact]
+        public void Parse_GatewayCredentialProvisioningNeverAcceptsAPasswordArgument()
+        {
+            CliParseResult parsed = CliCommandLine.Parse(
+            [
+                "gateway", "credentials", "add",
+                "--alias", "test",
+                "--upstream-proxy", "https://gateway.test:8443",
+                "--credential-stdin",
+            ]);
+
+            Assert.True(parsed.Succeeded, parsed.Error?.Message);
+            Assert.True(parsed.Request.Gateway.CredentialFromStandardInput);
+            Assert.False(CliCommandLine.Parse(
+            [
+                "gateway", "credentials", "add",
+                "--alias", "test",
+                "--upstream-proxy", "https://gateway.test:8443",
+                "--password", "secret",
+            ]).Succeeded);
+            CliParseResult userName = CliCommandLine.Parse(
+            [
+                "gateway", "credentials", "add",
+                "--alias", "test",
+                "--upstream-proxy", "https://gateway.test:8443",
+                "--username", "secret-user",
+            ]);
+            Assert.False(userName.Succeeded);
+            Assert.DoesNotContain("secret-user", userName.Error.Message);
+        }
+
         // compose starts from --url or a request file; save-request from a capture, a request file or --url. Only a file's
         // request takes the completions, and a template's URL may stay a sequence template.
         [Fact]
@@ -673,7 +738,7 @@ namespace XMAT.Tests.Cli
                 new[]
                 {
                     CliCommands.Agent, CliCommands.Analyze, CliCommands.AutoResponder, CliCommands.Capture, CliCommands.Compose,
-                    CliCommands.Curl, CliCommands.Doctor, CliCommands.Export,
+                    CliCommands.Curl, CliCommands.Doctor, CliCommands.Export, CliCommands.Gateway,
                     CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.ReplayRoutes, CliCommands.SaveRequest,
                 },
                 report.Commands.Select(command => command.Name));

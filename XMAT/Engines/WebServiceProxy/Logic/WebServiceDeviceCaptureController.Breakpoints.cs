@@ -23,7 +23,8 @@ namespace XMAT.WebServiceCapture
         internal BreakpointSettingsModel Breakpoints { get; } = new();
 
         // Only a writable generic proxy capture pauses, and only on a loopback target on this PC.
-        internal bool SupportsBreakpoints => _deviceType == DeviceType.GenericProxyDevice && !_readOnly;
+        internal bool SupportsBreakpoints =>
+            _deviceType == DeviceType.GenericProxyDevice && !_readOnly && !UsesUpstreamGateway;
 
         internal bool IsReadOnlyCapture => _readOnly;
 

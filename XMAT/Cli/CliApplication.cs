@@ -14,17 +14,32 @@ namespace XMAT.Cli
     // Standard output receives exactly one JSON document; standard error receives data-free text for people.
     internal sealed class CliConsole
     {
-        internal CliConsole(Stream output, TextWriter error, Func<CancellationToken, ValueTask<string>> readOperatorCommand = null)
+        internal CliConsole(
+            Stream output,
+            TextWriter error,
+            Func<CancellationToken, ValueTask<string>> readOperatorCommand = null,
+            Stream credentialInput = null,
+            bool? isInputRedirected = null,
+            bool? isErrorRedirected = null,
+            Func<CancellationToken, ValueTask<ConsoleKeyInfo>> readCredentialKey = null)
         {
             Output = output;
             Error = error;
             ReadOperatorCommand = readOperatorCommand;
+            CredentialInput = credentialInput;
+            IsInputRedirected = isInputRedirected ?? Console.IsInputRedirected;
+            IsErrorRedirected = isErrorRedirected ?? Console.IsErrorRedirected;
+            ReadCredentialKey = readCredentialKey;
         }
 
         internal Stream Output { get; }
 
         internal TextWriter Error { get; }
         internal Func<CancellationToken, ValueTask<string>> ReadOperatorCommand { get; }
+        internal Stream CredentialInput { get; }
+        internal bool IsInputRedirected { get; }
+        internal bool IsErrorRedirected { get; }
+        internal Func<CancellationToken, ValueTask<ConsoleKeyInfo>> ReadCredentialKey { get; }
     }
 
     // Parses the command line, runs the command and writes its report. Help, --version, doctor and usage errors never
@@ -34,7 +49,10 @@ namespace XMAT.Cli
     {
         private static readonly byte[] NewLine = { (byte)'\r', (byte)'\n' };
 
-        internal static async Task<int> RunAsync(IReadOnlyList<string> args, CliConsole console)
+        internal static async Task<int> RunAsync(
+            IReadOnlyList<string> args,
+            CliConsole console,
+            string gatewayStorageRoot = null)
         {
             string runId = Guid.NewGuid().ToString("N");
             CliParseResult parsed = null;
@@ -105,6 +123,17 @@ namespace XMAT.Cli
                     var cancellation = new CancellationTokenSource();
                     signals = CliSignals.Register(cancellation);
                     report = await CliCaptureCommand.RunAsync(parsed.Request, runId, console, cancellation.Token).ConfigureAwait(false);
+                }
+                else if (parsed.Request.Command == CliCommands.Gateway)
+                {
+                    var cancellation = new CancellationTokenSource();
+                    signals = CliSignals.Register(cancellation);
+                    report = await CliGatewayCommand.RunAsync(
+                        parsed.Request.Gateway,
+                        runId,
+                        console,
+                        gatewayStorageRoot,
+                        cancellation.Token).ConfigureAwait(false);
                 }
                 else if (parsed.Request.Command == CliCommands.Doctor)
                 {

@@ -10,6 +10,7 @@
     <Style TargetType="ToolBar">
         <Setter Property="Background" Value="{DynamicResource SurfacePanelBrush}"/>
         <Setter Property="Foreground" Value="{DynamicResource TextPrimaryBrush}"/>
+        <Setter Property="local:ToolbarOverflow.SuppressOrphanSeparators" Value="True"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="ToolBar">
@@ -17,8 +18,43 @@
                             BorderBrush="{DynamicResource BorderSubtleBrush}"
                             BorderThickness="0"
                             Padding="0">
-                        <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True"/>
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <ToolBarPanel x:Name="PART_ToolBarPanel" IsItemsHost="True"/>
+                            <Grid x:Name="OverflowGrid" Grid.Column="1" Visibility="Hidden">
+                                <ToggleButton x:Name="OverflowButton" ClickMode="Press"
+                                              Style="{DynamicResource {x:Static ToolBar.ToggleButtonStyleKey}}"
+                                              IsChecked="{Binding IsOverflowOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                              AutomationProperties.Name="{x:Static local:ToolbarOverflow.MoreText}"
+                                              ToolTip="{x:Static local:ToolbarOverflow.MoreText}">
+                                    <TextBlock Text="&#xE712;" FontFamily="Segoe MDL2 Assets" VerticalAlignment="Center"/>
+                                </ToggleButton>
+                                <Popup x:Name="OverflowPopup" Placement="Bottom" StaysOpen="False" AllowsTransparency="True"
+                                       Focusable="False" PopupAnimation="Fade"
+                                       IsOpen="{Binding IsOverflowOpen, RelativeSource={RelativeSource TemplatedParent}}">
+                                    <Border Background="{DynamicResource SurfacePanelBrush}"
+                                            BorderBrush="{DynamicResource BorderSubtleBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="{DynamicResource ControlCornerRadius}"
+                                            Padding="4">
+                                        <ToolBarOverflowPanel x:Name="PART_ToolBarOverflowPanel" WrapWidth="240"
+                                                              Focusable="True" FocusVisualStyle="{x:Null}"
+                                                              local:ToolbarOverflow.ReturnsOnEscape="True"
+                                                              KeyboardNavigation.TabNavigation="Cycle"
+                                                              KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                    </Border>
+                                </Popup>
+                            </Grid>
+                        </Grid>
                     </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="HasOverflowItems" Value="True">
+                            <Setter TargetName="OverflowGrid" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
@@ -152,6 +188,14 @@
                 </ControlTemplate>
             </Setter.Value>
         </Setter>
+        <Style.Triggers>
+            <Trigger Property="local:ToolbarOverflow.IsOrphanSeparator" Value="True">
+                <Setter Property="Opacity" Value="0"/>
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="IsHitTestVisible" Value="False"/>
+                <Setter Property="AutomationProperties.IsOffscreenBehavior" Value="Offscreen"/>
+            </Trigger>
+        </Style.Triggers>
     </Style>
 
     <!-- Capture toolbar actions: text actions, ControlMinHeight tall, with a visible focus ring. -->
@@ -312,9 +356,6 @@
     <Style x:Key="NetworkTraceStartStopButtonStyle" TargetType="ToggleButton"
            BasedOn="{StaticResource CaptureStartStopButtonStyle}"/>
 
-    <!-- A capture's state at the end of the toolbar's row, such as its network shaping, in the status text's color. It
-         lines up with the inspector's edge, centers on the toolbar's actions (ToolbarStatusMargin), and trims rather
-         than wraps, so the row keeps its height. -->
     <Style x:Key="ToolbarStatusTextStyle" TargetType="TextBlock">
         <Setter Property="Foreground" Value="{DynamicResource TextSecondaryBrush}"/>
         <Setter Property="FontSize" Value="{DynamicResource BaseFontSize}"/>
@@ -322,6 +363,14 @@
         <Setter Property="HorizontalAlignment" Value="Right"/>
         <Setter Property="VerticalAlignment" Value="Center"/>
         <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
+    </Style>
+
+    <Style x:Key="BreakpointIndicatorTextStyle" TargetType="TextBlock"
+           BasedOn="{StaticResource ToolbarStatusTextStyle}">
+        <Setter Property="HorizontalAlignment" Value="Stretch"/>
+        <Setter Property="TextAlignment" Value="Right"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="TextTrimming" Value="None"/>
     </Style>
 
     <!-- While a capture runs, a red dot and the word Capturing show beside the live view: next to Auto Scroll

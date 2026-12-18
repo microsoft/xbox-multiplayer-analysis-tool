@@ -93,6 +93,71 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void EgressUiUpdateIsFocusedAndRejectsAnOldGeneration()
+        {
+            _application.Run(_ =>
+            {
+                using var database = new SqLtDatabase();
+                database.Initialize();
+                IDataTable table =
+                    database.CreateTable(WebServiceCaptureMethod.TableName, WebProxyCaptureSchema.CreateFields());
+                var controller = new WebServiceDeviceCaptureController("Test device", DeviceType.Unknown, true);
+                SetField(controller, "_dataTable", table);
+                AsyncOperationTracker callbacks = Field<AsyncOperationTracker>(controller, "_captureCallbacks");
+                BatchedDispatcherQueue queue = Field<BatchedDispatcherQueue>(controller, "_uiUpdateQueue");
+                CaptureRowRegistry registry = Field<CaptureRowRegistry>(controller, "_captureRows");
+                Guid run = Guid.NewGuid();
+                ClientProcessContext process = Context(run, 1001, 50401);
+                registry.StartRun(run);
+                SetField(controller, "_activeRun", run);
+                callbacks.StartAccepting();
+                queue.StartAccepting();
+                var request = new ClientRequest
+                {
+                    RequestNumber = 1,
+                    Version = "HTTP/1.1",
+                    Scheme = "http",
+                    Host = "example.test",
+                    Port = 80,
+                    Method = "GET",
+                    Path = "/egress",
+                };
+
+                Assert.True(
+                    WpfTestHost.Complete(InvokeRequestPolicy(controller, request, process), TimeSpan.FromSeconds(5)));
+                WpfTestHost.Pump();
+                ProxyConnectionModel model = Assert.Single(controller.ProxyConnections);
+                var changes = new List<string>();
+                model.PropertyChanged += (_, args) => changes.Add(args.PropertyName);
+                var apply =
+                    typeof(WebServiceDeviceCaptureController).GetMethod(
+                            "ApplyRequestEgressToUi",
+                            BindingFlags.Instance | BindingFlags.NonPublic)
+                        .CreateDelegate<Action<CaptureRowKey, EgressProvenance>>(controller);
+
+                apply(model.RowKey, EgressProvenance.Direct);
+
+                Assert.Equal(EgressProvenance.Direct, model.Egress);
+                Assert.Equal(
+                    new[]
+                    {
+                        nameof(ProxyConnectionModel.Egress),
+                        nameof(ProxyConnectionModel.EgressKind),
+                        nameof(ProxyConnectionModel.FilterRevision),
+                    },
+                    changes);
+
+                registry.AdvanceGeneration();
+                apply(model.RowKey, EgressProvenance.Upstream);
+
+                Assert.Equal(EgressProvenance.Direct, model.Egress);
+                Assert.Equal(3, changes.Count);
+                WpfTestHost.Complete(callbacks.StopAcceptingAndWaitAsync(), TimeSpan.FromSeconds(5));
+                WpfTestHost.Complete(queue.CompleteAndDrainAsync(), TimeSpan.FromSeconds(5));
+            });
+        }
+
+        [Fact]
         public void Stop_TerminalizesResolvingRowsBeforeUiDrainAndRejectsLateResolution()
         {
             _application.Run(window =>

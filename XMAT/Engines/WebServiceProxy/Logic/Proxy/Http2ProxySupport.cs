@@ -31,12 +31,42 @@ using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
+    internal sealed class RawHttp1RequestMismatchException : IOException
+    {
+    }
+
+    internal sealed class RawHttp1RequestBufferBudgetException : IOException
+    {
+    }
+
     /// <summary>
     /// Converts Kestrel's protocol-neutral request representation into the
     /// request model used by capture events, scripts, and persisted sessions.
     /// </summary>
     internal static class AspNetCoreRequestAdapter
     {
+        internal static RawHttp1RequestObservation
+            ConsumeObservedRequest(HttpContext context, RawHttp1RequestRegistry rawHttp1Requests, int connectionId)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentNullException.ThrowIfNull(rawHttp1Requests);
+            RawHttp1RequestObservation observation = null;
+            if ((context.Request.Protocol is "HTTP/1.0" or "HTTP/1.1") &&
+                !rawHttp1Requests.TryConsume(
+                    context,
+                    connectionId,
+                    out observation,
+                    out RawHttp1RequestObservationFailure failure))
+            {
+                if (failure == RawHttp1RequestObservationFailure.BufferBudgetExhausted)
+                {
+                    throw new RawHttp1RequestBufferBudgetException();
+                }
+                throw new RawHttp1RequestMismatchException();
+            }
+            return observation;
+        }
+
         internal static async Task<ClientRequest> CreateAsync(
             HttpContext context,
             int requestNumber,
@@ -211,7 +241,10 @@ namespace XMAT.WebServiceCapture.Proxy
     /// </summary>
     internal static class ProxyHttpRequestFactory
     {
-        internal static HttpRequestMessage Create(ClientRequest request, Uri uri)
+        internal static HttpRequestMessage Create(
+            ClientRequest request,
+            Uri uri,
+            IEnumerable<string> observedConnectionHeaderNames = null)
         {
             ArgumentNullException.ThrowIfNull(request);
             ArgumentNullException.ThrowIfNull(uri);
@@ -230,7 +263,8 @@ namespace XMAT.WebServiceCapture.Proxy
                     knownLength: !request.UnknownLengthBody)
             };
 
-            var connectionHeaderNames = ProxyHeaderUtilities.GetConnectionHeaderNames(request.Headers);
+            ISet<string> connectionHeaderNames =
+                ProxyHeaderUtilities.GetConnectionHeaderNames(request.Headers, observedConnectionHeaderNames);
             foreach (KeyValuePair<string, IEnumerable<string>> header in request.Headers)
             {
                 if (!ProxyHeaderUtilities.IsHopByHopHeader(header.Key, connectionHeaderNames))
@@ -438,7 +472,7 @@ namespace XMAT.WebServiceCapture.Proxy
     internal sealed class InterceptedProxyApplication
     {
         private readonly WebServiceProxy _proxy;
-        private readonly HttpClient _httpClient;
+        private readonly ICaptureEgress _egress;
         private readonly InterceptedTunnelRegistry _tunnels;
         private readonly Logger _logger;
         private readonly CancellationToken _stoppingToken;
@@ -446,19 +480,21 @@ namespace XMAT.WebServiceCapture.Proxy
         private readonly ProxyRequestReadPolicy _requestReadPolicy;
         private readonly ProxyRequestBufferBudget _requestBufferBudget;
         private readonly Action<int, LogLevel, string> _logObserver;
+        private readonly RawHttp1RequestRegistry _rawHttp1Requests;
 
         internal InterceptedProxyApplication(
             WebServiceProxy proxy,
-            HttpClient httpClient,
+            ICaptureEgress egress,
             InterceptedTunnelRegistry tunnels,
             Logger logger = null,
             ProxyRequestReadPolicy requestReadPolicy = null,
             ProxyRequestBufferBudget requestBufferBudget = null,
             Action<int, LogLevel, string> logObserver = null,
+            RawHttp1RequestRegistry rawHttp1Requests = null,
             CancellationToken stoppingToken = default)
         {
             _proxy = proxy ?? throw new ArgumentNullException(nameof(proxy));
-            _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+            _egress = egress ?? throw new ArgumentNullException(nameof(egress));
             _tunnels = tunnels ?? throw new ArgumentNullException(nameof(tunnels));
             _logger = logger;
             _stoppingToken = stoppingToken;
@@ -467,7 +503,15 @@ namespace XMAT.WebServiceCapture.Proxy
             _requestReadPolicy.Validate();
             _requestBufferBudget = requestBufferBudget ?? ProxyRequestBufferBudget.Shared;
             _logObserver = logObserver;
+            _rawHttp1Requests = rawHttp1Requests ??
+                new RawHttp1RequestRegistry(
+                    (connectionId, message) => Log(connectionId, LogLevel.ERROR, message),
+                    _requestBufferBudget);
         }
+
+        internal RawHttp1RequestRegistry RawHttp1Requests => _rawHttp1Requests;
+
+        internal ProxyRequestReadPolicy RequestReadPolicy => _requestReadPolicy;
 
         internal async Task InvokeAsync(HttpContext context)
         {
@@ -492,6 +536,37 @@ namespace XMAT.WebServiceCapture.Proxy
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            int diagnosticConnectionId = DiagnosticConnectionId(context);
+
+            RawHttp1RequestObservation observedRequest;
+            try
+            {
+                observedRequest =
+                    AspNetCoreRequestAdapter.ConsumeObservedRequest(context, _rawHttp1Requests, diagnosticConnectionId);
+            }
+            catch (RawHttp1RequestBufferBudgetException)
+            {
+                RejectObserverBudget(context, diagnosticConnectionId);
+                return;
+            }
+            catch (RawHttp1RequestMismatchException)
+            {
+                context.Abort();
+                return;
+            }
+            using RawHttp1RequestObservation rawRequest = observedRequest;
+            if (rawRequest?.Failure is
+                    RawHttp1RequestObservationFailure.BufferBudgetExhausted or
+                    RawHttp1RequestObservationFailure.UnexpectedObserverFault &&
+                RefuseFailedObservation(
+                    context,
+                    tunnel: null,
+                    clientRequest: null,
+                    rawRequest: rawRequest,
+                    diagnosticConnectionId: diagnosticConnectionId))
+            {
+                return;
+            }
 
             if (context.Features.Get<IHttpRequestFeature>()?.RawTarget?.Contains('#') == true)
             {
@@ -537,12 +612,14 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientRequest clientRequest;
             try
             {
-                clientRequest = await AspNetCoreRequestAdapter.CreateAsync(
-                    context,
-                    _proxy.GetNextRequestID(),
-                    cancellationToken,
-                    _requestReadPolicy,
-                    _requestBufferBudget).ConfigureAwait(false);
+                clientRequest =
+                    await AspNetCoreRequestAdapter.CreateAsync(
+                        context,
+                        _proxy.GetNextRequestID(),
+                        cancellationToken,
+                        _requestReadPolicy,
+                        _requestBufferBudget)
+                        .ConfigureAwait(false);
             }
             catch (ProxyRequestBodyReadException ex)
             {
@@ -569,6 +646,10 @@ namespace XMAT.WebServiceCapture.Proxy
                 context.Response.ContentLength = 0;
                 if (context.Request.Protocol.StartsWith("HTTP/1.", StringComparison.Ordinal))
                     context.Response.Headers.Connection = "close";
+                return;
+            }
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
                 return;
             }
 
@@ -604,6 +685,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 context.Response.ContentLength = 0;
                 return;
             }
+            bool incomingGatewayLoop = _egress.IsGatewayLoop(clientRequest.Headers.GetHeaderValuesAsList("Via"));
 
             if (!await _proxy.RaiseReceivedWebRequestAsync(
                 tunnel.ConnectionId,
@@ -612,6 +694,10 @@ namespace XMAT.WebServiceCapture.Proxy
                 tunnel.ProcessContext).ConfigureAwait(false))
             {
                 context.Abort();
+                return;
+            }
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
                 return;
             }
 
@@ -723,11 +809,27 @@ namespace XMAT.WebServiceCapture.Proxy
 
             if (context.WebSockets.IsWebSocketRequest)
             {
+                if (incomingGatewayLoop || _egress.IsGatewayLoop(clientRequest.Headers.GetHeaderValuesAsList("Via")))
+                {
+                    await CommitProxyResponseAsync(
+                        context,
+                        tunnel,
+                        clientRequest,
+                        HttpStatusCode.LoopDetected,
+                        "Loop Detected").ConfigureAwait(false);
+                    return;
+                }
+                if (!await TrySelectWebSocketEgressAsync(context, tunnel, clientRequest, rawRequest, cancellationToken)
+                        .ConfigureAwait(false))
+                {
+                    return;
+                }
                 await ProxyWebSocketAsync(
                     context,
                     tunnel,
                     uri,
                     clientRequest,
+                    rawRequest,
                     cancellationToken).ConfigureAwait(false);
                 return;
             }
@@ -751,19 +853,68 @@ namespace XMAT.WebServiceCapture.Proxy
                     return;
                 }
             }
+            if (incomingGatewayLoop || _egress.IsGatewayLoop(clientRequest.Headers.GetHeaderValuesAsList("Via")))
+            {
+                await CommitProxyResponseAsync(
+                    context,
+                    tunnel,
+                    clientRequest,
+                    HttpStatusCode.LoopDetected,
+                    "Loop Detected").ConfigureAwait(false);
+                return;
+            }
             using HttpRequestMessage upstreamRequest =
-                ProxyHttpRequestFactory.Create(clientRequest, uri);
+                ProxyHttpRequestFactory.Create(clientRequest, uri, rawRequest?.ConnectionHeaderNames);
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
+                return;
+            }
+            if (!_proxy.SelectRequestEgress(
+                    tunnel.ConnectionId,
+                    clientRequest,
+                    tunnel.ProcessContext,
+                    _egress,
+                    cancellationToken))
+            {
+                await CommitProxyResponseAsync(
+                    context,
+                    tunnel,
+                    clientRequest,
+                    HttpStatusCode.BadGateway,
+                    "Bad Gateway").ConfigureAwait(false);
+                return;
+            }
             HttpResponseMessage upstreamResponse;
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
+                return;
+            }
             try
             {
-                upstreamResponse = await _httpClient.SendAsync(
+                upstreamResponse = await _egress.SendAsync(
                     upstreamRequest,
                     HttpCompletionOption.ResponseHeadersRead,
                     cancellationToken).ConfigureAwait(false);
             }
+            catch (Exception ex) when (GatewayFailureDiagnostic.TryGet(ex, out GatewayFailureDiagnostic diagnostic))
+            {
+                Log(tunnel.ConnectionId, LogLevel.ERROR, GatewayRouteDiagnostics.RequestFailed(diagnostic.Code));
+                await CommitProxyResponseAsync(
+                    context,
+                    tunnel,
+                    clientRequest,
+                    diagnostic.Status,
+                    diagnostic.Reason).ConfigureAwait(false);
+                return;
+            }
             catch (HttpRequestException ex)
             {
-                Log(tunnel.ConnectionId, LogLevel.ERROR, $"Upstream HTTP request to {uri} failed: {ex.Message}");
+                Log(
+                    tunnel.ConnectionId,
+                    LogLevel.ERROR,
+                    _egress.Provenance == EgressProvenance.Upstream
+                        ? GatewayRouteDiagnostics.RequestFailed("gateway.request")
+                        : $"Upstream HTTP request to {uri} failed: {ex.Message}");
                 await CommitProxyResponseAsync(
                     context,
                     tunnel,
@@ -794,7 +945,6 @@ namespace XMAT.WebServiceCapture.Proxy
                     "Gateway Timeout").ConfigureAwait(false);
                 return;
             }
-
             using (upstreamResponse)
             {
                 await RelayResponseAsync(
@@ -805,6 +955,54 @@ namespace XMAT.WebServiceCapture.Proxy
                     upstreamResponse,
                     cancellationToken).ConfigureAwait(false);
             }
+        }
+
+        internal async Task<bool> TrySelectWebSocketEgressAsync(
+            HttpContext context,
+            InterceptedTunnelContext tunnel,
+            ClientRequest clientRequest,
+            RawHttp1RequestObservation rawRequest,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(context);
+            ArgumentNullException.ThrowIfNull(tunnel);
+            ArgumentNullException.ThrowIfNull(clientRequest);
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
+                return false;
+            }
+            if (_proxy.SelectRequestEgress(
+                    tunnel.ConnectionId,
+                    clientRequest,
+                    tunnel.ProcessContext,
+                    _egress,
+                    cancellationToken))
+            {
+                return true;
+            }
+            await CommitProxyResponseAsync(
+                context,
+                tunnel,
+                clientRequest,
+                HttpStatusCode.BadGateway,
+                "Bad Gateway").ConfigureAwait(false);
+            return false;
+        }
+
+        private int DiagnosticConnectionId(HttpContext context)
+        {
+            InterceptedTunnelContext tunnel = context.Features.Get<InterceptedTunnelContext>();
+            if (tunnel != null)
+            {
+                return tunnel.ConnectionId;
+            }
+            return _tunnels.TryGet(
+                    context.Connection.LocalPort,
+                    context.Connection.RemoteIpAddress,
+                    context.Connection.RemotePort,
+                    out tunnel)
+                ? tunnel.ConnectionId
+                : 0;
         }
 
         private static (
@@ -1053,7 +1251,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
             ResponseStreamingOptions options = _proxy.EffectiveResponseStreaming;
             Stream body = await upstreamResponse.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            var reader = new IdleTimeoutReader(body, _httpClient.Timeout, cancellationToken);
+            var reader = new IdleTimeoutReader(body, _egress.Timeout, cancellationToken);
             var capture = new CapturedResponseBody(options.CaptureLimitBytes);
             ReadOnlyMemory<byte> overflow = ReadOnlyMemory<byte>.Empty;
             if (!ProxyResponseStreaming.StreamsImmediately(upstreamResponse, options))
@@ -1071,8 +1269,10 @@ namespace XMAT.WebServiceCapture.Proxy
                     Log(
                         tunnel.ConnectionId,
                         LogLevel.ERROR,
-                        $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} failed: " +
-                        ex.Message);
+                        _egress.Provenance == EgressProvenance.Upstream
+                            ? GatewayRouteDiagnostics.RequestFailed("gateway.response")
+                            : $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} failed: " +
+                                ex.Message);
                     await CommitProxyResponseAsync(
                         context,
                         tunnel,
@@ -1086,8 +1286,10 @@ namespace XMAT.WebServiceCapture.Proxy
                     Log(
                         tunnel.ConnectionId,
                         LogLevel.ERROR,
-                        $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} timed out: " +
-                        ex.Message);
+                        _egress.Provenance == EgressProvenance.Upstream
+                            ? GatewayRouteDiagnostics.RequestFailed("gateway.response-timeout")
+                            : $"Upstream response for {clientRequest.Method} {clientRequest.Host}{clientRequest.Path} timed out: " +
+                                ex.Message);
                     await CommitProxyResponseAsync(
                         context,
                         tunnel,
@@ -1288,7 +1490,12 @@ namespace XMAT.WebServiceCapture.Proxy
                     {
                         if (!_stoppingToken.IsCancellationRequested)
                         {
-                            Log(tunnel.ConnectionId, LogLevel.WARN, $"Streamed response ended early: {ex.Message}");
+                            Log(
+                                tunnel.ConnectionId,
+                                LogLevel.WARN,
+                                _egress.Provenance == EgressProvenance.Upstream
+                                    ? "The configured gateway stream ended early (gateway.stream)."
+                                    : $"Streamed response ended early: {ex.Message}");
                         }
                         context.Abort();
                     }
@@ -1346,27 +1553,25 @@ namespace XMAT.WebServiceCapture.Proxy
             InterceptedTunnelContext tunnel,
             Uri uri,
             ClientRequest clientRequest,
+            RawHttp1RequestObservation rawRequest,
             CancellationToken cancellationToken)
         {
-            using var upstream = new ClientWebSocket();
-            upstream.Options.Proxy = null;
-            upstream.Options.RemoteCertificateValidationCallback = (_, _, _, _) => true;
-            upstream.Options.CollectHttpResponseDetails = true;
-
+            var headers = new List<KeyValuePair<string, string>>();
+            ISet<string> connectionHeaderNames =
+                ProxyHeaderUtilities.GetConnectionHeaderNames(clientRequest.Headers, rawRequest?.ConnectionHeaderNames);
             foreach (KeyValuePair<string, IEnumerable<string>> header in clientRequest.Headers)
             {
                 if (ProxyHeaderUtilities.IsWebSocketHandshakeHeader(header.Key) ||
-                    ProxyHeaderUtilities.IsHopByHopHeader(header.Key))
+                    ProxyHeaderUtilities.IsHopByHopHeader(header.Key, connectionHeaderNames))
                 {
                     continue;
                 }
 
                 foreach (string value in header.Value)
-                    upstream.Options.SetRequestHeader(header.Key, value);
+                    headers.Add(new(header.Key, value));
             }
 
-            foreach (string protocol in context.WebSockets.WebSocketRequestedProtocols)
-                upstream.Options.AddSubProtocol(protocol);
+            string[] subProtocols = context.WebSockets.WebSocketRequestedProtocols.ToArray();
 
             var upstreamUri = new UriBuilder(uri)
             {
@@ -1374,94 +1579,152 @@ namespace XMAT.WebServiceCapture.Proxy
                 Port = uri.IsDefaultPort ? -1 : uri.Port
             }.Uri;
 
+            ClientWebSocket upstream = null;
+            if (RefuseFailedObservation(context, tunnel, clientRequest, rawRequest))
+            {
+                return;
+            }
             try
             {
-                await upstream.ConnectAsync(upstreamUri, cancellationToken).ConfigureAwait(false);
+                upstream = await _egress.OpenWebSocketAsync(upstreamUri, headers, subProtocols, cancellationToken)
+                    .ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is WebSocketException or HttpRequestException)
+            catch (Exception ex) when (
+                ex is WebSocketException or HttpRequestException or CaptureWebSocketConnectException ||
+                GatewayFailureDiagnostic.TryGet(ex, out _))
             {
                 // A failure racing with client abort or shutdown is a cancellation.
                 cancellationToken.ThrowIfCancellationRequested();
-                RespondToFailedUpgrade(context, tunnel.ConnectionId, upstream, ex);
+                using ClientWebSocket failed =
+                    ex is CaptureWebSocketConnectException connect ? connect.WebSocket : upstream;
+                RespondToFailedUpgrade(context, tunnel.ConnectionId, failed, ex);
                 return;
             }
-
-            var opened = new WebSocketOpenedEventArgs
+            using (upstream)
             {
-                Timestamp = DateTime.Now,
-                ConnectionID = tunnel.ConnectionId,
-                RequestNumber = clientRequest.RequestNumber,
-                RemoteEndPoint = upstreamUri.ToString(),
-                SubProtocol = upstream.SubProtocol,
-                AcceptConnection = true,
-                ProcessContext = tunnel.ProcessContext,
-            };
-            _proxy.RaiseWebSocketOpened(opened);
-            if (!opened.AcceptConnection)
-            {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
-                return;
-            }
-
-            try
-            {
-                using WebSocket downstream =
-                    await context.WebSockets.AcceptWebSocketAsync(upstream.SubProtocol).ConfigureAwait(false);
-
-                // Canceling a pending receive aborts its socket, so let both peers
-                // complete a normal close handshake before stopping either relay.
-                using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(
-                    cancellationToken);
-
-                Task<bool> downstreamToUpstream = RelayWebSocketAsync(
-                    downstream,
-                    upstream,
-                    tunnel,
-                    clientRequest,
-                    fromHost: false,
-                    relayCancellation.Token);
-                Task<bool> upstreamToDownstream = RelayWebSocketAsync(
-                    upstream,
-                    downstream,
-                    tunnel,
-                    clientRequest,
-                    fromHost: true,
-                    relayCancellation.Token);
-
-                Task bothRelays = Task.WhenAll(downstreamToUpstream, upstreamToDownstream);
-                try
-                {
-                    Task<bool> firstCompleted = await Task.WhenAny(downstreamToUpstream, upstreamToDownstream)
-                        .ConfigureAwait(false);
-                    if (await firstCompleted.ConfigureAwait(false))
-                    {
-                        try
-                        {
-                            await bothRelays.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
-                                .ConfigureAwait(false);
-                        }
-                        catch (TimeoutException)
-                        {
-                            Log(tunnel.ConnectionId, LogLevel.WARN, "Timed out waiting for the WebSocket close handshake.");
-                        }
-                    }
-                }
-                finally
-                {
-                    await relayCancellation.CancelAsync().ConfigureAwait(false);
-                    await bothRelays.ConfigureAwait(false);
-                }
-            }
-            finally
-            {
-                _proxy.RaiseWebSocketClosed(new WebSocketClosedEventArgs
+                var opened = new WebSocketOpenedEventArgs
                 {
                     Timestamp = DateTime.Now,
                     ConnectionID = tunnel.ConnectionId,
                     RequestNumber = clientRequest.RequestNumber,
+                    RemoteEndPoint = upstreamUri.ToString(),
+                    SubProtocol = upstream.SubProtocol,
+                    AcceptConnection = true,
                     ProcessContext = tunnel.ProcessContext,
-                });
+                };
+                _proxy.RaiseWebSocketOpened(opened);
+                if (!opened.AcceptConnection)
+                {
+                    context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                    return;
+                }
+
+                try
+                {
+                    using WebSocket downstream =
+                        await context.WebSockets.AcceptWebSocketAsync(upstream.SubProtocol).ConfigureAwait(false);
+                    rawRequest?.AcceptUpgrade();
+
+                    // Canceling a pending receive aborts its socket, so let both peers
+                    // complete a normal close handshake before stopping either relay.
+                    using var relayCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+                    Task<bool> downstreamToUpstream = RelayWebSocketAsync(
+                        downstream,
+                        upstream,
+                        tunnel,
+                        clientRequest,
+                        fromHost: false,
+                        relayCancellation.Token);
+                    Task<bool> upstreamToDownstream = RelayWebSocketAsync(
+                        upstream,
+                        downstream,
+                        tunnel,
+                        clientRequest,
+                        fromHost: true,
+                        relayCancellation.Token);
+
+                    Task bothRelays = Task.WhenAll(downstreamToUpstream, upstreamToDownstream);
+                    try
+                    {
+                        Task<bool> firstCompleted = await Task.WhenAny(downstreamToUpstream, upstreamToDownstream)
+                            .ConfigureAwait(false);
+                        if (await firstCompleted.ConfigureAwait(false))
+                        {
+                            try
+                            {
+                                await bothRelays.WaitAsync(TimeSpan.FromSeconds(5), cancellationToken)
+                                    .ConfigureAwait(false);
+                            }
+                            catch (TimeoutException)
+                            {
+                                Log(tunnel.ConnectionId, LogLevel.WARN, "Timed out waiting for the WebSocket close handshake.");
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        await relayCancellation.CancelAsync().ConfigureAwait(false);
+                        await bothRelays.ConfigureAwait(false);
+                    }
+                }
+                finally
+                {
+                    _proxy.RaiseWebSocketClosed(new WebSocketClosedEventArgs
+                    {
+                        Timestamp = DateTime.Now,
+                        ConnectionID = tunnel.ConnectionId,
+                        RequestNumber = clientRequest.RequestNumber,
+                        ProcessContext = tunnel.ProcessContext,
+                    });
+                }
             }
+        }
+
+        private bool RefuseFailedObservation(
+            HttpContext context,
+            InterceptedTunnelContext tunnel,
+            ClientRequest clientRequest,
+            RawHttp1RequestObservation rawRequest,
+            int diagnosticConnectionId = 0)
+        {
+            RawHttp1RequestObservationFailure failure = rawRequest?.Failure ?? RawHttp1RequestObservationFailure.None;
+            if (failure == RawHttp1RequestObservationFailure.None)
+            {
+                return false;
+            }
+            int connectionId = tunnel?.ConnectionId ?? diagnosticConnectionId;
+            rawRequest.ReportRefusal(connectionId);
+            if (clientRequest != null)
+            {
+                _ = _proxy.CorrectRequestEgress(connectionId, clientRequest, tunnel?.ProcessContext);
+            }
+            if (failure == RawHttp1RequestObservationFailure.BufferBudgetExhausted)
+            {
+                RejectObserverBudget(context, connectionId);
+            }
+            else
+            {
+                context.Abort();
+            }
+            return true;
+        }
+
+        private void RejectObserverBudget(HttpContext context, int connectionId)
+        {
+            Log(
+                connectionId,
+                LogLevel.WARN,
+                "The intercepted HTTP/1.x request exhausted " + "the aggregate request-buffer budget " +
+                "(interception.http1.budget).");
+            if (context.Response.HasStarted)
+            {
+                context.Abort();
+                return;
+            }
+            context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+            context.Response.ContentLength = 0;
+            context.Response.Headers.Connection = "close";
         }
 
         // The server either answered the upgrade without switching protocols (for example 401
@@ -1473,11 +1736,21 @@ namespace XMAT.WebServiceCapture.Proxy
             ClientWebSocket upstream,
             Exception exception)
         {
-            int status = (int)upstream.HttpStatusCode;
+            if (GatewayFailureDiagnostic.TryGet(exception, out GatewayFailureDiagnostic diagnostic))
+            {
+                Log(connectionId, LogLevel.ERROR, GatewayRouteDiagnostics.RequestFailed(diagnostic.Code));
+                context.Response.StatusCode = (int)diagnostic.Status;
+                return;
+            }
+            int status = upstream == null ? 0 : (int)upstream.HttpStatusCode;
             if (status < StatusCodes.Status200OK)
             {
-                Log(connectionId, LogLevel.ERROR,
-                    $"Upstream WebSocket handshake failed: {exception.GetBaseException().Message}");
+                Log(
+                    connectionId,
+                    LogLevel.ERROR,
+                    _egress.Provenance == EgressProvenance.Upstream
+                        ? "The origin WebSocket handshake failed (origin.websocket)."
+                        : $"Upstream WebSocket handshake failed: {exception.GetBaseException().Message}");
                 context.Response.StatusCode = StatusCodes.Status502BadGateway;
                 return;
             }
@@ -1566,7 +1839,12 @@ namespace XMAT.WebServiceCapture.Proxy
             }
             catch (WebSocketException ex)
             {
-                Log(tunnel.ConnectionId, LogLevel.ERROR, $"WebSocket relay failed: {ex.Message}");
+                Log(
+                    tunnel.ConnectionId,
+                    LogLevel.ERROR,
+                    _egress.Provenance == EgressProvenance.Upstream
+                        ? GatewayRouteDiagnostics.StreamFailed("gateway.websocket-stream")
+                        : $"WebSocket relay failed: {ex.Message}");
             }
             return false;
         }
@@ -1700,6 +1978,8 @@ namespace XMAT.WebServiceCapture.Proxy
             string,
             X509Certificate2> _certificateSelector;
         private readonly RequestDelegate _application;
+        private readonly RawHttp1RequestRegistry _rawHttp1Requests;
+        private readonly ProxyRequestReadPolicy _requestReadPolicy;
         private IHost _host;
 
         internal InterceptedHttpHost(
@@ -1709,12 +1989,28 @@ namespace XMAT.WebServiceCapture.Proxy
                 int,
                 string,
                 X509Certificate2> certificateSelector,
-            RequestDelegate application)
+            RequestDelegate application,
+            RawHttp1RequestRegistry rawHttp1Requests = null,
+            ProxyRequestReadPolicy requestReadPolicy = null)
         {
             _certificateSelector = certificateSelector ??
                 throw new ArgumentNullException(nameof(certificateSelector));
             _application = application ??
                 throw new ArgumentNullException(nameof(application));
+            if (rawHttp1Requests != null)
+            {
+                _rawHttp1Requests = rawHttp1Requests;
+                _requestReadPolicy = requestReadPolicy ?? ProxyRequestReadPolicy.Default;
+            }
+            else if (application.Target is InterceptedProxyApplication intercepted)
+            {
+                _rawHttp1Requests = intercepted.RawHttp1Requests;
+                _requestReadPolicy = intercepted.RequestReadPolicy;
+            }
+            else
+            {
+                _requestReadPolicy = ProxyRequestReadPolicy.Default;
+            }
         }
 
         internal int Port { get; private set; }
@@ -1734,6 +2030,10 @@ namespace XMAT.WebServiceCapture.Proxy
                     // reports 408/413 consistently for HTTP/1.1 and HTTP/2.
                     options.Limits.MinRequestBodyDataRate = null;
                     options.Limits.MaxRequestBodySize = null;
+                    options.Limits.MaxRequestHeadersTotalSize = _requestReadPolicy.MaxHeaderBytes;
+                    options.Limits.MaxRequestHeaderCount = _requestReadPolicy.MaxHeaderFields;
+                    int maximumObservedHeadBytes =
+                        checked(options.Limits.MaxRequestLineSize + _requestReadPolicy.MaxHeaderBytes + 4);
                     // Port zero lets the OS choose a collision-free private port.
                     // Only the outer forward proxy connects to this listener.
                     options.Listen(
@@ -1743,6 +2043,14 @@ namespace XMAT.WebServiceCapture.Proxy
                         {
                             listenOptions.Protocols =
                                 HttpProtocols.Http1;
+                            if (_rawHttp1Requests != null)
+                            {
+                                listenOptions.UseRawHttp1Observation(
+                                        _rawHttp1Requests,
+                                        _requestReadPolicy,
+                                        maximumObservedHeadBytes,
+                                        tls: false);
+                            }
                         });
                     options.Listen(IPAddress.Loopback, 0, listenOptions =>
                     {
@@ -1757,6 +2065,14 @@ namespace XMAT.WebServiceCapture.Proxy
                                         (connection.RemoteEndPoint as IPEndPoint)?.Port ?? 0,
                                         hostName);
                         });
+                        if (_rawHttp1Requests != null)
+                        {
+                            listenOptions.UseRawHttp1Observation(
+                                    _rawHttp1Requests,
+                                    _requestReadPolicy,
+                                    maximumObservedHeadBytes,
+                                    tls: true);
+                        }
                     });
                 });
                 webBuilder.Configure(app =>
@@ -2001,14 +2317,29 @@ namespace XMAT.WebServiceCapture.Proxy
             };
         }
 
-        internal static ISet<string> GetConnectionHeaderNames(HeaderCollection headers)
+        internal static IEnumerable<string> SplitListTokens(IEnumerable<string> values)
         {
-            return (headers.GetHeaderValuesAsList("Connection") ?? Array.Empty<string>())
+            return values
                 .Where(value => value != null)
                 .SelectMany(value => value.Split(','))
-                .Select(name => name.Trim())
-                .Where(name => name.Length != 0)
+                .Select(token => token.Trim())
+                .Where(token => token.Length != 0);
+        }
+
+        internal static HashSet<string> ParseConnectionTokens(IEnumerable<string> connectionValues)
+        {
+            return SplitListTokens(connectionValues)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
+
+        internal static ISet<string> GetConnectionHeaderNames(
+            HeaderCollection headers,
+            IEnumerable<string> observedNames = null)
+        {
+            HashSet<string> names =
+                ParseConnectionTokens(headers.GetHeaderValuesAsList("Connection") ?? Array.Empty<string>());
+            names.UnionWith(observedNames ?? Array.Empty<string>());
+            return names;
         }
 
         internal static bool IsHopByHopHeader(
@@ -2031,7 +2362,7 @@ namespace XMAT.WebServiceCapture.Proxy
         {
             return headerKey.ToLowerInvariant() switch
             {
-                "host" or "origin" or "sec-websocket-accept" or
+                "host" or "sec-websocket-accept" or
                 "sec-websocket-extensions" or "sec-websocket-key" or
                 "sec-websocket-protocol" or "sec-websocket-version" => true,
                 _ => false

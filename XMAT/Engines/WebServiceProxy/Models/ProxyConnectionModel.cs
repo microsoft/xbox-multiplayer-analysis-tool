@@ -96,8 +96,12 @@ namespace XMAT.WebServiceCapture.Models
         // or couldn't trust their encoding, so a sanitized export leaves the pair out (see SazSanitizer).
         internal HeaderProvenance HeaderProvenance { get; private set; }
 
-        // Physical managed-hop provenance is not inherited by copies.
+        // Physical managed-hop and capture-egress provenance are not inherited by copies.
         internal ManagedReplayProvenance? ManagedReplay { get; private set; }
+
+        internal EgressProvenance Egress { get; private set; } = EgressProvenance.Unknown;
+
+        public string EgressKind => Egress.ToString();
 
         // The response's status and headers were recorded, but it has not ended yet: a streamed response still arriving.
         public bool IsResponseStreaming => !string.IsNullOrEmpty(ResponseLineAndHeaders) && !HasRecordedResponseTimestamp;
@@ -440,6 +444,19 @@ namespace XMAT.WebServiceCapture.Models
             ManagedReplay = provenance;
         }
 
+        internal void SetEgress(EgressProvenance provenance)
+        {
+            if (Egress == provenance)
+            {
+                return;
+            }
+            Egress = provenance;
+            FilterRevision = unchecked(FilterRevision + 1);
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(Egress)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(EgressKind)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FilterRevision)));
+        }
+
         internal void SetClientProcess(ClientProcessInfo info, bool resolving = false)
         {
             ClientProcessInfo value = info ?? ClientProcessInfo.NotRecorded;
@@ -533,6 +550,7 @@ namespace XMAT.WebServiceCapture.Models
                     [WebProxyCaptureSchema.ResponseInterventionField] = ResponseIntervention.ToStoredValue(),
                     [WebProxyCaptureSchema.HeadersUninspectable] = (long)HeaderProvenance,
                     [WebProxyCaptureSchema.ManagedReplay] = ManagedReplay?.ToStoredValue() ?? string.Empty,
+                    [WebProxyCaptureSchema.Egress] = Egress.ToStoredValue(),
                 },
                 ClientProcess);
         }
@@ -664,6 +682,7 @@ namespace XMAT.WebServiceCapture.Models
             ResponseIntervention = WebProxyCaptureSchema.ReadResponseIntervention(dataRecord);
             HeaderProvenance = WebProxyCaptureSchema.ReadHeaderProvenance(dataRecord);
             ManagedReplay = WebProxyCaptureSchema.ReadManagedReplay(dataRecord);
+            Egress = WebProxyCaptureSchema.ReadEgress(dataRecord);
 
             ClientProcessInfo process = ClientProcessRecordCodec.Read(dataRecord);
             if (ClientProcess.Status != ClientProcessStatus.NotRecorded && process != ClientProcess)

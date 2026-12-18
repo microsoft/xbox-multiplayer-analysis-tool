@@ -28,6 +28,9 @@ namespace XMAT.WebServiceCapture
         public static readonly RoutedUICommand NetworkShaping =
             new("Network Shaping", "NetworkShaping", typeof(WebServiceProxyCommands));
 
+        public static readonly RoutedUICommand UpstreamGateway =
+            new("Upstream gateway", "UpstreamGateway", typeof(WebServiceProxyCommands));
+
         public static readonly RoutedUICommand ChangePort =
             new("Change Proxy Port", "ChangePort", typeof(WebServiceProxyCommands));
         public static readonly RoutedUICommand DiscardPortChange =

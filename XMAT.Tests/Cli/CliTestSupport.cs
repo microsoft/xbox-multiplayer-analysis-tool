@@ -265,6 +265,39 @@ namespace XMAT.Tests.Cli
         }
     }
 
+    public sealed class NonUtf8ConsoleFactAttribute : FactAttribute
+    {
+        public NonUtf8ConsoleFactAttribute()
+        {
+            if (Console.InputEncoding.CodePage == Encoding.UTF8.CodePage)
+            {
+                Skip = "This test requires a non-UTF-8 console input code page.";
+            }
+        }
+    }
+
+    public sealed class NonUtf8ConsoleTheoryAttribute : TheoryAttribute
+    {
+        public NonUtf8ConsoleTheoryAttribute()
+        {
+            if (Console.InputEncoding.CodePage == Encoding.UTF8.CodePage)
+            {
+                Skip = "This test requires a non-UTF-8 console input code page.";
+            }
+        }
+    }
+
+    public sealed class RedirectedConsoleFactAttribute : FactAttribute
+    {
+        public RedirectedConsoleFactAttribute()
+        {
+            if (!Console.IsInputRedirected || !Console.IsErrorRedirected)
+            {
+                Skip = "This test requires redirected standard input and error.";
+            }
+        }
+    }
+
     internal sealed record XmatRun(int ExitCode, string Stdout, string Stderr, bool WindowSeen)
     {
         // Standard output must be exactly one JSON document: JsonDocument.Parse rejects anything after it.
@@ -304,6 +337,36 @@ namespace XMAT.Tests.Cli
         }
 
         internal static XmatChild Start(string cliDirectory, string workingDirectory, params string[] args)
+            => Start(cliDirectory, workingDirectory, closeStandardInput: true, args: args);
+
+        internal static XmatChild StartWithInput(string cliDirectory, string workingDirectory, params string[] args) =>
+            Start(cliDirectory, workingDirectory, closeStandardInput: false, args: args);
+
+        internal static XmatConsoleChild StartInteractiveConsole(
+            string cliDirectory,
+            string workingDirectory,
+            params string[] args)
+        {
+            var startInfo = new ProcessStartInfo(Path.Join(cliDirectory, "xmat.exe"))
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WorkingDirectory = workingDirectory,
+            };
+            foreach (string arg in args)
+            {
+                startInfo.ArgumentList.Add(arg);
+            }
+            Process process = Process.Start(startInfo);
+            Assert.NotNull(process);
+            return new XmatConsoleChild(process, string.Join(' ', args));
+        }
+
+        private static XmatChild Start(
+            string cliDirectory,
+            string workingDirectory,
+            bool closeStandardInput,
+            params string[] args)
         {
             var startInfo = new ProcessStartInfo(Path.Combine(cliDirectory, "xmat.exe"))
             {
@@ -320,10 +383,59 @@ namespace XMAT.Tests.Cli
             {
                 startInfo.ArgumentList.Add(arg);
             }
-
             Process process = Process.Start(startInfo);
             Assert.NotNull(process);
-            return new XmatChild(process, string.Join(' ', args));
+            return new XmatChild(process, string.Join(' ', args), closeStandardInput);
+        }
+    }
+
+    internal sealed class XmatConsoleChild : IDisposable
+    {
+        private static readonly TimeSpan ExitTimeout = TimeSpan.FromMinutes(2);
+
+        private readonly Process _process;
+        private readonly string _commandLine;
+
+        internal XmatConsoleChild(Process process, string commandLine)
+        {
+            _process = process;
+            _commandLine = commandLine;
+        }
+
+        internal int Id => _process.Id;
+
+        internal async Task<int> CompleteAsync()
+        {
+            try
+            {
+                await _process.WaitForExitAsync().WaitAsync(ExitTimeout);
+            }
+            catch (TimeoutException)
+            {
+                _process.Kill(entireProcessTree: true);
+                Assert.Fail($"xmat {_commandLine} did not exit within {ExitTimeout}.");
+            }
+            return _process.ExitCode;
+        }
+
+        public void Dispose()
+        {
+            try
+            {
+                if (!_process.HasExited)
+                {
+                    _process.Kill(entireProcessTree: true);
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // It exited meanwhile.
+            }
+
+            Assert.True(
+                _process.WaitForExit((int)ExitTimeout.TotalMilliseconds),
+                $"xmat {_commandLine} did not terminate within " + $"{ExitTimeout} during cleanup.");
+            _process.Dispose();
         }
     }
 
@@ -338,11 +450,14 @@ namespace XMAT.Tests.Cli
         private readonly Task<string> _stderr;
         private readonly TaskCompletionSource _captureReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        internal XmatChild(Process process, string commandLine)
+        internal XmatChild(Process process, string commandLine, bool closeStandardInput)
         {
             _process = process;
             _commandLine = commandLine;
-            _process.StandardInput.Close();
+            if (closeStandardInput)
+            {
+                _process.StandardInput.Close();
+            }
             _stdout = process.StandardOutput.ReadToEndAsync();
             _stderr = ReadStderrAsync(process.StandardError);
         }
@@ -350,6 +465,8 @@ namespace XMAT.Tests.Cli
         internal int Id => _process.Id;
 
         internal bool HasExited => _process.HasExited;
+
+        internal StreamWriter StandardInput => _process.StandardInput;
 
         internal async Task WaitForCaptureReadinessAsync()
         {
@@ -423,6 +540,61 @@ namespace XMAT.Tests.Cli
             Assert.True(_process.WaitForExit((int)ExitTimeout.TotalMilliseconds),
                 $"xmat {_commandLine} did not terminate within {ExitTimeout} during cleanup.");
             _process.Dispose();
+        }
+    }
+
+    internal sealed class GatewayCredentialStoreGuard : IAsyncDisposable
+    {
+        private readonly string _workingDirectory;
+        private int _disposed;
+
+        private GatewayCredentialStoreGuard(string workingDirectory)
+        {
+            _workingDirectory = workingDirectory;
+            Alias = "xmat-test-" + Guid.NewGuid().ToString("N");
+        }
+
+        internal string Alias { get; }
+
+        internal static GatewayCredentialStoreGuard Create(string workingDirectory) => new(workingDirectory);
+
+        public async ValueTask DisposeAsync()
+        {
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            {
+                return;
+            }
+
+            XmatRun listed = await XmatProcess.RunAsync(_workingDirectory, "gateway", "credentials", "list");
+            CliAssert.ExitCode(CliExitCodes.Success, listed);
+            JsonElement[] leaked = listed.Json().GetProperty("gateway").GetProperty("credentials").EnumerateArray()
+                .Where(credential =>
+                    string.Equals(credential.GetProperty("alias").GetString(), Alias, StringComparison.Ordinal))
+                .Select(credential => credential.Clone())
+                .ToArray();
+            var cleanupFailures = new List<string>();
+            foreach (JsonElement credential in leaked)
+            {
+                Guid id = credential.GetProperty("id").GetGuid();
+                XmatRun removed = await XmatProcess.RunAsync(
+                    _workingDirectory,
+                    "gateway",
+                    "credentials",
+                    "remove",
+                    "--credential",
+                    id.ToString("D"),
+                    "--accept");
+                if (removed.ExitCode != CliExitCodes.Success)
+                {
+                    cleanupFailures.Add(id.ToString("D") + ": " + removed.Stdout + removed.Stderr);
+                }
+            }
+
+            Assert.Empty(cleanupFailures);
+            Assert.True(
+                leaked.Length == 0,
+                $"The child published {leaked.Length} real credential(s) " +
+                    $"with alias {Alias}; the guard removed them.");
         }
     }
 
