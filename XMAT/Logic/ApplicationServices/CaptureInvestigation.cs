@@ -139,39 +139,51 @@ namespace XMAT.ApplicationServices
         {
             var proxy = context.CaptureController as WebServiceDeviceCaptureController;
             var settings = proxy?.Breakpoints.Snapshot();
-            bool localTestCapture = settings?.Configuration.LocalTestCapture == true;
+            var configuration = settings?.Configuration;
+            bool localTestCapture = configuration?.LocalTestCapture == true;
             CaptureBreakpointUnsupportedReason? reason =
                 proxy == null ? CaptureBreakpointUnsupportedReason.UnsupportedCapture :
                 context.IsReadOnly ? CaptureBreakpointUnsupportedReason.ReadOnlyCapture :
                 context.DeviceType != DeviceType.GenericProxyDevice ? CaptureBreakpointUnsupportedReason.UnsupportedDevice :
                 headless ? CaptureBreakpointUnsupportedReason.NoOperator :
                 null;
-            if (reason != null)
-                return State(CaptureBreakpointAvailability.Unsupported, null, null, null, null, null, []);
+            if (reason is CaptureBreakpointUnsupportedReason unsupported)
+                return Unsupported(unsupported);
 
             if (settings.Operator is BreakpointOperator run)
             {
-                // Revoked snapshots expose no decidable pauses.
+                // A run keeps the stages it was armed with. Revoked snapshots expose no decidable pauses.
                 IReadOnlyList<BreakpointPauseSummary> pending = settings.IsRevoked ? [] : run.Summaries();
-                return State(settings.IsRevoked ? CaptureBreakpointAvailability.Revoked : CaptureBreakpointAvailability.Armed,
-                    Stage(run.Stage), settings.ListeningEndpoint, run.Capacity, run.ByteLimit,
-                    (int)Math.Ceiling(run.MaximumPause.TotalSeconds),
-                    pending.Select(pause => new CaptureBreakpointPause(pause.RequestNumber, pause.BodyBytes, pause.ExpiresInSeconds))
-                        .ToArray());
+                return State(
+                    settings.IsRevoked ? CaptureBreakpointAvailability.Revoked : CaptureBreakpointAvailability.Armed,
+                    Stages(run.Stages), settings.ListeningEndpoint, run.Capacity, run.ByteLimit,
+                    (int)Math.Ceiling(run.MaximumPause.TotalSeconds), pending.Select(ObservedPause).ToArray());
             }
 
+            // The start gate's own check: a setup that it would refuse to arm is not Configured.
+            if (configuration.CanArm && !proxy.IsBreakpointConfigurationEligible(configuration))
+                return Unsupported(CaptureBreakpointUnsupportedReason.GatewayRequiresAuthorizedPlan);
+
             string endpoint = proxy.IsRunning && localTestCapture ? $"127.0.0.1:{proxy.Port}" : null;
-            return settings.Configuration.CanArm
-                ? State(CaptureBreakpointAvailability.Configured, Stage(settings.Configuration.Target.Stage), endpoint,
-                    BreakpointCoordinator.MaximumQueueCapacity, BreakpointCoordinator.MaximumRetainedBytes,
-                    (int)Math.Ceiling(BreakpointCoordinator.MaximumPauseDuration.TotalSeconds), [])
-                : State(CaptureBreakpointAvailability.NotConfigured, null, endpoint, null, null, null, []);
+            if (!configuration.CanArm)
+                return State(CaptureBreakpointAvailability.NotConfigured, null, endpoint, null, null, null, []);
+            IReadOnlyList<CaptureBreakpointStage> configured =
+                configuration.Plan is BreakpointPlan plan ? Stages(plan.Stages) : [Stage(configuration.Target.Stage)];
+            return State(CaptureBreakpointAvailability.Configured, configured, endpoint,
+                BreakpointCoordinator.MaximumQueueCapacity, BreakpointCoordinator.MaximumRetainedBytes,
+                (int)Math.Ceiling(BreakpointCoordinator.MaximumPauseDuration.TotalSeconds), []);
+
+            CaptureBreakpointState Unsupported(CaptureBreakpointUnsupportedReason why) =>
+                State(CaptureBreakpointAvailability.Unsupported, null, null, null, null, null, [])
+                    with { Reason = why };
 
             CaptureBreakpointState State(
-                CaptureBreakpointAvailability availability, CaptureBreakpointStage? stage, string listeningEndpoint,
-                int? capacity, long? byteLimit, int? maximumPauseSeconds, IReadOnlyList<CaptureBreakpointPause> pauses) =>
-                new(sourceId, target.Id, target.CaptureEpoch, availability, reason, localTestCapture, stage, listeningEndpoint,
-                    capacity, byteLimit, maximumPauseSeconds, pauses);
+                CaptureBreakpointAvailability availability, IReadOnlyList<CaptureBreakpointStage> stages,
+                string listeningEndpoint, int? capacity, long? byteLimit, int? maximumPauseSeconds,
+                IReadOnlyList<CaptureBreakpointPause> pauses) =>
+                new(sourceId, target.Id, target.CaptureEpoch, availability, null, localTestCapture,
+                    stages?.Count == 1 ? stages[0] : null, listeningEndpoint, capacity, byteLimit, maximumPauseSeconds,
+                    pauses) { Stages = stages };
         }
 
         private static CaptureBreakpointStage Stage(BreakpointStage stage) => stage switch
@@ -181,6 +193,32 @@ namespace XMAT.ApplicationServices
             BreakpointStage.OriginResponse => CaptureBreakpointStage.OriginResponse,
             _ => throw new ArgumentOutOfRangeException(nameof(stage)),
         };
+
+        // The stage values ascend in pipeline order.
+        private static CaptureBreakpointStage[] Stages(BreakpointCheckpointFlags stages) =>
+            Enum.GetValues<CaptureBreakpointStage>().Where(stage => (stages & Checkpoint(stage)) != 0).ToArray();
+
+        private static BreakpointCheckpointFlags Checkpoint(CaptureBreakpointStage stage) => stage switch
+        {
+            CaptureBreakpointStage.Request => BreakpointCheckpointFlags.Request,
+            CaptureBreakpointStage.MockResponse => BreakpointCheckpointFlags.MockResponse,
+            CaptureBreakpointStage.OriginResponse => BreakpointCheckpointFlags.ForwardedResponse,
+            _ => throw new ArgumentOutOfRangeException(nameof(stage)),
+        };
+
+        // A route that the transport did not record stays Unknown.
+        private static CaptureBreakpointPause ObservedPause(BreakpointPauseSummary pause) =>
+            new(pause.RequestNumber, pause.BodyBytes, pause.ExpiresInSeconds)
+            {
+                Stage = Stage(pause.Stage),
+                Egress = pause.Provenance switch
+                {
+                    EgressProvenance.NotForwarded => CaptureBreakpointEgress.NotForwarded,
+                    EgressProvenance.Direct => CaptureBreakpointEgress.Direct,
+                    EgressProvenance.Upstream => CaptureBreakpointEgress.Upstream,
+                    _ => CaptureBreakpointEgress.Unknown,
+                },
+            };
 
         public Task<CaptureDataResult> OpenCompletedReportAsync(Guid reportId, CancellationToken cancellationToken = default) =>
             InvokeAsync(() =>

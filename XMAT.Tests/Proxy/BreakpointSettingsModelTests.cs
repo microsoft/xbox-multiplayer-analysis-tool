@@ -43,6 +43,20 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public void ConfigurationCannotArmBothALegacyTargetAndAPlan()
+        {
+            var model = new BreakpointSettingsModel();
+            var configuration = new BreakpointConfiguration(
+                LocalTestCapture: true,
+                PauseEnabled: true,
+                Target,
+                BreakpointPlan.Legacy(Target));
+
+            Assert.False(configuration.CanArm);
+            Assert.Throws<ArgumentException>(() => model.SetConfiguration(configuration));
+        }
+
+        [Fact]
         public async Task OnlyNewerViewsOfTheArmedRunAreShownUntilItIsRevoked()
         {
             var model = new BreakpointSettingsModel();

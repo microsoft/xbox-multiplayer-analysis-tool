@@ -106,6 +106,24 @@ namespace XMAT.Cli
                         writer.WriteNumber("connectTimeoutSeconds", report.CaptureGateway.ConnectTimeoutSeconds);
                         writer.WriteEndObject();
                     }
+                    if (report.Breakpoints != null)
+                    {
+                        writer.WriteStartObject("breakpoints");
+                        writer.WriteString("scope", report.Breakpoints.Scope);
+                        writer.WriteStartArray("phases");
+                        foreach (CliBreakpointPhaseReport phase in report.Breakpoints.Phases)
+                        {
+                            writer.WriteStartObject();
+                            writer.WriteString("stage", phase.Stage);
+                            writer.WriteNumber("paused", phase.Paused);
+                            writer.WriteNumber("resumed", phase.Resumed);
+                            writer.WriteNumber("aborted", phase.Aborted);
+                            writer.WriteEndObject();
+                        }
+                        writer.WriteEndArray();
+                        writer.WriteNumber("skipped", report.Breakpoints.Skipped);
+                        writer.WriteEndObject();
+                    }
                     writer.WriteEndObject();
                 }
 

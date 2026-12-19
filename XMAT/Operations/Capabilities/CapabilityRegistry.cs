@@ -215,7 +215,7 @@ namespace XMAT.Operations.Capabilities
                     EnumValue(CaptureTypeEnum, "WebProxy"),
                 }),
             Capability.Supported(
-                "capture.break-mock-response", "Pause an exact loopback mock response", "S10",
+                "capture.break-mock-response", "Pause mock responses for an Exact loopback URL", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL",
                 operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
                 gui: BreakpointEntryPoints()) with
@@ -226,15 +226,22 @@ namespace XMAT.Operations.Capabilities
                     ],
                 },
             Capability.Supported(
-                "capture.break-origin-response", "Pause an exact loopback buffered origin response", "S10",
+                "capture.break-origin-response", "Pause forwarded responses for an Exact loopback URL", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --break-origin-response URL",
                 operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
                 gui: BreakpointEntryPoints()),
             Capability.Supported(
-                "capture.break-request", "Pause an exact loopback request", "S10",
+                "capture.break-request", "Pause requests for an Exact loopback URL", "S10",
                 cli: "capture --port N --duration-seconds N --out FILE --break-request URL",
                 operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
                 gui: BreakpointEntryPoints()),
+            Capability.Supported(
+                "capture.breakpoints-v2",
+                "Pause stages with a Match rule and decide a frozen snapshot",
+                "S13",
+                cli: "capture --port N --duration-seconds N --out FILE --breakpoints FILE",
+                operation: "XMAT.Operations.Captures.BreakpointBatchDecisionOperation",
+                gui: BreakpointPlanEntryPoints()),
             Capability.Supported(
                 "capture.generic", "Capture an explicit-proxy (generic) device", "S5",
                 cli: CaptureProxyRoute,
@@ -796,6 +803,16 @@ namespace XMAT.Operations.Capabilities
             Click(BreakpointsXaml, "Apply_Click"),
             Click(BreakpointsXaml, "Resume_Click"),
             Click(BreakpointsXaml, "Abort_Click"),
+            Click(BreakpointsXaml, "ShowRequest_Click"),
+        };
+
+        private static string[] BreakpointPlanEntryPoints() => new[]
+        {
+            Click(BreakpointsXaml, "Apply_Click"),
+            Click(BreakpointsXaml, "Resume_Click"),
+            Click(BreakpointsXaml, "Abort_Click"),
+            Click(BreakpointsXaml, "ResumeAll_Click"),
+            Click(BreakpointsXaml, "AbortAll_Click"),
             Click(BreakpointsXaml, "ShowRequest_Click"),
         };
 

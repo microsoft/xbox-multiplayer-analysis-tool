@@ -10,8 +10,10 @@ using System.Net;
 using System.Reflection;
 using System.Text.Json;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
+using XMAT.Operations.Matching;
 using XMAT.Operations.Processes;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
@@ -301,9 +303,73 @@ namespace XMAT.Tests
             Assert.Equal("https://gateway.test:8443", serialized.GetProperty("GatewayEndpoint").GetString());
             Assert.Equal(20, serialized.GetProperty("GatewayConnectTimeoutSeconds").GetInt32());
             Assert.True(controller.UsesUpstreamGateway);
-            Assert.False(controller.SupportsBreakpoints);
+            Assert.True(controller.SupportsBreakpoints);
+            Assert.False(controller.CanArmBreakpoints);
             Assert.Null(controller.AcquireManagedReplayRoute());
             Assert.False(controller.TryGetManagedReplayRoute(out _));
+        }
+
+        [Fact]
+        public async Task GatewayAllowsOnlyAnExplicitlyAppliedAnyHttpOriginPlan()
+        {
+            Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                "https://gateway.test:8443",
+                GatewayAuthenticationKind.None,
+                null,
+                20,
+                out UpstreamGatewayConfiguration gateway,
+                out _));
+            BreakpointPlan anyOrigin = await Plan(
+                BreakpointTargetScope.AnyHttpOrigin,
+                "https://api.example.test/items?mode=full");
+            BreakpointPlan loopbackOnly = await Plan(
+                BreakpointTargetScope.LoopbackOnly,
+                "http://127.0.0.1/items?mode=full");
+
+            WebServiceDeviceCaptureController allowed = CreateController(
+                new PreferencesModel(),
+                deviceType: DeviceType.GenericProxyDevice);
+            allowed.SetGatewayConfiguration(gateway);
+            allowed.ApplyBreakpointConfiguration(new(
+                LocalTestCapture: true,
+                PauseEnabled: true,
+                Target: null,
+                Plan: anyOrigin));
+            Assert.True(allowed.CanArmBreakpoints);
+
+            WebServiceDeviceCaptureController refused = CreateController(
+                new PreferencesModel(),
+                deviceType: DeviceType.GenericProxyDevice);
+            refused.SetGatewayConfiguration(gateway);
+            CapturePrerequisiteException loopbackFailure = Assert.Throws<CapturePrerequisiteException>(() =>
+                refused.ApplyBreakpointConfiguration(new(
+                    LocalTestCapture: true,
+                    PauseEnabled: true,
+                    Target: null,
+                    Plan: loopbackOnly)));
+            Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable, loopbackFailure.Failure);
+            CapturePrerequisiteException legacyFailure = Assert.Throws<CapturePrerequisiteException>(() =>
+                refused.ApplyBreakpointConfiguration(new(
+                    true,
+                    true,
+                    BreakpointTarget.Create("http://127.0.0.1/legacy", BreakpointStage.Request, "url"))));
+            Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable, legacyFailure.Failure);
+
+            static async Task<BreakpointPlan> Plan(BreakpointTargetScope scope, string pattern)
+            {
+                var spec = new BreakpointPlanSpec(
+                    1,
+                    scope,
+                    new(
+                        new(pattern, "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                        BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse));
+                OperationResult<BreakpointPlan> result = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                    spec,
+                    OperationContext.None,
+                    CancellationToken.None);
+                Assert.True(result.Succeeded);
+                return result.Value;
+            }
         }
 
         [Fact]

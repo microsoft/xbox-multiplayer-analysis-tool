@@ -30,7 +30,8 @@ namespace XMAT.Cli
         {
             "--port", "--duration-seconds", "--out", "--listen", "--root-pfx", "--autoresponder", "--rules",
             "--shape", "--down-kbps", "--up-kbps", "--latency-ms", "--jitter-ms",
-            "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response", "--break-origin-response",
+            "--body-timeout-seconds", "--shape-profile", "--break-request", "--break-mock-response",
+            "--break-origin-response", "--breakpoints",
             "--upstream-proxy", "--upstream-credential", "--gateway-timeout-seconds",
         };
 
@@ -94,13 +95,27 @@ namespace XMAT.Cli
             arguments.Options.TryGetValue("--break-request", out string breakpointUrl);
             arguments.Options.TryGetValue("--break-mock-response", out string mockBreakpointUrl);
             arguments.Options.TryGetValue("--break-origin-response", out string originBreakpointUrl);
+            arguments.Options.TryGetValue("--breakpoints", out string breakpointPlanPath);
             if ((breakpointUrl != null && mockBreakpointUrl != null) ||
                 (originBreakpointUrl != null && (breakpointUrl ?? mockBreakpointUrl) != null))
                 return Invalid("Choose just one of --break-request, --break-mock-response or --break-origin-response.");
+            if (breakpointPlanPath != null &&
+                (breakpointUrl != null || mockBreakpointUrl != null || originBreakpointUrl != null))
+            {
+                return Invalid("Choose --breakpoints or one Exact loopback URL option: --break-request, " +
+                    "--break-mock-response or --break-origin-response.");
+            }
             if (mockBreakpointUrl != null && autoResponderFile == null)
                 return Invalid("--break-mock-response requires --autoresponder or --rules.");
-            if ((breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl) != null && !IPAddress.IsLoopback(address))
-                return Invalid("--break-request, --break-mock-response and --break-origin-response require a loopback --listen address.");
+            if ((breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl ?? breakpointPlanPath) != null &&
+                !IPAddress.IsLoopback(address))
+            {
+                string option =
+                    breakpointPlanPath != null ? "--breakpoints" :
+                    breakpointUrl != null ? "--break-request" :
+                    mockBreakpointUrl != null ? "--break-mock-response" : "--break-origin-response";
+                return Invalid($"{option} requires a loopback --listen address.");
+            }
             arguments.Options.TryGetValue("--upstream-proxy", out string upstreamProxy);
             arguments.Options.TryGetValue("--upstream-credential", out string credentialText);
             if (credentialText != null && upstreamProxy == null)
@@ -146,7 +161,9 @@ namespace XMAT.Cli
                 }
                 if (breakpointUrl != null || mockBreakpointUrl != null || originBreakpointUrl != null)
                 {
-                    return Invalid("Upstream gateway capture cannot arm loopback-only breakpoints.");
+                    return Invalid(
+                        "--break-request, --break-mock-response and --break-origin-response use Exact loopback URL " +
+                        "and cannot arm through an upstream gateway. Use --breakpoints with anyHttpOrigin.");
                 }
                 gateway = upstream;
             }
@@ -174,7 +191,8 @@ namespace XMAT.Cli
                 Capture: new(port, duration, output, plan, root, address, autoResponderFile, gateway),
                 ShapingProfilePath: file, BreakpointUrl: breakpointUrl ?? mockBreakpointUrl ?? originBreakpointUrl,
                 BreakpointStage: originBreakpointUrl != null ? BreakpointStage.OriginResponse :
-                    mockBreakpointUrl != null ? BreakpointStage.MockResponse : BreakpointStage.Request));
+                    mockBreakpointUrl != null ? BreakpointStage.MockResponse : BreakpointStage.Request,
+                BreakpointPlanPath: breakpointPlanPath));
         }
 
         private static CliParseResult ReadShapingPlan(CliArguments arguments, out NetworkShapingPlan plan)
@@ -336,40 +354,84 @@ namespace XMAT.Cli
                 report.Fail(failure.ExitCode, failure.Code, failure.Message);
                 return report;
             }
-            OperationResult<CaptureProxyResult> result;
-            if (request.BreakpointUrl == null)
-            {
-                var context = new OperationContext(progress: new ReadyProgress(console.Error));
-                result = await new CaptureProxyOperation().ExecuteAsync(capture, context, cancellationToken).ConfigureAwait(false);
-            }
-            else
-            {
-                string option = request.BreakpointStage switch
+            bool usesBreakpoints = request.BreakpointUrl != null || request.BreakpointPlanPath != null;
+            string breakpointOption = request.BreakpointPlanPath != null
+                ? "--breakpoints"
+                : request.BreakpointStage switch
                 {
                     BreakpointStage.Request => "--break-request",
                     BreakpointStage.MockResponse => "--break-mock-response",
                     BreakpointStage.OriginResponse => "--break-origin-response",
                     _ => throw new ArgumentOutOfRangeException(nameof(request)),
                 };
-                if (console.ReadOperatorCommand == null)
+            if (usesBreakpoints && console.ReadOperatorCommand == null)
+            {
+                report.Fail(CliExitCodes.Usage, "capture.breakpoint.terminal-required",
+                    $"{breakpointOption} requires a local interactive terminal for both input and standard error.");
+                return report;
+            }
+            BreakpointPlan breakpointPlan = null;
+            if (request.BreakpointPlanPath != null)
+            {
+                OperationResult<BreakpointPlan> loaded;
+                try
                 {
-                    report.Fail(CliExitCodes.Usage, "capture.breakpoint.terminal-required",
-                        $"{option} requires a local interactive terminal for both input and standard error.");
+                    loaded = await Task.Run(
+                        () => BreakpointPlanFileReader.Read(request.BreakpointPlanPath, cancellationToken),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    report.Cancel();
                     return report;
                 }
-                if (!BreakpointTarget.TryCreate(request.BreakpointUrl, request.BreakpointStage, out BreakpointTarget breakpoint))
+                if (!loaded.Succeeded)
+                {
+                    report.ApplyOutcome(
+                        loaded,
+                        "capture.breakpoint.plan.invalid",
+                        "The Match rule could not be loaded.");
+                    return report;
+                }
+                breakpointPlan = loaded.Value;
+                if (capture.GatewayConfiguration is UpstreamGatewayConfiguration &&
+                    breakpointPlan.Scope != BreakpointTargetScope.AnyHttpOrigin)
+                {
+                    report.Fail(
+                        CliExitCodes.InvalidInput,
+                        CompileBreakpointPlanOperation.InvalidCode,
+                        "An upstream gateway requires a Match rule that explicitly allows any HTTP origin.");
+                    return report;
+                }
+            }
+            OperationResult<CaptureProxyResult> result;
+            if (!usesBreakpoints)
+            {
+                var context = new OperationContext(progress: new ReadyProgress(console.Error));
+                result = await new CaptureProxyOperation().ExecuteAsync(capture, context, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                BreakpointTarget breakpoint = null;
+                if (request.BreakpointUrl != null &&
+                    !BreakpointTarget.TryCreate(request.BreakpointUrl, request.BreakpointStage, out breakpoint))
                 {
                     report.Fail(CliExitCodes.Usage, "cli.usage.invalid-value",
-                        $"{option} requires an exact HTTP(S) loopback IP URL without credentials, query or fragment.");
+                        $"{breakpointOption} requires an exact HTTP(S) loopback IP URL without credentials, " +
+                        "query or fragment.");
                     return report;
                 }
-                var queue = new BreakpointCoordinator(breakpoint);
+                var queue = breakpointPlan != null
+                    ? new BreakpointCoordinator(breakpointPlan)
+                    : new BreakpointCoordinator(breakpoint);
                 await using (queue)
                 using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
                     await using var target = new BreakpointOperator(queue);
+                    var breakpointSummary = new CliBreakpointSummary(target);
                     var context = new OperationContext(progress: new ReadyProgress(console.Error, lifetime));
-                    Task terminal = CliBreakpointOperator.RunAsync(target, console, lifetime);
+                    Task terminal = CliBreakpointOperator.RunAsync(target, console, lifetime, breakpointSummary);
                     try
                     {
                         result = await new CaptureProxyOperation(queue).ExecuteAsync(capture, context, lifetime.Token).ConfigureAwait(false);
@@ -379,6 +441,7 @@ namespace XMAT.Cli
                         await lifetime.CancelAsync().ConfigureAwait(false);
                         await terminal.ConfigureAwait(false);
                     }
+                    report.Breakpoints = breakpointSummary.Snapshot();
                 }
             }
             report.Capture = result.Value;

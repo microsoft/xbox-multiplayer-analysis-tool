@@ -4,6 +4,7 @@
 
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Reflection;
 using System.Windows;
 using System.Windows.Automation;
@@ -11,7 +12,10 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Threading;
+using XMAT.DataAbstractionLayer;
+using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -111,6 +115,172 @@ namespace XMAT.Tests.Proxy
                 Assert.False(presenter.IsDirty);
                 Assert.Equal(1, committed());
                 Assert.True(view.PauseBox.IsKeyboardFocused, $"Keyboard focus is on {Keyboard.FocusedElement}.");
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void V2PlanControlsApplyAndRevertInBothLooks(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture, newLook).View;
+                var matchMode = Assert.IsType<ComboBox>(view.FindName("MatchModeBox"));
+                var comparison = Assert.IsType<ComboBox>(view.FindName("MatchComparisonBox"));
+                var method = Assert.IsType<TextBox>(view.FindName("MethodBox"));
+                var statuses = Assert.IsType<TextBox>(view.FindName("StatusFilterBox"));
+                var anyOrigin = Assert.IsType<CheckBox>(view.FindName("AnyHttpOriginBox"));
+                view.PauseBox.IsChecked = true;
+                view.StageBox.SelectedIndex = 5;
+                matchMode.SelectedIndex = 1;
+                comparison.SelectedIndex = 0;
+                method.Text = "POST";
+                view.UrlBox.Text = "https://api.example.test/items?mode=full";
+                statuses.Text = "201,429";
+                anyOrigin.IsChecked = true;
+
+                Click(view.ApplyButton);
+
+                BreakpointPlan plan = capture.Breakpoints.Configuration.Plan;
+                Assert.NotNull(plan);
+                Assert.Equal(BreakpointTargetScope.AnyHttpOrigin, plan.Scope);
+                Assert.Equal(HttpRequestMatchMode.Exact, plan.Matcher.Mode);
+                Assert.Equal("POST", plan.Matcher.Method);
+                Assert.Equal(
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.MockResponse |
+                        BreakpointCheckpointFlags.ForwardedResponse,
+                    plan.Stages);
+                Assert.Equal([201, 429], plan.StatusCodes.Order());
+
+                method.Text = "DELETE";
+                statuses.Text = "503";
+                Assert.True(view.RevertButton.IsEnabled);
+                Click(view.RevertButton);
+
+                Assert.Equal("POST", method.Text);
+                Assert.Equal("201,429", statuses.Text);
+                Assert.True(anyOrigin.IsChecked);
+                Assert.False(view.Presenter.IsDirty);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void MatchRuleIsRetainedWhenPausingTurnsOffInBothLooks(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture, newLook).View;
+                var matchMode = Assert.IsType<ComboBox>(view.FindName("MatchModeBox"));
+                var method = Assert.IsType<TextBox>(view.FindName("MethodBox"));
+                var statuses = Assert.IsType<TextBox>(view.FindName("StatusFilterBox"));
+                view.PauseBox.IsChecked = true;
+                view.StageBox.SelectedIndex = 5;
+                matchMode.SelectedIndex = (int)HttpRequestMatchMode.Exact;
+                method.Text = "POST";
+                view.UrlBox.Text = "http://127.0.0.1:8000/items?mode=full";
+                statuses.Text = "200";
+                Click(view.ApplyButton);
+                BreakpointPlan plan = capture.Breakpoints.Configuration.Plan;
+                Assert.NotNull(plan);
+
+                view.PauseBox.IsChecked = false;
+                Click(view.ApplyButton);
+
+                BreakpointConfiguration configuration = capture.Breakpoints.Configuration;
+                Assert.Equal((true, false, (BreakpointTarget)null), (
+                    configuration.LocalTestCapture,
+                    configuration.PauseEnabled,
+                    configuration.Target));
+                Assert.Same(plan, configuration.Plan);
+                Assert.Equal(Text("BREAKPOINTS_COMMITTED_LOCAL"), view.CommittedText.Text);
+                Assert.False(view.Presenter.ArmsNextStart);
+
+                method.Text = "DELETE";
+                view.UrlBox.Text = "http://127.0.0.1:8000/changed";
+                Click(view.RevertButton);
+
+                Assert.False(view.PauseBox.IsChecked);
+                Assert.Equal(5, view.StageBox.SelectedIndex);
+                Assert.Equal((int)HttpRequestMatchMode.Exact, matchMode.SelectedIndex);
+                Assert.Equal("POST", method.Text);
+                Assert.Equal("http://127.0.0.1:8000/items?mode=full", view.UrlBox.Text);
+                Assert.Equal("200", statuses.Text);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void EmptyMatchRuleTurnsOffWithoutKeepingAPlanInBothLooks(bool newLook)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture, newLook).View;
+                view.PauseBox.IsChecked = true;
+                view.StageBox.SelectedIndex = 5;
+                view.PauseBox.IsChecked = false;
+
+                Click(view.ApplyButton);
+
+                Assert.Equal(new BreakpointConfiguration(true, false, null), capture.Breakpoints.Configuration);
+                Assert.Null(capture.Breakpoints.Configuration.Plan);
+                Assert.Equal(Text("BREAKPOINTS_COMMITTED_LOCAL"), view.CommittedText.Text);
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void CustomPlanStagesClearThePresetSelectionInBothLooks(bool newLook)
+        {
+            Run(window =>
+            {
+                BreakpointsView view = Show(window, NewCapture(), newLook).View;
+                var request = Assert.IsType<CheckBox>(view.FindName("RequestStageBox"));
+                var mock = Assert.IsType<CheckBox>(view.FindName("MockStageBox"));
+                var forwarded = Assert.IsType<CheckBox>(view.FindName("ForwardedStageBox"));
+                view.PauseBox.IsChecked = true;
+                view.StageBox.SelectedIndex = 5;
+
+                request.IsChecked = false;
+                mock.IsChecked = false;
+
+                Assert.Equal(-1, view.StageBox.SelectedIndex);
+                Assert.Equal((false, false, true), (
+                    request.IsChecked == true,
+                    mock.IsChecked == true,
+                    forwarded.IsChecked == true));
+
+                view.StageBox.SelectedIndex = 4;
+
+                Assert.Equal((true, false, true), (
+                    request.IsChecked == true,
+                    mock.IsChecked == true,
+                    forwarded.IsChecked == true));
+            });
+        }
+
+        [Fact]
+        public void ExactLoopbackUrlStageIndexIgnoresHiddenMatchRuleFlags()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.OriginResponse));
+                BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
+                Assert.False(presenter.DraftPlan);
+                Assert.Equal(1, presenter.DraftStageIndex);
+
+                presenter.DraftMockStage = !presenter.DraftMockStage;
+
+                Assert.False(presenter.DraftPlan);
+                Assert.Equal(1, presenter.DraftStageIndex);
             });
         }
 
@@ -289,6 +459,218 @@ namespace XMAT.Tests.Proxy
                 Assert.Equal(BreakpointConfiguration.None, capture.Breakpoints.Configuration);
                 Assert.Equal(0, committed());
                 Assert.Equal((false, false, Text("BREAKPOINTS_TITLE")), (presenter.HasIndicator, presenter.ArmsNextStart, presenter.HeaderText));
+            });
+        }
+
+        [Fact]
+        public void GatewayEligibilityControlsArmingStatusAndApplyRefusal()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                capture.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
+                capture.SetGatewayConfiguration(GatewayConfiguration("http://gateway.test:8080"));
+                WpfTestHost.Pump();
+
+                Assert.False(capture.CanArmBreakpoints);
+                Assert.False(presenter.ArmsNextStart);
+                Assert.Equal(Text("BREAKPOINTS_STATUS_GATEWAY_SCOPE_REQUIRED"), presenter.StatusText);
+
+                presenter.DraftUrl = "http://127.0.0.1:8000/other";
+                string marker = LogMarker();
+                (BreakpointApplyOutcome outcome, string message) = presenter.Apply();
+                Assert.Equal(BreakpointApplyOutcome.Failed, outcome);
+                Assert.Equal(Text("BREAKPOINTS_APPLY_GATEWAY_SCOPE_REQUIRED"), message);
+                Assert.DoesNotContain(
+                    "Applying the breakpoint setup failed",
+                    LoggedSince(marker),
+                    StringComparison.Ordinal);
+
+                BreakpointPlan plan = CompilePlan(
+                    "https://api.example.test/items?mode=full",
+                    BreakpointTargetScope.AnyHttpOrigin,
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse);
+                capture.ApplyBreakpointConfiguration(new(
+                    LocalTestCapture: true,
+                    PauseEnabled: true,
+                    Target: null,
+                    Plan: plan));
+                presenter.Refresh();
+
+                Assert.True(capture.CanArmBreakpoints);
+                Assert.True(presenter.ArmsNextStart);
+                Assert.Equal(Text("BREAKPOINTS_STATUS_STOPPED_ARMS"), presenter.StatusText);
+            });
+        }
+
+        [Fact]
+        public void MultiStagePlanPresenterIsPlanAwareStoppedAndArmed()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointPlan plan = CompilePlan(
+                    "http://127.0.0.1:8000/items?mode=full",
+                    BreakpointTargetScope.LoopbackOnly,
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.MockResponse |
+                        BreakpointCheckpointFlags.ForwardedResponse,
+                    new HashSet<int> { 201 });
+                capture.ApplyBreakpointConfiguration(new(
+                    LocalTestCapture: true,
+                    PauseEnabled: true,
+                    Target: null,
+                    Plan: plan));
+                BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
+
+                presenter.Refresh();
+                Assert.True(presenter.ArmsNextStart);
+                Assert.Contains(plan.Matcher.Pattern, presenter.CommittedText, StringComparison.Ordinal);
+                Assert.Equal(Text("BREAKPOINTS_STATUS_STOPPED_ARMS"), presenter.StatusText);
+                Assert.Null(presenter.RunStage);
+
+                var queue = new BreakpointCoordinator(plan);
+                var run = new BreakpointOperator(queue);
+                try
+                {
+                    capture.Breakpoints.BeginRun(run, Endpoint);
+                    presenter.Refresh();
+
+                    Assert.True(presenter.IsArmed);
+                    Assert.False(presenter.HasOriginNote);
+                    Assert.Contains(plan.Matcher.Pattern, presenter.StatusText, StringComparison.Ordinal);
+                    Assert.Contains(Endpoint, presenter.StatusText, StringComparison.Ordinal);
+                    Assert.Null(presenter.RunStage);
+                }
+                finally
+                {
+                    capture.Breakpoints.EndRun(run.Generation);
+                    WpfTestHost.Complete(run.DisposeAsync().AsTask(), Patience);
+                    WpfTestHost.Complete(queue.DisposeAsync().AsTask(), Patience);
+                }
+            });
+        }
+
+        [Fact]
+        public void MatchRuleOriginNoteTracksOnlyForwardedResponseRows()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointPlan plan = CompilePlan(
+                    "http://127.0.0.1:8000/items",
+                    BreakpointTargetScope.LoopbackOnly,
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse);
+                capture.ApplyBreakpointConfiguration(new(true, true, null, plan));
+                var queue = new BreakpointCoordinator(plan, capacity: 3);
+                var run = new BreakpointOperator(queue);
+                capture.Breakpoints.BeginRun(run, Endpoint);
+                BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
+                var raised = new List<string>();
+                presenter.PropertyChanged += (_, args) => raised.Add(args.PropertyName);
+                var target = new Uri("http://127.0.0.1:8000/items");
+                try
+                {
+                    Assert.False(presenter.HasOriginNote);
+                    Assert.Equal(string.Empty, presenter.OriginNoteText);
+
+                    BreakpointFlight requestFlight = queue.BeginFlight("GET", target);
+                    Task<BreakpointWaitStatus> requestWaiting = queue.PauseAsync(
+                        requestFlight,
+                        BreakpointStage.Request,
+                        new ClientRequest { RequestNumber = 1, Method = "GET" },
+                        target,
+                        CancellationToken.None);
+                    capture.Breakpoints.ApplyView(run.Snapshot());
+                    Assert.Equal(BreakpointStage.Request, Assert.Single(presenter.Rows).Stage);
+                    Assert.False(presenter.HasOriginNote);
+                    Assert.DoesNotContain(nameof(BreakpointsPresenter.HasOriginNote), raised);
+
+                    BreakpointFlight responseFlight = queue.BeginFlight("GET", target);
+                    var responseRequest = new ClientRequest { RequestNumber = 2, Method = "GET" };
+                    Task<BreakpointWaitStatus> admittedRequest = queue.PauseAsync(
+                        responseFlight,
+                        BreakpointStage.Request,
+                        responseRequest,
+                        target,
+                        CancellationToken.None);
+                    BreakpointPause requestPause = run.Snapshot().Pending.Single(
+                        pause => pause.RequestNumber == 2);
+                    Assert.Equal(
+                        BreakpointDecisionStatus.Accepted,
+                        run.TryDecide(run.Generation, requestPause.Id, resume: true));
+                    Assert.Equal(
+                        BreakpointWaitStatus.Resumed,
+                        WpfTestHost.Complete(admittedRequest, Patience));
+                    Task<BreakpointWaitStatus> responseWaiting = queue.PauseAsync(
+                        responseFlight,
+                        BreakpointStage.OriginResponse,
+                        responseRequest,
+                        target,
+                        CancellationToken.None,
+                        new ServerResponse { Status = "200" },
+                        EgressProvenance.Direct);
+                    raised.Clear();
+                    capture.Breakpoints.ApplyView(run.Snapshot());
+
+                    Assert.True(presenter.HasOriginNote);
+                    Assert.Equal(Text("BREAKPOINTS_ORIGIN_NOTE"), presenter.OriginNoteText);
+                    Assert.Contains(nameof(BreakpointsPresenter.HasOriginNote), raised);
+                    Assert.Contains(nameof(BreakpointsPresenter.OriginNoteText), raised);
+
+                    BreakpointFlight laterRequestFlight = queue.BeginFlight("GET", target);
+                    Task<BreakpointWaitStatus> laterRequestWaiting = queue.PauseAsync(
+                        laterRequestFlight,
+                        BreakpointStage.Request,
+                        new ClientRequest { RequestNumber = 3, Method = "GET" },
+                        target,
+                        CancellationToken.None);
+                    raised.Clear();
+                    capture.Breakpoints.ApplyView(run.Snapshot());
+
+                    Assert.Equal([1, 2, 3], presenter.Rows.Select(row => row.RequestNumber));
+                    Assert.Equal(BreakpointStage.Request, presenter.Rows[presenter.Rows.Count - 1].Stage);
+                    Assert.True(presenter.HasOriginNote);
+                    Assert.DoesNotContain(nameof(BreakpointsPresenter.HasOriginNote), raised);
+                    Assert.DoesNotContain(nameof(BreakpointsPresenter.OriginNoteText), raised);
+
+                    BreakpointPause responsePause = run.Snapshot().Pending.Single(
+                        pause => pause.Stage == BreakpointStage.OriginResponse);
+                    raised.Clear();
+                    Assert.Equal(
+                        BreakpointDecisionStatus.Accepted,
+                        run.TryDecide(run.Generation, responsePause.Id, resume: true));
+                    Assert.Equal(
+                        BreakpointWaitStatus.Resumed,
+                        WpfTestHost.Complete(responseWaiting, Patience));
+                    capture.Breakpoints.ApplyView(run.Snapshot());
+
+                    Assert.Equal([1, 3], presenter.Rows.Select(row => row.RequestNumber));
+                    Assert.All(
+                        presenter.Rows,
+                        row => Assert.Equal(BreakpointStage.Request, row.Stage));
+                    Assert.False(presenter.HasOriginNote);
+                    Assert.Equal(string.Empty, presenter.OriginNoteText);
+                    Assert.Contains(nameof(BreakpointsPresenter.HasOriginNote), raised);
+                    Assert.Contains(nameof(BreakpointsPresenter.OriginNoteText), raised);
+
+                    BreakpointPause[] finalRequests = run.Snapshot().Pending.ToArray();
+                    Assert.Equal([1, 3], finalRequests.Select(pause => pause.RequestNumber));
+                    Assert.All(finalRequests, pause => Assert.Equal(
+                        BreakpointDecisionStatus.Accepted,
+                        run.TryDecide(run.Generation, pause.Id, resume: true)));
+                    Assert.All(
+                        WpfTestHost.Complete(
+                            Task.WhenAll(requestWaiting, laterRequestWaiting),
+                            Patience),
+                        outcome => Assert.Equal(BreakpointWaitStatus.Resumed, outcome));
+                }
+                finally
+                {
+                    capture.Breakpoints.EndRun(run.Generation);
+                    WpfTestHost.Complete(run.DisposeAsync().AsTask(), Patience);
+                    WpfTestHost.Complete(queue.DisposeAsync().AsTask(), Patience);
+                }
             });
         }
 
@@ -481,7 +863,7 @@ namespace XMAT.Tests.Proxy
             });
         }
 
-        // At the origin-response stage they say the origin already has the request; the decided row leaves at once.
+        // A forwarded-response row says abort cannot undo earlier effects; the decided row leaves at once.
         [Theory]
         [InlineData(0, true)]
         [InlineData(0, false)]
@@ -519,9 +901,14 @@ namespace XMAT.Tests.Proxy
                     view.ShowRequestButton.ToolTip);
                 if (stage == BreakpointStage.OriginResponse)
                 {
-                    Assert.Equal((Visibility.Visible, "The origin already received these requests; abort does not undo their effects."),
+                    Assert.Equal(
+                        (Visibility.Visible,
+                            "Requests paused at the forwarded-response stage have already been forwarded. " +
+                            "Aborting their responses does not undo earlier effects."),
                         (view.OriginNote.Visibility, view.OriginNote.Text));
-                    Assert.EndsWith("The origin already received the request; abort does not undo its effects.",
+                    Assert.EndsWith(
+                        "The request was already sent to the origin or upstream gateway; " +
+                        "abort does not undo earlier effects.",
                         (string)view.AbortButton.ToolTip);
                 }
                 else
@@ -543,7 +930,10 @@ namespace XMAT.Tests.Proxy
                 Assert.StartsWith(resume ? "Request #5 resumed." : "Request #5 aborted.", said);
                 if (!resume && stage == BreakpointStage.OriginResponse)
                 {
-                    Assert.EndsWith("The origin already received the request; abort does not undo its effects.", said);
+                    Assert.EndsWith(
+                        "The request was already sent to the origin or upstream gateway; " +
+                        "abort does not undo earlier effects.",
+                        said);
                 }
                 Assert.Empty(presenter.Rows);
                 Assert.Empty(view.PauseGrid.Items);
@@ -554,6 +944,63 @@ namespace XMAT.Tests.Proxy
                 run.Update();
                 Assert.Empty(presenter.Rows);
                 Assert.Equal("No requests are paused.", view.QueueText.Text);
+            });
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        public void BulkDecisionButtonsUseTheShownSnapshotInBothLooks(bool newLook, bool resume)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus>[] waiting =
+                [
+                    run.Pause(1),
+                    run.Pause(2),
+                    run.Pause(3),
+                ];
+                BreakpointsView view = Show(window, capture, newLook).View;
+                var resumeAll = Assert.IsType<Button>(view.FindName("ResumeAllButton"));
+                var abortAll = Assert.IsType<Button>(view.FindName("AbortAllButton"));
+
+                Assert.Equal(Text("BREAKPOINTS_RESUME_ALL", 3), resumeAll.Content);
+                Assert.Equal(Text("BREAKPOINTS_ABORT_ALL", 3), abortAll.Content);
+                Assert.True(resumeAll.IsEnabled);
+                Assert.True(abortAll.IsEnabled);
+
+                Click(resume ? resumeAll : abortAll);
+
+                BreakpointWaitStatus expected = resume ? BreakpointWaitStatus.Resumed : BreakpointWaitStatus.Aborted;
+                Assert.All(waiting, pause => Assert.Equal(expected, WpfTestHost.Complete(pause, Patience)));
+                Assert.Empty(view.Presenter.Rows);
+                Assert.False(resumeAll.IsEnabled);
+                Assert.False(abortAll.IsEnabled);
+                Assert.NotEqual(string.Empty, view.NoticeText.Text);
+            });
+        }
+
+        [Fact]
+        public void BulkDecisionRunEndedNoticeDoesNotRemoveTheShownPause()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting = run.Pause(1);
+                BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
+                BreakpointPauseRow row = Assert.Single(presenter.Rows);
+                WpfTestHost.Complete(run.Operator.DisposeAsync().AsTask(), Patience);
+
+                string notice = presenter.DecideAll(resume: true);
+
+                Assert.Equal(Text("BREAKPOINTS_BATCH_RUN_ENDED"), notice);
+                Assert.Same(row, Assert.Single(presenter.Rows));
+                Assert.False(waiting.IsCompleted);
             });
         }
 
@@ -864,6 +1311,62 @@ namespace XMAT.Tests.Proxy
         private static WebServiceDeviceCaptureController NewCapture(
             DeviceType type = DeviceType.GenericProxyDevice, bool readOnly = false) =>
             new("Breakpoints test", type, readOnly, new ProxyPortPool());
+
+        private static BreakpointPlan CompilePlan(
+            string pattern,
+            BreakpointTargetScope scope,
+            BreakpointCheckpointFlags stages,
+            IReadOnlySet<int> statuses = null)
+        {
+            var spec = new BreakpointPlanSpec(
+                1,
+                scope,
+                new(
+                    new(pattern, "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    stages,
+                    statuses));
+            OperationResult<BreakpointPlan> result = WpfTestHost.Complete(
+                new CompileBreakpointPlanOperation().ExecuteAsync(spec, OperationContext.None, CancellationToken.None),
+                Patience);
+            Assert.True(result.Succeeded);
+            return result.Value;
+        }
+
+        private static string LogMarker()
+        {
+            string marker = nameof(BreakpointsUiTests) + " marker " + Guid.NewGuid().ToString("N");
+            PublicUtilities.AppLog(LogLevel.INFO, marker);
+            return marker;
+        }
+
+        private static string LoggedSince(string marker)
+        {
+            string end = LogMarker();
+            string path = Path.Join(PublicUtilities.StorageDirectoryPath, "Logs", "application.log");
+            var waited = Stopwatch.StartNew();
+            while (true)
+            {
+                string text;
+                using (var file = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                using (var reader = new StreamReader(file))
+                {
+                    text = reader.ReadToEnd();
+                }
+                int start = text.IndexOf(marker, StringComparison.Ordinal);
+                int stop = start < 0 ? -1 : text.IndexOf(end, start, StringComparison.Ordinal);
+                if (stop >= 0)
+                {
+                    return text[(start + marker.Length)..stop];
+                }
+                Assert.True(waited.Elapsed < TimeSpan.FromSeconds(20), path + " did not record the markers in time.");
+                WpfTestHost.Pump();
+                Thread.Sleep(10);
+            }
+        }
 
         private static BreakpointTarget Target(BreakpointStage stage) => BreakpointTarget.Create(Url, stage, "url");
 

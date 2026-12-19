@@ -2053,7 +2053,7 @@ namespace XMAT.WebServiceCapture
             {
                 throw new CapturePrerequisiteException(CaptureOperationFailure.GatewayConfigurationInvalid);
             }
-            if (arm && !(SupportsBreakpoints && breakpoints.CanArm))
+            if (arm && !IsBreakpointConfigurationEligible(breakpoints))
             {
                 throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
             }
@@ -2089,7 +2089,7 @@ namespace XMAT.WebServiceCapture
             BreakpointRun run = null;
             if (arm)
             {
-                run = _breakpointRun = new BreakpointRun(breakpoints.Target, RevokeAsync);
+                run = _breakpointRun = new BreakpointRun(breakpoints, RevokeAsync);
                 options.RequestBreakpoints = run.Queue;
                 options.BreakpointCaptureEnding = run.Ending.Token;
             }

@@ -204,8 +204,8 @@ Gateway mode is isolated by construction:
   pipelined HTTP is refused if the upgrade is declined, while a successful WebSocket upgrade becomes opaque. A
   connection can queue at most **3,276** observed heads under the default 128 MiB budget.
 - Existing shaping remains on the client-to-XMAT leg; XMAT does not claim to shape or measure the gateway leg.
-- Gateway mode disables native HTTP/3. It also cannot publish a managed replay route or arm the current loopback-only
-  breakpoints. These are explicit compatibility gates, not permission to route either feature Direct.
+- Gateway mode disables native HTTP/3. It also cannot publish a managed replay route or arm Exact loopback URL or a
+  loopback-only Match rule. These are explicit compatibility gates, not permission to route either feature Direct.
 
 An HTTPS gateway and an intercepted HTTPS origin use normal Windows chain and hostname validation in gateway mode.
 Legacy Direct captures retain XMAT's existing permissive origin-certificate behavior in this layer. Opaque CONNECT
@@ -314,24 +314,36 @@ Developers extending this feature can use the [maintainer guide](network-shaping
 
 ## Breakpoints
 
-Breakpoints pause traffic to one URL of a local test service until you let it continue or answer it yourself.
-Breakpoints currently pause unchanged local-test traffic. General matching, non-loopback targets, response-status
-filters, request/response editing, chained pauses and bulk decisions are deferred. Streaming responses, opaque
-tunnels, WebSockets and native HTTP/3 are excluded.
+Breakpoints pause matched HTTP traffic until you let it continue or answer it yourself. **Exact loopback URL**
+retains one loopback-IP URL and one stage. **Match rule** adds a shared URL/method matcher, optional final-response
+status filter, explicit per-capture authorization, request-then-response chaining and snapshot bulk decisions.
+Neither mode edits traffic. Streaming responses, opaque tunnels, WebSockets and native HTTP/3 are excluded.
 
 Only live captures of a generic proxy device can pause traffic. Set them up on the capture's **Breakpoints** tab
 while the capture is stopped:
 
 - **Listen on this PC only (127.0.0.1)** makes the capture's proxy listen on 127.0.0.1 from its next start, so only
   programs on this PC can use it. A capture that pauses traffic always listens this way.
-- **Pause traffic to one URL from the next toolbar Start** pauses traffic to the **URL**: one exact `http` or `https`
-  URL on a loopback IP address, without credentials, a query or a fragment, such as `http://127.0.0.1:8000/sample`.
-  Every method except CONNECT matches. Other URLs follow normal capture policy.
+- **Pause matching traffic from the next toolbar Start** can use **Exact loopback URL**: one exact `http` or `https`
+  URL on a loopback IP address, without credentials, a query or a fragment, such as
+  `http://127.0.0.1:8000/sample`. Every method except CONNECT matches. Other URLs follow normal capture policy.
+- Choosing a **Match rule** option under **Pause** shares one matcher across the selected stages. Choose URL
+  pattern, exact, contains, does-not-contain or bounded non-backtracking regular expression matching and comparison.
+  Choose method or `*`, Request, Mock response and/or Forwarded response, optional final response statuses from 200
+  through 599, and scope. Exact matches may include queries but reject credentials and fragments.
+- Leave **Any HTTP origin** cleared to match literal loopback IP origins only. This never resolves DNS, so `localhost`
+  is not a literal loopback origin. Selecting it is an explicit per-capture authorization for HTTP(S) origins
+  including DNS names. The capture's proxy still listens on 127.0.0.1 only.
 - **Pause** chooses what waits:
-  - **Requests, before XMAT forwards them**, and only those that policy and AutoResponder would forward.
-  - **Buffered origin responses, before the client gets them**. The origin has **already received the request**.
-  - **AutoResponder mock responses, before the client gets them**, including a configured local 404. The origin is
-    not contacted; a request that no rule answers and that passes through to the origin is not paused.
+  - **Exact loopback URL: requests, before XMAT forwards them**, and only those that policy and AutoResponder would
+    forward. For a Match rule, **Request** runs before AutoResponder.
+  - **Exact loopback URL: forwarded responses, before the client gets them**. The request has **already been sent**
+    to the origin or upstream gateway; this does not prove that the origin received it. The Match rule check box is
+    **Forwarded response**.
+  - **Exact loopback URL: AutoResponder mock responses, before the client gets them**, including a configured local
+    404. The origin is not contacted. The Match rule check box is **Mock response**. A Match rule can chain one
+    request pause and one actual mock or forwarded-response pause for the same exchange; it never pauses both
+    response sources.
 
 Nothing changes until you choose **Apply**, and **Revert** discards your changes. A Start with changes that are not
 applied, including one that applies a port change, leaves the capture stopped until you apply or revert them.
@@ -342,32 +354,41 @@ them, so while a port change is pending the button keeps its usual label. A setu
 capture stopped. While a capture is armed, its toolbar and its tab's name say so and how many requests are paused, so
 a pause shows whichever tab is open.
 
-Each pause is a row of **Paused requests**: its request number, stage, method, body size and time left. Select it,
-then:
+Each pause is a row of **Paused requests**: its request number, stage, method, body size and time left. A chained
+exchange gets a fresh decision ID and a fresh 30-second limit at each of its at most two pauses. Select a row, then:
 
 - **Resume** lets it continue unchanged: a paused request goes to the origin once, and a paused response goes to the
   client. Its row in the capture list shows the result.
 - **Abort** answers it with `403`. A paused request is not forwarded, and a paused mock response is replaced without
-  contacting the origin. A paused origin response is replaced with an empty `403`, but **the origin already received
-  the request; abort does not undo its effects**.
+  contacting the origin. A paused forwarded response is replaced with an empty `403`, but **the request was already
+  sent to the origin or upstream gateway; abort does not undo earlier effects**.
 - **Show request** selects its request in the capture list and shows it on **Request/Response**; a paused response
   shows there only once XMAT sends a response. When the list's filters or search hide the request, XMAT says so and
   leaves them as they are.
+- **Resume all** and **Abort all** freeze the currently shown generation and exact pending IDs, then report accepted
+  and skipped counts. Pauses admitted afterward, including a chained response pause admitted after a request resumes,
+  are not included. Expired and already-decided items are skipped truthfully; cancelling before commit changes
+  nothing.
 
 XMAT answers a pause that waits 30 seconds with `504`. At 50 paused requests or 32 MiB of paused messages, it answers
 further matches with `503` rather than forwarding them; with 50 paused, the tab says it holds no more. The capture
 records these answers, and aborts, as XMAT's own.
 
 Stopping the capture closes every pause without a response: paused requests are never forwarded, and paused responses
-never reach the client although their origin already received the request. When a capture ends, paused requests are
-closed without a response; some clients retry them. Treat a resent request as a new one. When XMAT can no longer show
-the paused requests, it revokes the breakpoints: until the capture stops, traffic that would pause is closed without a
-response, and at the origin-response stage the origin has still received each request.
+never reach the client although their request was already sent to the origin or upstream gateway. When a capture ends,
+paused requests are closed without a response; some clients retry them. Treat a resent request as a new one. When
+XMAT can no longer show the paused requests, it revokes the breakpoints: until the capture stops, traffic that would
+pause is closed without a response, and at the forwarded-response stage each request was already sent.
+
+An upstream gateway keeps Exact loopback URL and loopback-only Match rules ineligible. Apply a Match rule with
+**Any HTTP origin** selected to authorize arming. XMAT matches the requested origin, never the gateway endpoint.
+The toolbar does not silently start unarmed when a pausing setup is ineligible; it refuses before opening a listener.
 
 [`xmat capture`](cli.md) pauses the same traffic in a local terminal with `--break-request URL`,
 `--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE` (also `--rules`), and the person at
 the terminal types each decision. [Agent Access](agent-access.md) only observes: `xmat_get_breakpoints` reports the
-state and the pending pauses, and no tool resumes or aborts them.
+state, the stages it pauses at and the pending pauses with each one's stage and egress, and no tool resumes, aborts or
+arms them.
 
 ## Mock responses with AutoResponder
 

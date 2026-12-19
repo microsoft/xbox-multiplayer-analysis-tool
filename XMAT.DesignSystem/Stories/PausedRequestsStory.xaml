@@ -4,7 +4,7 @@
           xmlns:ds="clr-namespace:XMAT.DesignSystem"
           xmlns:capture="clr-namespace:XMAT.WebServiceCapture;assembly=XboxMultiplayerAnalysisTool"
           Title="Paused requests"
-          Summary="A web proxy capture's Breakpoints tab: the setup that the capture's next toolbar Start arms, and the traffic to one loopback URL that the armed capture then holds at the chosen stage until it's resumed or aborted, for at most 30 seconds. Each example is the real tab, showing a capture that the page sets up without a proxy: made-up requests, on a clock that stands still."
+          Summary="Example pauses at each legal stage, with a fixed clock."
           Section="Patterns"
           DefinedIn="XMAT/Engines/WebServiceProxy/Views/BreakpointsView.xaml, XMAT/Engines/WebServiceProxy/Models/BreakpointsPresenter.cs">
     <StackPanel>
@@ -19,21 +19,28 @@
             <ds:StoryExample Caption="Applied: the next toolbar Start pauses requests">
                 <capture:BreakpointsView x:Name="AppliedView" Width="560"/>
             </ds:StoryExample>
+            <ds:StoryExample Caption="Applied Match rule: matching, stages, statuses and scope">
+                <capture:BreakpointsView x:Name="PlanView" Width="560"/>
+            </ds:StoryExample>
             <ds:StoryExample Caption="A capture of a device that can't pause traffic">
                 <capture:BreakpointsView x:Name="UnsupportedView" Width="560"/>
             </ds:StoryExample>
         </ds:StorySection>
 
-        <ds:StorySection Title="Paused requests" StyleName="BreakpointsView, DataGrid (default style), MessageGridHeaderStyle, with WarningTextBrush"
-                         Description="While the armed capture runs, its setup is locked, and each request to the URL waits at the chosen stage in a row, oldest first, with the seconds it has left. Resume and Abort act on the selected row; their tooltips say what each does at its stage. At the origin-response stage the origin already has the requests, so a warning says that abort doesn't undo their effects. With 50 paused, the most XMAT holds, the tab says that XMAT answers other requests that would pause with 503. The tab's name, and an indicator beside the capture's toolbar, show the count whichever tab is open.">
+        <ds:StorySection Title="Paused requests"
+                         StyleName="BreakpointsView, DataGrid, MessageGridHeaderStyle, WarningTextBrush"
+                         Description="Staged pauses, bulk actions, the 50-pause/503 limit and already-sent warning.">
             <ds:StoryExample Caption="Armed, with nothing paused yet">
                 <capture:BreakpointsView x:Name="ArmedView" Width="560"/>
             </ds:StoryExample>
             <ds:StoryExample Caption="Requests paused, the oldest selected">
                 <capture:BreakpointsView x:Name="PendingView" Width="560"/>
             </ds:StoryExample>
-            <ds:StoryExample Caption="Origin responses paused, with the warning">
+            <ds:StoryExample Caption="Forwarded responses paused, with the warning">
                 <capture:BreakpointsView x:Name="OriginView" Width="560"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="Match rule: two exchanges at different stages, with bulk actions">
+                <capture:BreakpointsView x:Name="ChainedView" Width="560"/>
             </ds:StoryExample>
             <!-- The tab scrolls; the example is as tall as a short inspector, scrolled to the paused requests. -->
             <ds:StoryExample Caption="Full: 50 paused, scrolled to the list">

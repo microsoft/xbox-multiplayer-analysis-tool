@@ -6,10 +6,14 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
+using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.WebServiceCapture.Models
@@ -30,8 +34,18 @@ namespace XMAT.WebServiceCapture.Models
             (nameof(CanEditLocalTest), presenter => presenter.CanEditLocalTest),
             (nameof(DraftLocalTest), presenter => presenter.DraftLocalTest),
             (nameof(DraftPause), presenter => presenter.DraftPause),
+            (nameof(DraftPlan), presenter => presenter.DraftPlan),
+            (nameof(CanEditPlan), presenter => presenter.CanEditPlan),
             (nameof(DraftStageIndex), presenter => presenter.DraftStageIndex),
             (nameof(DraftUrl), presenter => presenter.DraftUrl),
+            (nameof(DraftMatchModeIndex), presenter => presenter.DraftMatchModeIndex),
+            (nameof(DraftComparisonIndex), presenter => presenter.DraftComparisonIndex),
+            (nameof(DraftMethod), presenter => presenter.DraftMethod),
+            (nameof(DraftRequestStage), presenter => presenter.DraftRequestStage),
+            (nameof(DraftMockStage), presenter => presenter.DraftMockStage),
+            (nameof(DraftForwardedStage), presenter => presenter.DraftForwardedStage),
+            (nameof(DraftStatusCodes), presenter => presenter.DraftStatusCodes),
+            (nameof(DraftAnyHttpOrigin), presenter => presenter.DraftAnyHttpOrigin),
             (nameof(IsDirty), presenter => presenter.IsDirty),
             (nameof(CanApply), presenter => presenter.CanApply),
             (nameof(CanRevert), presenter => presenter.CanRevert),
@@ -48,6 +62,9 @@ namespace XMAT.WebServiceCapture.Models
             (nameof(QueueText), presenter => presenter.QueueText),
             (nameof(OriginNoteText), presenter => presenter.OriginNoteText),
             (nameof(HasOriginNote), presenter => presenter.HasOriginNote),
+            (nameof(CanDecideAll), presenter => presenter.CanDecideAll),
+            (nameof(ResumeAllText), presenter => presenter.ResumeAllText),
+            (nameof(AbortAllText), presenter => presenter.AbortAllText),
         };
 
         private readonly WebServiceDeviceCaptureController _controller;
@@ -69,8 +86,17 @@ namespace XMAT.WebServiceCapture.Models
         private bool _applying;
         private bool _draftLocalTest;
         private bool _draftPause;
+        private bool _draftPlan;
         private int _draftStageIndex;
         private string _draftUrl = string.Empty;
+        private int _draftMatchModeIndex;
+        private int _draftComparisonIndex;
+        private string _draftMethod = "GET";
+        private bool _draftRequestStage = true;
+        private bool _draftMockStage;
+        private bool _draftForwardedStage;
+        private string _draftStatusCodes = string.Empty;
+        private int _draftScopeIndex;
         private string _notice;
 
         private BreakpointsPresenter(WebServiceDeviceCaptureController controller)
@@ -138,18 +164,58 @@ namespace XMAT.WebServiceCapture.Models
             }
         }
 
-        // UI indices map to request, origin-response, and mock-response stages.
+        public bool DraftPlan
+        {
+            get => _draftPlan;
+            set
+            {
+                if (_draftPlan == value)
+                {
+                    return;
+                }
+                _draftPlan = value;
+                if (value)
+                {
+                    _draftRequestStage = StageAt(_draftStageIndex) == BreakpointStage.Request;
+                    _draftMockStage = StageAt(_draftStageIndex) == BreakpointStage.MockResponse;
+                    _draftForwardedStage = StageAt(_draftStageIndex) == BreakpointStage.OriginResponse;
+                    _draftStageIndex = PlanStageIndex(DraftStages);
+                }
+                else
+                {
+                    _draftStageIndex = StageIndex(
+                        _draftRequestStage ? BreakpointStage.Request :
+                        _draftMockStage ? BreakpointStage.MockResponse : BreakpointStage.OriginResponse);
+                }
+                Publish();
+            }
+        }
+
+        public bool CanEditPlan => IsSetupEnabled && _draftPlan;
+
+        // Indices 0-2 are Exact loopback URL stages; 3-5 are Match rule presets; -1 is a custom stage set.
         public int DraftStageIndex
         {
             get => _draftStageIndex;
             set
             {
-                int index = Math.Clamp(value, 0, 2);
+                int index = Math.Clamp(value, -1, 5);
                 if (_draftStageIndex == index)
                 {
                     return;
                 }
                 _draftStageIndex = index;
+                if (index >= 3)
+                {
+                    _draftPlan = true;
+                    _draftRequestStage = true;
+                    _draftMockStage = index is 3 or 5;
+                    _draftForwardedStage = index is 4 or 5;
+                }
+                else if (index >= 0)
+                {
+                    _draftPlan = false;
+                }
                 Publish();
             }
         }
@@ -165,6 +231,81 @@ namespace XMAT.WebServiceCapture.Models
                     return;
                 }
                 _draftUrl = url;
+                Publish();
+            }
+        }
+
+        public int DraftMatchModeIndex
+        {
+            get => _draftMatchModeIndex;
+            set
+            {
+                int index = Math.Clamp(value, 0, 4);
+                if (_draftMatchModeIndex == index)
+                {
+                    return;
+                }
+                _draftMatchModeIndex = index;
+                Publish();
+            }
+        }
+
+        public int DraftComparisonIndex
+        {
+            get => _draftComparisonIndex;
+            set
+            {
+                int index = Math.Clamp(value, 0, 2);
+                if (_draftComparisonIndex == index)
+                {
+                    return;
+                }
+                _draftComparisonIndex = index;
+                Publish();
+            }
+        }
+
+        public string DraftMethod
+        {
+            get => _draftMethod;
+            set => SetDraftText(ref _draftMethod, value);
+        }
+
+        public bool DraftRequestStage
+        {
+            get => _draftRequestStage;
+            set => SetDraftFlag(ref _draftRequestStage, value);
+        }
+
+        public bool DraftMockStage
+        {
+            get => _draftMockStage;
+            set => SetDraftFlag(ref _draftMockStage, value);
+        }
+
+        public bool DraftForwardedStage
+        {
+            get => _draftForwardedStage;
+            set => SetDraftFlag(ref _draftForwardedStage, value);
+        }
+
+        public string DraftStatusCodes
+        {
+            get => _draftStatusCodes;
+            set => SetDraftText(ref _draftStatusCodes, value);
+        }
+
+        public bool DraftAnyHttpOrigin
+        {
+            get => _draftScopeIndex == 1;
+            set
+            {
+                int index = value ? 1 : 0;
+                if (_draftScopeIndex == index)
+                {
+                    return;
+                }
+                _draftScopeIndex = index;
                 Publish();
             }
         }
@@ -188,6 +329,14 @@ namespace XMAT.WebServiceCapture.Models
                 BreakpointConfiguration committed = _settings.Configuration;
                 if (committed.CanArm)
                 {
+                    if (committed.Plan != null)
+                    {
+                        return Text(
+                            "BREAKPOINTS_COMMITTED_PLAN",
+                            committed.Plan.Matcher.Pattern,
+                            StagesText(committed.Plan.Stages),
+                            ScopeText(committed.Plan.Scope));
+                    }
                     return Text(committed.Target.Stage switch
                     {
                         BreakpointStage.OriginResponse => "BREAKPOINTS_COMMITTED_ORIGIN",
@@ -200,7 +349,8 @@ namespace XMAT.WebServiceCapture.Models
         }
 
         // A port-change start deliberately does not arm breakpoints.
-        public bool ArmsNextStart => _supported && _settings.Configuration.CanArm && !_running && !_pendingPort;
+        public bool ArmsNextStart =>
+            _controller.IsBreakpointConfigurationEligible(_settings.Configuration) && !_running && !_pendingPort;
 
         public bool IsArmed => _settings.IsArmed;
 
@@ -238,12 +388,22 @@ namespace XMAT.WebServiceCapture.Models
                 BreakpointOperator run = _settings.Operator;
                 if (run != null && _settings.IsRevoked)
                 {
-                    return Text(run.Stage == BreakpointStage.OriginResponse
-                        ? "BREAKPOINTS_STATUS_REVOKED_ORIGIN"
-                        : "BREAKPOINTS_STATUS_REVOKED", run.Target.Url);
+                    return run.Target == null
+                        ? Text("BREAKPOINTS_STATUS_REVOKED_PLAN", run.Plan.Matcher.Pattern)
+                        : Text(run.Stage == BreakpointStage.OriginResponse
+                            ? "BREAKPOINTS_STATUS_REVOKED_ORIGIN"
+                            : "BREAKPOINTS_STATUS_REVOKED", run.Target.Url);
                 }
                 if (run != null)
                 {
+                    if (run.Target == null)
+                    {
+                        return Text(
+                            "BREAKPOINTS_STATUS_ARMED_PLAN",
+                            run.Plan.Matcher.Pattern,
+                            StagesText(run.Stages),
+                            _settings.ListeningEndpoint);
+                    }
                     return Text(run.Stage switch
                     {
                         BreakpointStage.OriginResponse => "BREAKPOINTS_STATUS_ARMED_ORIGIN",
@@ -254,7 +414,9 @@ namespace XMAT.WebServiceCapture.Models
                 return Text(
                     _transitioning ? "BREAKPOINTS_STATUS_TRANSITIONING" :
                     _running ? "BREAKPOINTS_STATUS_UNARMED" :
-                    !_settings.Configuration.CanArm ? "BREAKPOINTS_STATUS_STOPPED" :
+                    GatewayScopeRequired(_settings.Configuration) ? "BREAKPOINTS_STATUS_GATEWAY_SCOPE_REQUIRED" :
+                    !_controller.IsBreakpointConfigurationEligible(_settings.Configuration)
+                        ? "BREAKPOINTS_STATUS_STOPPED" :
                     _pendingPort ? "BREAKPOINTS_STATUS_STOPPED_PORT" :
                     "BREAKPOINTS_STATUS_STOPPED_ARMS");
             }
@@ -267,11 +429,18 @@ namespace XMAT.WebServiceCapture.Models
             _rows.Count >= _settings.Operator.Capacity ? Text("BREAKPOINTS_PAUSED_FULL", _rows.Count) :
             Counted("BREAKPOINTS_PAUSED", _rows.Count);
 
-        public bool HasOriginNote => IsArmed && _settings.Operator.Stage == BreakpointStage.OriginResponse;
+        public bool HasOriginNote =>
+            IsArmed && _rows.Any(row => row.Stage == BreakpointStage.OriginResponse);
 
         public string OriginNoteText => HasOriginNote ? Text("BREAKPOINTS_ORIGIN_NOTE") : string.Empty;
 
-        internal BreakpointStage? RunStage => _settings.Operator?.Stage;
+        public bool CanDecideAll => IsArmed && _rows.Count > 0;
+
+        public string ResumeAllText => Text("BREAKPOINTS_RESUME_ALL", _rows.Count);
+
+        public string AbortAllText => Text("BREAKPOINTS_ABORT_ALL", _rows.Count);
+
+        internal BreakpointStage? RunStage => _settings.Operator?.Target?.Stage;
 
         // UI-thread lazy presenter.
         internal static BreakpointsPresenter For(WebServiceDeviceCaptureController controller)
@@ -319,22 +488,71 @@ namespace XMAT.WebServiceCapture.Models
             {
                 return (BreakpointApplyOutcome.None, null);
             }
-            string url = _draftUrl.Trim();
+            string pattern = _draftUrl.Trim();
             BreakpointTarget target = null;
-            if (url.Length > 0 && !BreakpointTarget.TryCreate(url, StageAt(_draftStageIndex), out target))
+            BreakpointPlan plan = null;
+            if (_draftPlan && (_draftPause || pattern.Length > 0))
             {
-                return (BreakpointApplyOutcome.UrlRefused, Text("BREAKPOINTS_URL_INVALID"));
+                BreakpointPlan committedPlan = _settings.Configuration.Plan;
+                if (committedPlan != null &&
+                    string.Equals(pattern, committedPlan.Matcher.Pattern, StringComparison.Ordinal) &&
+                    !PlanDiffers(committedPlan))
+                {
+                    plan = committedPlan;
+                }
+                else
+                {
+                    try
+                    {
+                        var spec = new BreakpointPlanSpec(
+                            1,
+                            ScopeAt(_draftScopeIndex),
+                            new(
+                                new(
+                                    pattern,
+                                    _draftMethod.Trim(),
+                                    MatchModeAt(_draftMatchModeIndex),
+                                    ComparisonAt(_draftComparisonIndex)),
+                                DraftStages,
+                                ParseStatusCodes(_draftStatusCodes)));
+                        plan = CompileBreakpointPlanOperation.Compile(spec);
+                    }
+                    catch (ArgumentException)
+                    {
+                        return (BreakpointApplyOutcome.PlanRefused, Text("BREAKPOINTS_PLAN_INVALID"));
+                    }
+                }
             }
-            if (_draftPause && target == null)
+            else if (!_draftPlan)
             {
-                return (BreakpointApplyOutcome.UrlRefused, Text("BREAKPOINTS_URL_REQUIRED"));
+                if (pattern.Length > 0 && !BreakpointTarget.TryCreate(pattern, StageAt(_draftStageIndex), out target))
+                {
+                    return (BreakpointApplyOutcome.UrlRefused, Text("BREAKPOINTS_URL_INVALID"));
+                }
+                if (_draftPause && target == null)
+                {
+                    return (BreakpointApplyOutcome.UrlRefused, Text("BREAKPOINTS_URL_REQUIRED"));
+                }
             }
-            var configuration = new BreakpointConfiguration(_draftLocalTest || _draftPause, _draftPause, target);
+            var configuration = new BreakpointConfiguration(_draftLocalTest || _draftPause, _draftPause, target, plan);
             string failure = null;
             _applying = true;
             try
             {
                 _controller.ApplyBreakpointConfiguration(configuration);
+            }
+            catch (CapturePrerequisiteException exception) when (
+                exception.Failure == CaptureOperationFailure.BreakpointsUnavailable)
+            {
+                if (GatewayScopeRequired(configuration))
+                {
+                    failure = Text("BREAKPOINTS_APPLY_GATEWAY_SCOPE_REQUIRED");
+                }
+                else
+                {
+                    PublicUtilities.AppLog(LogLevel.ERROR, $"Applying the breakpoint setup failed: {exception}");
+                    failure = Text("BREAKPOINTS_APPLY_FAILED");
+                }
             }
             catch (InvalidOperationException)
             {
@@ -404,6 +622,44 @@ namespace XMAT.WebServiceCapture.Models
             return text;
         }
 
+        internal string DecideAll(bool resume)
+        {
+            VerifyAccess();
+            BreakpointOperator run = _settings.Operator;
+            if (run == null)
+            {
+                RefreshSafely();
+                return Text("BREAKPOINTS_BATCH_RUN_ENDED");
+            }
+            var snapshot = new BreakpointOperatorView(
+                run.Generation,
+                _settings.View?.Version ?? -1,
+                Array.AsReadOnly(_rows.Select(row => row.Pause).ToArray()));
+            OperationResult<BreakpointBatchDecisionResult> result =
+                BreakpointBatchDecisionOperation.Decide(new(run, snapshot, resume), CancellationToken.None);
+            if (result.Outcome == OperationOutcome.PrerequisiteMissing)
+            {
+                RefreshSafely();
+                return Text("BREAKPOINTS_BATCH_RUN_ENDED");
+            }
+
+            int accepted = 0;
+            foreach (BreakpointBatchDecisionItem item in result.Value.Items)
+            {
+                if (item.Status == BreakpointDecisionStatus.Accepted)
+                {
+                    accepted++;
+                }
+                if (item.Status is BreakpointDecisionStatus.Accepted or BreakpointDecisionStatus.NotPending)
+                {
+                    _decided.Add(item.PauseId);
+                }
+            }
+            int skipped = result.Value.Items.Count - accepted;
+            RefreshSafely();
+            return Text(resume ? "BREAKPOINTS_BATCH_RESUMED" : "BREAKPOINTS_BATCH_ABORTED", accepted, skipped);
+        }
+
         internal static BreakpointStage StageAt(int index) => index switch
         {
             1 => BreakpointStage.OriginResponse,
@@ -417,6 +673,44 @@ namespace XMAT.WebServiceCapture.Models
             BreakpointStage.MockResponse => 2,
             _ => 0,
         };
+
+        internal static HttpRequestMatchMode MatchModeAt(int index) => index switch
+        {
+            1 => HttpRequestMatchMode.Exact,
+            2 => HttpRequestMatchMode.Contains,
+            3 => HttpRequestMatchMode.Not,
+            4 => HttpRequestMatchMode.Regex,
+            _ => HttpRequestMatchMode.Glob,
+        };
+
+        internal static int MatchModeIndex(HttpRequestMatchMode mode) => mode switch
+        {
+            HttpRequestMatchMode.Exact => 1,
+            HttpRequestMatchMode.Contains => 2,
+            HttpRequestMatchMode.Not => 3,
+            HttpRequestMatchMode.Regex => 4,
+            _ => 0,
+        };
+
+        internal static HttpRequestMatchComparison ComparisonAt(int index) => index switch
+        {
+            1 => HttpRequestMatchComparison.Ordinal,
+            2 => HttpRequestMatchComparison.OrdinalIgnoreCase,
+            _ => HttpRequestMatchComparison.Native,
+        };
+
+        internal static int ComparisonIndex(HttpRequestMatchComparison comparison) => comparison switch
+        {
+            HttpRequestMatchComparison.Ordinal => 1,
+            HttpRequestMatchComparison.OrdinalIgnoreCase => 2,
+            _ => 0,
+        };
+
+        internal static BreakpointTargetScope ScopeAt(int index) =>
+            index == 1 ? BreakpointTargetScope.AnyHttpOrigin : BreakpointTargetScope.LoopbackOnly;
+
+        internal static int ScopeIndex(BreakpointTargetScope scope) =>
+            scope == BreakpointTargetScope.AnyHttpOrigin ? 1 : 0;
 
         internal static string StageName(BreakpointStage stage) => Text(stage switch
         {
@@ -646,23 +940,148 @@ namespace XMAT.WebServiceCapture.Models
 
         private bool DiffersFrom(BreakpointConfiguration configuration)
         {
-            string url = _draftUrl.Trim();
+            string pattern = _draftUrl.Trim();
             BreakpointTarget target = configuration.Target;
+            BreakpointPlan plan = configuration.Plan;
 
-            bool stageCounts = target != null || url.Length > 0;
+            bool stageCounts = target != null || (!_draftPlan && pattern.Length > 0);
             return _draftLocalTest != configuration.LocalTestCapture ||
                 _draftPause != configuration.PauseEnabled ||
-                !string.Equals(url, target?.Url ?? string.Empty, StringComparison.Ordinal) ||
-                (stageCounts && _draftStageIndex != StageIndex(target?.Stage ?? BreakpointStage.Request));
+                _draftPlan != (plan != null) ||
+                !string.Equals(
+                    pattern,
+                    plan?.Matcher.Pattern ?? target?.Url ?? string.Empty,
+                    StringComparison.Ordinal) ||
+                (stageCounts && _draftStageIndex != StageIndex(target?.Stage ?? BreakpointStage.Request)) ||
+                plan != null && PlanDiffers(plan);
         }
 
         private void SetDraft(BreakpointConfiguration configuration)
         {
             _draftLocalTest = configuration.LocalTestCapture;
             _draftPause = configuration.PauseEnabled;
-            _draftStageIndex = StageIndex(configuration.Target?.Stage ?? BreakpointStage.Request);
-            _draftUrl = configuration.Target?.Url ?? string.Empty;
+            BreakpointPlan plan = configuration.Plan;
+            _draftPlan = plan != null;
+            _draftStageIndex = plan == null
+                ? StageIndex(configuration.Target?.Stage ?? BreakpointStage.Request)
+                : PlanStageIndex(plan.Stages);
+            _draftUrl = plan?.Matcher.Pattern ?? configuration.Target?.Url ?? string.Empty;
+            _draftMatchModeIndex = MatchModeIndex(plan?.Matcher.Mode ?? HttpRequestMatchMode.Glob);
+            _draftComparisonIndex = ComparisonIndex(plan?.Matcher.Comparison ?? HttpRequestMatchComparison.Native);
+            _draftMethod = plan?.Matcher.Method ?? "GET";
+            _draftRequestStage = plan?.Has(BreakpointCheckpointFlags.Request) ?? true;
+            _draftMockStage = plan?.Has(BreakpointCheckpointFlags.MockResponse) ?? false;
+            _draftForwardedStage = plan?.Has(BreakpointCheckpointFlags.ForwardedResponse) ?? false;
+            _draftStatusCodes = plan?.StatusCodes == null ? string.Empty : string.Join(",", plan.StatusCodes.Order());
+            _draftScopeIndex = ScopeIndex(plan?.Scope ?? BreakpointTargetScope.LoopbackOnly);
         }
+
+        private bool PlanDiffers(BreakpointPlan plan)
+        {
+            IReadOnlySet<int> statuses;
+            try
+            {
+                statuses = ParseStatusCodes(_draftStatusCodes);
+            }
+            catch (ArgumentException)
+            {
+                return true;
+            }
+            return MatchModeAt(_draftMatchModeIndex) != plan.Matcher.Mode ||
+                ComparisonAt(_draftComparisonIndex) != plan.Matcher.Comparison ||
+                !string.Equals(_draftMethod.Trim(), plan.Matcher.Method, StringComparison.Ordinal) ||
+                DraftStages != plan.Stages ||
+                ScopeAt(_draftScopeIndex) != plan.Scope ||
+                !SetEquals(statuses, plan.StatusCodes);
+        }
+
+        private static IReadOnlySet<int> ParseStatusCodes(string text)
+        {
+            string value = text?.Trim() ?? string.Empty;
+            if (value.Length == 0)
+            {
+                return null;
+            }
+            var statuses = new HashSet<int>();
+            foreach (string part in value.Split(
+                [',', ' ', '\t', '\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                if (!int.TryParse(part, NumberStyles.None, CultureInfo.InvariantCulture, out int status))
+                {
+                    throw new ArgumentException("The response status filter is invalid.", nameof(text));
+                }
+                statuses.Add(status);
+            }
+            return statuses;
+        }
+
+        private static bool SetEquals(IReadOnlySet<int> left, IReadOnlySet<int> right) =>
+            left == null ? right == null : right != null && left.SetEquals(right);
+
+        private bool GatewayScopeRequired(BreakpointConfiguration configuration) =>
+            _controller.GatewayRequiresAuthorizedBreakpointPlan(configuration);
+
+        private static string StagesText(BreakpointCheckpointFlags stages)
+        {
+            var names = new List<string>(3);
+            if ((stages & BreakpointCheckpointFlags.Request) != 0)
+            {
+                names.Add(Text("BREAKPOINTS_STAGE_REQUEST"));
+            }
+            if ((stages & BreakpointCheckpointFlags.MockResponse) != 0)
+            {
+                names.Add(Text("BREAKPOINTS_STAGE_MOCK"));
+            }
+            if ((stages & BreakpointCheckpointFlags.ForwardedResponse) != 0)
+            {
+                names.Add(Text("BREAKPOINTS_STAGE_ORIGIN"));
+            }
+            return string.Join(", ", names);
+        }
+
+        private static string ScopeText(BreakpointTargetScope scope) =>
+            Text(scope == BreakpointTargetScope.AnyHttpOrigin ? "BREAKPOINTS_SCOPE_ANY" : "BREAKPOINTS_SCOPE_LOOPBACK");
+
+        private static int PlanStageIndex(BreakpointCheckpointFlags stages) =>
+            stages == (BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.MockResponse)
+                ? 3
+                : stages == (BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse)
+                    ? 4
+                    : stages == (BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.MockResponse |
+                        BreakpointCheckpointFlags.ForwardedResponse)
+                        ? 5
+                        : -1;
+
+        private void SetDraftText(ref string field, string value)
+        {
+            string text = value ?? string.Empty;
+            if (string.Equals(field, text, StringComparison.Ordinal))
+            {
+                return;
+            }
+            field = text;
+            Publish();
+        }
+
+        private void SetDraftFlag(ref bool field, bool value)
+        {
+            if (field == value)
+            {
+                return;
+            }
+            field = value;
+            if (_draftPlan)
+            {
+                _draftStageIndex = PlanStageIndex(DraftStages);
+            }
+            Publish();
+        }
+
+        private BreakpointCheckpointFlags DraftStages =>
+            (_draftRequestStage ? BreakpointCheckpointFlags.Request : BreakpointCheckpointFlags.None) |
+            (_draftMockStage ? BreakpointCheckpointFlags.MockResponse : BreakpointCheckpointFlags.None) |
+            (_draftForwardedStage ? BreakpointCheckpointFlags.ForwardedResponse : BreakpointCheckpointFlags.None);
 
         private void Publish()
         {
@@ -686,6 +1105,8 @@ namespace XMAT.WebServiceCapture.Models
         Applied,
 
         UrlRefused,
+
+        PlanRefused,
 
         Failed,
     }

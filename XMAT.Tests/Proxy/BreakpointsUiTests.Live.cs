@@ -103,22 +103,26 @@ namespace XMAT.Tests.Proxy
                 Assert.False(tab.Editor.OriginNote.IsVisible);
 
                 tab.Start();
-                Assert.True(tab.Editor.OriginNote.IsVisible);
-                Assert.Equal(Text("BREAKPOINTS_ORIGIN_NOTE"), tab.Editor.OriginNote.Text);
+                Assert.False(tab.Editor.OriginNote.IsVisible);
                 Assert.Equal(Text("BREAKPOINTS_STATUS_ARMED_ORIGIN", url, tab.Endpoint), tab.Editor.StatusText.Text);
                 Assert.Equal(Text("BREAKPOINTS_INDICATOR_ARMED"), tab.View.BreakpointStatus.Text);
 
                 Task<HttpResponseMessage> resumed = tab.Send("/answered");
                 BreakpointPauseRow first = Assert.Single(tab.Paused(1));
                 Assert.Equal(BreakpointStage.OriginResponse, first.Stage);
+                Assert.True(tab.Editor.OriginNote.IsVisible);
+                Assert.Equal(Text("BREAKPOINTS_ORIGIN_NOTE"), tab.Editor.OriginNote.Text);
                 Assert.Single(tab.Origin.Requests);
                 Assert.Equal((HttpStatusCode.OK, "origin-ok"), tab.Decide(first, resumed, true, "BREAKPOINTS_RESUMED_RESPONSE"));
+                Assert.False(tab.Editor.OriginNote.IsVisible);
 
                 Task<HttpResponseMessage> aborted = tab.Send("/answered");
                 BreakpointPauseRow second = Assert.Single(tab.Paused(1));
+                Assert.True(tab.Editor.OriginNote.IsVisible);
                 Assert.Equal(2, tab.Origin.Requests.Count);
                 Assert.Equal((HttpStatusCode.Forbidden, string.Empty),
                     tab.Decide(second, aborted, false, "BREAKPOINTS_ABORTED_ORIGIN"));
+                Assert.False(tab.Editor.OriginNote.IsVisible);
 
                 tab.Stop();
                 Assert.False(tab.Editor.OriginNote.IsVisible);
@@ -394,6 +398,56 @@ namespace XMAT.Tests.Proxy
                     Assert.Null(controller.Breakpoints.Operator);
                     Assert.True(controller.CanArmBreakpoints);
                     Assert.Equal(CaptureConnectionView.StartWithBreakpointsText, view.StartButton.Content);
+                }
+                finally
+                {
+                    window.Content = null;
+                    WpfTestHost.Pump();
+                    CaptureAppModel.AppModel.CaptureDeviceContexts.Remove(context);
+                    WpfTestHost.Complete(controller.CloseAsync(), Patience);
+                }
+            });
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Start_WithIneligibleGatewayBreakpointsRefusesBeforeListening(bool newLook)
+        {
+            Run(window =>
+            {
+                var listener = new CaptureDeviceTestData.DeviceListener();
+                var controller = new WebServiceDeviceCaptureController(
+                    "gateway proxy", DeviceType.GenericProxyDevice, false, new ProxyPortPool(),
+                    proxyFactory: () => listener)
+                {
+                    Port = (ushort)ProxyTestHarness.GetAvailableProxyPort(),
+                };
+                controller.Initialize(deferPortAllocation: true);
+                controller.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
+                controller.SetGatewayConfiguration(GatewayConfiguration("http://gateway.test:8080"));
+                TestCaptureContext context = Context(controller);
+                using var messages = new ShownMessages(window);
+                CaptureAppModel.AppModel.CaptureDeviceContexts.Add(context);
+                try
+                {
+                    CaptureConnectionView view = ShowCapture(window, context, newLook);
+                    Assert.Equal(CaptureConnectionView.StartTraceText, view.StartButton.Content);
+
+                    Invoke(view.StartButton);
+                    PumpUntil(() => messages.All.Count > 0 && !controller.IsTransitioning,
+                        "Start did not explain why gateway breakpoints cannot arm.");
+
+                    Assert.Equal(
+                        new ShownMessage(
+                            window,
+                            Text("BREAKPOINTS_START_TITLE"),
+                            Text("BREAKPOINTS_STATUS_GATEWAY_SCOPE_REQUIRED"),
+                            MessageBoxImage.Warning),
+                        Assert.Single(messages.All));
+                    Assert.Equal(0, listener.StartCount);
+                    Assert.False(controller.IsRunning);
+                    Assert.Null(controller.Breakpoints.Operator);
                 }
                 finally
                 {

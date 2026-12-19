@@ -2,16 +2,19 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
-using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Windows.Threading;
 using ModelContextProtocol.Client;
+using ModelContextProtocol.Protocol;
 using XMAT.AgentAccess;
+using XMAT.DataAbstractionLayer;
 using XMAT.Models;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests
@@ -19,6 +22,16 @@ namespace XMAT.Tests
     public partial class AgentMcpIntegrationTests
     {
         private const string BreakpointUrl = "http://127.0.0.1:9/breakpoint-canary";
+
+        // The closed set of members of a breakpoint reply and of each pending pause, in the order they are written.
+        private static readonly string[] BreakpointStateFields =
+        [
+            "sourceId", "captureId", "captureEpoch", "availability", "reason", "localTestCapture", "stage", "stages",
+            "listeningEndpoint", "capacity", "byteLimit", "maximumPauseSeconds", "count", "truncated", "pending",
+        ];
+
+        private static readonly string[] BreakpointPauseFields =
+            ["requestNumber", "bodyBytes", "expiresInSeconds", "stage", "egress"];
 
         [Fact]
         public void BreakpointsShowEachCaptureWithoutWhatDecidesOrIdentifiesAPause()
@@ -86,15 +99,19 @@ namespace XMAT.Tests
                     state = Read(source, Id(pc));
                     Assert.Equal("Unsupported", Text(state, "availability"));
                     Assert.Equal("UnsupportedDevice", Text(state, "reason"));
-                    foreach (var field in new[] { "stage", "listeningEndpoint", "capacity", "byteLimit", "maximumPauseSeconds" })
+                    string[] unset =
+                        ["stage", "stages", "listeningEndpoint", "capacity", "byteLimit", "maximumPauseSeconds"];
+                    foreach (var field in unset)
                         Assert.Equal(JsonValueKind.Null, state.GetProperty(field).ValueKind);
 
                     state = Read(source, Id(context));
+                    Assert.Equal(BreakpointStateFields, state.EnumerateObject().Select(field => field.Name));
                     Assert.Equal(source, state.GetProperty("sourceId").GetGuid());
                     Assert.Equal(Id(context), state.GetProperty("captureId").GetGuid());
                     Assert.Equal(model.CaptureCatalog.DescribeTarget(context).CaptureEpoch, state.GetProperty("captureEpoch").GetInt64());
                     Assert.Equal("NotConfigured", Text(state, "availability"));
                     Assert.Equal(JsonValueKind.Null, state.GetProperty("reason").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stages").ValueKind);
                     Assert.False(state.GetProperty("localTestCapture").GetBoolean());
                     Assert.Equal(0, state.GetProperty("count").GetInt32());
                     Assert.False(state.GetProperty("truncated").GetBoolean());
@@ -106,6 +123,7 @@ namespace XMAT.Tests
                     Assert.Equal("Configured", Text(state, "availability"));
                     Assert.True(state.GetProperty("localTestCapture").GetBoolean());
                     Assert.Equal("Request", Text(state, "stage"));
+                    Assert.Equal(["Request"], BreakpointStages(state));
                     Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, state.GetProperty("capacity").GetInt32());
                     Assert.Equal(BreakpointCoordinator.MaximumRetainedBytes, state.GetProperty("byteLimit").GetInt64());
                     Assert.Equal(30, state.GetProperty("maximumPauseSeconds").GetInt32());
@@ -123,7 +141,10 @@ namespace XMAT.Tests
                             new ClientRequest { RequestNumber = number, Method = "GET", BodyBytes = new byte[body] }, url, ending.Token));
                     }
                     state = Read(source, Id(context));
+                    Assert.Equal(BreakpointStateFields, state.EnumerateObject().Select(field => field.Name));
                     Assert.Equal("Armed", Text(state, "availability"));
+                    Assert.Equal("Request", Text(state, "stage"));
+                    Assert.Equal(["Request"], BreakpointStages(state));
                     Assert.Equal("127.0.0.1:8123", Text(state, "listeningEndpoint"));
                     Assert.Equal(3, state.GetProperty("count").GetInt32());
                     Assert.False(state.GetProperty("truncated").GetBoolean());
@@ -132,8 +153,10 @@ namespace XMAT.Tests
                     Assert.Equal([3, 0, 5], pending.Select(pause => pause.GetProperty("bodyBytes").GetInt32()));
                     Assert.All(pending, pause =>
                     {
-                        Assert.Equal(["requestNumber", "bodyBytes", "expiresInSeconds"], pause.EnumerateObject().Select(field => field.Name));
+                        Assert.Equal(BreakpointPauseFields, pause.EnumerateObject().Select(field => field.Name));
                         Assert.InRange(pause.GetProperty("expiresInSeconds").GetInt32(), 1, 30);
+                        Assert.Equal("Request", Text(pause, "stage"));
+                        Assert.Equal("NotForwarded", Text(pause, "egress"));
                     });
                     var raw = state.GetRawText();
                     Assert.DoesNotContain("breakpoint-canary", raw);
@@ -149,15 +172,22 @@ namespace XMAT.Tests
                     for (var number = 13; pauses.Count < BreakpointCoordinator.MaximumQueueCapacity; number++)
                         pauses.Add(queue.PauseAsync(new ClientRequest { RequestNumber = number }, url, ending.Token));
                     Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, queue.ActiveCount);
-                    Finish(host.Runtime.SetPermissionsAsync(owner, [summary], new AgentLimits(responseBytes: 2048)));
-                    state = Read(source, Id(context));
+                    const int Bound = 2048;
+                    Finish(host.Runtime.SetPermissionsAsync(owner, [summary], new AgentLimits(responseBytes: Bound)));
+                    var limited = Complete(ToolRequest(client, "xmat_get_breakpoints",
+                        BreakpointArguments(source, Id(context)), new RequestId("limited")));
+                    state = Payload(ToolResult(limited));
                     var shown = Shown(state);
                     Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, state.GetProperty("count").GetInt32());
                     Assert.True(state.GetProperty("truncated").GetBoolean());
                     Assert.InRange(shown.Length, 1, BreakpointCoordinator.MaximumQueueCapacity - 1);
                     int[] admitted = [12, 7, 9, .. Enumerable.Range(13, BreakpointCoordinator.MaximumQueueCapacity - 3)];
                     Assert.Equal(admitted.Take(shown.Length), shown);
-                    Assert.True(Encoding.UTF8.GetByteCount(state.GetRawText()) <= 2048 - 256);
+                    // The written reply fits and so does the image that sized it; one more pause would not have fit.
+                    Assert.True(WrittenBytes(limited) <= Bound);
+                    Assert.True(BreakpointReplyBytes(host.Runtime, state) <= Bound);
+                    Assert.True(
+                        BreakpointReplyBytes(host.Runtime, WithOneMorePause(state, admitted[shown.Length])) > Bound);
                     Finish(host.Runtime.SetPermissionsAsync(owner, [summary], new AgentLimits(responseBytes: 256)));
                     Assert.Equal("LimitExceeded", Text(Read(source, Id(context)), "error"));
 
@@ -166,6 +196,7 @@ namespace XMAT.Tests
                     context.Controller.Breakpoints.MarkRevoked(run.Generation);
                     state = Read(source, Id(context));
                     Assert.Equal("Revoked", Text(state, "availability"));
+                    Assert.Equal(["Request"], BreakpointStages(state));
                     Assert.Equal("127.0.0.1:8123", Text(state, "listeningEndpoint"));
                     Assert.Equal(0, state.GetProperty("count").GetInt32());
                     Assert.False(state.GetProperty("truncated").GetBoolean());
@@ -181,6 +212,182 @@ namespace XMAT.Tests
                     if (client != null)
                         Finish(client.DisposeAsync().AsTask());
                     Finish(host.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void BreakpointsOfAGatewayCaptureNeedAnAuthorizedPlanAndShowEachPausesStageAndEgress()
+        {
+            _application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var stale = new ScriptCaptureContext("stale gateway device");
+                var authorized = new ScriptCaptureContext("authorized gateway device");
+                model.CaptureDeviceContexts.Add(stale);
+                model.CaptureDeviceContexts.Add(authorized);
+                UpstreamGatewayConfiguration gateway = BreakpointObserverTestData.Gateway();
+                stale.Controller.ApplyBreakpointConfiguration(
+                    new(true, true, BreakpointTarget.Create(BreakpointUrl, BreakpointStage.Request, "url")));
+                stale.Controller.SetGatewayConfiguration(gateway);
+                authorized.Controller.SetGatewayConfiguration(gateway);
+                BreakpointConfiguration pausing = BreakpointObserverTestData.Pausing(
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                    BreakpointTargetScope.AnyHttpOrigin);
+                authorized.Controller.ApplyBreakpointConfiguration(pausing);
+                var host = new AgentAccessHost(model, Dispatcher.CurrentDispatcher);
+                var queue = new BreakpointCoordinator(pausing.Plan);
+                var run = new BreakpointOperator(queue);
+                var pauses = new List<Task<BreakpointWaitStatus>>();
+                using var ending = new CancellationTokenSource();
+                McpClient client = null;
+                try
+                {
+                    host.MarkReady();
+                    host.Enable();
+                    client = Complete(Connect(host));
+                    Complete(client.CallToolAsync("xmat_get_session").AsTask());
+                    var owner = host.FindSession(host.Runtime.GetSessions().Single().Id);
+                    var source = Complete(host.GetSourcesAsync()).Single().Id;
+                    Finish(host.Runtime.SetPermissionsAsync(owner,
+                        [new AgentPermission(AgentCapability.SummaryRead, AgentScope.Source(source))]));
+                    JsonElement Read(ICaptureDeviceContext target) => Payload(Complete(client.CallToolAsync(
+                        "xmat_get_breakpoints",
+                        new Dictionary<string, object>
+                        {
+                            ["sourceId"] = source,
+                            ["captureId"] = model.CaptureCatalog.DescribeTarget(target).Id,
+                        }).AsTask()));
+
+                    // A gateway capture whose setup is not an AnyHttpOrigin plan cannot pause, whatever it targets.
+                    var state = Read(stale);
+                    Assert.Equal(BreakpointStateFields, state.EnumerateObject().Select(field => field.Name));
+                    Assert.Equal("Unsupported", state.GetProperty("availability").GetString());
+                    Assert.Equal("GatewayRequiresAuthorizedPlan", state.GetProperty("reason").GetString());
+                    Assert.True(state.GetProperty("localTestCapture").GetBoolean());
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stage").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stages").ValueKind);
+                    Assert.Equal(0, state.GetProperty("count").GetInt32());
+
+                    // Configured with more than one stage: every stage is listed and none stands alone as the stage.
+                    state = Read(authorized);
+                    Assert.Equal("Configured", state.GetProperty("availability").GetString());
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("reason").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stage").ValueKind);
+                    Assert.Equal(["Request", "OriginResponse"], BreakpointStages(state));
+
+                    // Each pause says where it stopped and whether its request went out, and through which route.
+                    authorized.Controller.Breakpoints.BeginRun(run, "127.0.0.1:8125");
+                    var uri = new Uri(BreakpointObserverTestData.OriginUrl);
+                    pauses.Add(queue.PauseAsync(queue.BeginFlight("GET", uri), BreakpointStage.Request,
+                        new ClientRequest { RequestNumber = 3, Method = "GET" }, uri, ending.Token));
+                    pauses.Add(queue.PauseAsync(queue.BeginFlight("GET", uri), BreakpointStage.OriginResponse,
+                        new ClientRequest { RequestNumber = 4, Method = "GET" }, uri, ending.Token,
+                        new ServerResponse { Status = "200" }, EgressProvenance.Upstream));
+                    state = Read(authorized);
+                    Assert.Equal(BreakpointStateFields, state.EnumerateObject().Select(field => field.Name));
+                    Assert.Equal("Armed", state.GetProperty("availability").GetString());
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stage").ValueKind);
+                    Assert.Equal(["Request", "OriginResponse"], BreakpointStages(state));
+                    var rows = state.GetProperty("pending").EnumerateArray().ToArray();
+                    Assert.All(rows,
+                        row => Assert.Equal(BreakpointPauseFields, row.EnumerateObject().Select(field => field.Name)));
+                    Assert.Equal([3, 4], rows.Select(row => row.GetProperty("requestNumber").GetInt32()));
+                    Assert.Equal(["Request", "OriginResponse"],
+                        rows.Select(row => row.GetProperty("stage").GetString()));
+                    Assert.Equal(["NotForwarded", "Upstream"],
+                        rows.Select(row => row.GetProperty("egress").GetString()));
+                    var raw = state.GetRawText();
+                    foreach (var hidden in
+                        new[] { "api.example.test", "plan-canary", "AnyHttpOrigin", "LoopbackOnly", "GET" })
+                        Assert.DoesNotContain(hidden, raw);
+                    Assert.All(run.Snapshot().Pending,
+                        pause => Assert.DoesNotContain(pause.Id.ToString(), raw, StringComparison.OrdinalIgnoreCase));
+                }
+                finally
+                {
+                    authorized.Controller.Breakpoints.EndRun(run.Generation);
+                    ending.Cancel();
+                    Finish(Task.WhenAll(pauses));
+                    Finish(run.DisposeAsync().AsTask());
+                    Finish(queue.DisposeAsync().AsTask());
+                    if (client != null)
+                        Finish(client.DisposeAsync().AsTask());
+                    Finish(host.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void BreakpointsUnderAGlobalPolicyShowAsManyPausesAsTheWholeReplyCanCarry()
+        {
+            const int Bound = 4096;
+            _application.Run(_ =>
+            {
+                using var directory = new CliTestDirectory();
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("policy breakpoint device");
+                model.CaptureDeviceContexts.Add(context);
+                var target = BreakpointTarget.Create(BreakpointUrl, BreakpointStage.Request, "url");
+                context.Controller.ApplyBreakpointConfiguration(new(true, true, target));
+                var policy = new AgentAccessPolicyService(new(Path.Join(directory.Root, "policy.json")));
+                model.ConfigureAgentPolicy(policy, headless: false);
+                var host = new AgentAccessHost(model, Dispatcher.CurrentDispatcher, policy: policy,
+                    initialLimits: new AgentLimits(responseBytes: Bound));
+                var queue = new BreakpointCoordinator(target);
+                var run = new BreakpointOperator(queue);
+                var pauses = new List<Task<BreakpointWaitStatus>>();
+                using var ending = new CancellationTokenSource();
+                McpClient client = null;
+                try
+                {
+                    Complete(policy.SaveAsync(new()
+                    {
+                        Enabled = true,
+                        Actions = AgentActionAccess.InspectAndExport,
+                        DataSharing = AgentDataSharing.Complete,
+                    }, 0));
+                    host.MarkReady();
+                    Finish(host.SynchronizePolicyAsync());
+                    client = Complete(Connect(host, "policy breakpoints"));
+                    var source = Complete(host.GetSourcesAsync()).Single().Id;
+                    var capture = model.CaptureCatalog.DescribeTarget(context).Id;
+                    context.Controller.Breakpoints.BeginRun(run, "127.0.0.1:8126");
+                    var url = new Uri(BreakpointUrl);
+                    for (var number = 1; pauses.Count < BreakpointCoordinator.MaximumQueueCapacity; number++)
+                        pauses.Add(queue.PauseAsync(new ClientRequest { RequestNumber = number }, url, ending.Token));
+
+                    var written = Complete(ToolRequest(client, "xmat_get_breakpoints",
+                        BreakpointArguments(source, capture), new RequestId("policy")));
+                    var reply = ToolResult(written);
+                    var state = Payload(reply);
+                    var shown = state.GetProperty("pending").EnumerateArray()
+                        .Select(pause => pause.GetProperty("requestNumber").GetInt32()).ToArray();
+                    Assert.Equal("Armed", state.GetProperty("availability").GetString());
+                    Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, state.GetProperty("count").GetInt32());
+                    Assert.True(state.GetProperty("truncated").GetBoolean());
+                    Assert.InRange(shown.Length, 1, BreakpointCoordinator.MaximumQueueCapacity - 1);
+                    Assert.Equal(Enumerable.Range(1, shown.Length), shown);
+                    // This host repeats the reply as its text block; all of it fits, and one more pause would not.
+                    var text = Assert.IsType<TextContentBlock>(Assert.Single(reply.Content));
+                    Assert.Equal(state.GetRawText(), text.Text);
+                    Assert.True(WrittenBytes(written) <= Bound);
+                    Assert.True(BreakpointReplyBytes(host.Runtime, state) <= Bound);
+                    Assert.True(BreakpointReplyBytes(host.Runtime, WithOneMorePause(state, shown.Length + 1)) > Bound);
+                }
+                finally
+                {
+                    context.Controller.Breakpoints.EndRun(run.Generation);
+                    ending.Cancel();
+                    Finish(Task.WhenAll(pauses));
+                    Finish(run.DisposeAsync().AsTask());
+                    Finish(queue.DisposeAsync().AsTask());
+                    if (client != null)
+                        Finish(client.DisposeAsync().AsTask());
+                    Finish(host.DisposeAsync().AsTask());
+                    Finish(policy.DisposeAsync().AsTask());
                 }
             });
         }
@@ -223,6 +430,7 @@ namespace XMAT.Tests
                     Assert.Equal("NoOperator", state.GetProperty("reason").GetString());
                     Assert.True(state.GetProperty("localTestCapture").GetBoolean());
                     Assert.Equal(JsonValueKind.Null, state.GetProperty("stage").ValueKind);
+                    Assert.Equal(JsonValueKind.Null, state.GetProperty("stages").ValueKind);
                     Assert.Equal(0, state.GetProperty("count").GetInt32());
                 }
                 finally
@@ -272,6 +480,32 @@ namespace XMAT.Tests
                     Finish(host.DisposeAsync().AsTask());
                 }
             });
+        }
+
+        private static Dictionary<string, JsonElement> BreakpointArguments(Guid sourceId, Guid captureId) =>
+            new() { ["sourceId"] = Json(sourceId), ["captureId"] = Json(captureId) };
+
+        private static string[] BreakpointStages(JsonElement state) =>
+            state.GetProperty("stages").EnumerateArray().Select(stage => stage.GetString()).ToArray();
+
+        // The reply as the tool sizes it on every host: projected for data sharing as a policy host sends it, then
+        // repeated as the text block, with the envelope, reserved request ID and server metadata.
+        private static long BreakpointReplyBytes(AgentRuntime runtime, JsonElement state) =>
+            AgentReplyLimit.WireBytes(
+                AgentReplyLimit.Reply(new AgentResponseProjection(runtime.DataPolicy, CancellationToken.None)
+                    .Project(state, "xmat_get_breakpoints")),
+                AgentReplyLimit.ReserveId,
+                AgentReplyLimit.ReserveServerInfo);
+
+        // The same reply with the next admitted pause appended, sized like the last one shown.
+        private static JsonElement WithOneMorePause(JsonElement state, int requestNumber)
+        {
+            JsonObject longer = JsonNode.Parse(state.GetRawText()).AsObject();
+            JsonArray pending = longer["pending"].AsArray();
+            JsonNode next = pending[pending.Count - 1].DeepClone();
+            next["requestNumber"] = requestNumber;
+            pending.Add(next);
+            return JsonSerializer.SerializeToElement(longer);
         }
     }
 }

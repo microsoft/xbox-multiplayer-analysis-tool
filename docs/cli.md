@@ -58,6 +58,7 @@ xmat curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--in
 xmat capture --port N --duration-seconds N --out FILE.xmatcap [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE | --rules RULES_FILE]
              [--shape off|min|avg|exc|broken|disconnect] [--down-kbps N] [--up-kbps N]
              [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]
+             [--breakpoints FILE | --break-request URL | --break-mock-response URL | --break-origin-response URL]
              [--upstream-proxy URL [--upstream-credential ID] [--gateway-timeout-seconds N]]
 xmat gateway get --instance ID --capture ID
 xmat gateway set --instance ID --capture ID --revision N
@@ -250,8 +251,11 @@ client to use the proxy. This matches the exact URL (any method except CONNECT);
 credentials, query or fragment, and a loopback listener. Intercepted HTTP/1.1 and HTTP/2 are eligible;
 opaque TLS, WebSockets, native HTTP/3, policy vetoes and AutoResponder responses are not.
 
-The terminal shows a pause ID, request number and body byte count, not the URL, headers or body. Type
-`resume ID` to forward the unchanged request **once**, or `abort ID` to return a local 403. The ID is valid for
+The terminal shows a pause ID, stage, request number and body byte count, not the URL, headers or body. Type
+`resume ID` to continue that pause, `abort ID` to replace it with a local 403, or `resume-all` / `abort-all` to act on
+the exact currently pending snapshot. A bulk decision reports each snapshot ID plus accepted and skipped totals.
+Pauses admitted after its snapshot are excluded. If that run ended before admission, the terminal prints
+`xmat: breakpoint run ended; no decisions were applied.` and the current capture keeps running. The ID is valid for
 that pause only. After 30 seconds XMAT returns a local 504. At 50 outstanding pauses or the 32 MiB retained-message
 budget it returns a local 503 rather than silently forwarding. The capture records these local replies as
 `breakpoint-aborted`, `breakpoint-expired` or `breakpoint-limit`. Other URLs still follow normal capture policy.
@@ -269,13 +273,52 @@ local 404) before writing its headers or body. `resume ID` sends the mock unchan
 an empty 403 instead. Neither contacts the origin. A rule miss configured for passthrough **can contact
 the origin** and is not paused. The terminal, exact URL, lifetime and queue limits are the same.
 
-Use `--break-origin-response URL` to pause a **buffered origin reply** after response policy accepts it but
-before XMAT writes its final headers. **The origin already received the request; abort does not undo it.**
+Use `--break-origin-response URL` to pause a buffered **Forwarded response** after response policy accepts it but
+before XMAT writes its final headers. **The request was already sent to the origin or upstream gateway; abort does
+not undo earlier effects.**
 Resume writes the accepted reply; abort replaces it with an empty local 403. Timeout and saturation send the
 same local errors as request breakpoints. XMAT records the reply after a successful local write, not proof of
-receipt by the client. Stopping while paused closes the request without a reply although the origin already
-received it; a client that resends it can make the origin receive it again. Streams (including bodies over
+receipt by the client. Stopping while paused closes the request without a reply although XMAT already sent it
+toward the origin; a client that resends it can produce another send. Streams (including bodies over
 the capture limit), mocks, opaque tunnels, WebSockets and native HTTP/3 are not paused. Choose one breakpoint mode.
+
+`--breakpoints FILE` selects a Match rule and is mutually exclusive with the three Exact loopback URL
+`--break-*` options. The file is strict UTF-8 JSON, at most 256 KiB, admitted as a local input before the listener
+starts. Version `1` has one shared matcher and one set of stages:
+
+```json
+{
+  "version": 1,
+  "scope": "loopbackOnly",
+  "checkpoint": {
+    "matcher": {
+      "pattern": "http://127.0.0.1:8000/items*",
+      "method": "POST",
+      "mode": "glob",
+      "comparison": "native"
+    },
+    "stages": "request, forwardedResponse",
+    "statusCodes": [200, 201, 409]
+  }
+}
+```
+
+`mode` is `glob`, `exact`, `contains`, `not` or `regex`; `comparison` is `native`, `ordinal` or
+`ordinalIgnoreCase`. The method may be `*`. Stages are `request`, `mockResponse` and `forwardedResponse`.
+`statusCodes` is optional and filters only final mock or forwarded responses after response policy. A matching
+exchange pauses at most once at Request and once at its actual response source; each pause gets a fresh ID and its
+own 30-second limit. A response checkpoint that cannot buffer the final response is skipped rather than forcing
+buffering.
+
+`loopbackOnly` authorizes only literal loopback IP origins and never resolves DNS. `anyHttpOrigin` is an explicit
+per-capture authorization for HTTP(S) origins, including DNS names, while the proxy listener still binds to
+loopback. An upstream gateway requires `anyHttpOrigin`; matching uses the requested origin, not the gateway
+endpoint. A forwarded-response pause means XMAT already sent the request to the origin or upstream gateway, not
+that the origin definitely received it. Request and mock-response pauses remain `NotForwarded`.
+
+The final `xmat-cli/1` report adds a data-free `capture.breakpoints` summary with scope, configured phases and
+per-phase paused/resumed/aborted counts plus skipped outcomes. It contains no pause IDs, patterns, methods or request
+data.
 
 Capture failures use stable codes and never echo paths or values:
 
@@ -283,6 +326,8 @@ Capture failures use stable codes and never echo paths or values:
 |---|---|---|
 | `cli.output.exists`, `capture.output.exists` | 5 | `--out` already exists |
 | `capture.breakpoint.terminal-required` | 2 | A breakpoint lacks interactive local input or standard error |
+| `capture.breakpoint.plan.unreadable` | 3 | The `--breakpoints` file could not be admitted or read |
+| `capture.breakpoint.plan.invalid` | 3 | The version-1 Match rule JSON or values are invalid, or an upstream gateway lacks `anyHttpOrigin` scope |
 | `capture.output.locked` | 5 | Another program locked `--out` while publishing |
 | `cli.output.parent-missing`, `capture.output.parent-missing` | 2 / 3 | The folder that should contain `--out` does not exist |
 | `capture.listen.unavailable` | 5 | `--listen`/`--port` is in use, reserved or not assigned to this PC |
@@ -1337,9 +1382,10 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
 | Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE` | Supported (S10) |
-| Pause an exact loopback mock response (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE --break-mock-response URL` | Supported (S10) |
-| Pause an exact loopback buffered origin response (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
-| Pause an exact loopback request (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
+| Pause mock responses for an Exact loopback URL (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE --break-mock-response URL` | Supported (S10) |
+| Pause forwarded responses for an Exact loopback URL (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
+| Pause requests for an Exact loopback URL (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
+| Pause stages with a Match rule and decide a frozen snapshot (`capture.breakpoints-v2`) | `xmat capture --port N --duration-seconds N --out FILE --breakpoints FILE` | Supported (S13) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |
 | Capture an explicit-proxy (generic) device (`capture.generic`) | `xmat capture --port N --duration-seconds N --out FILE [--listen IP] [--root-pfx FILE] [--autoresponder RULES_FILE] [--shape off\|min\|avg\|exc\|broken\|disconnect] [--down-kbps N] [--up-kbps N] [--latency-ms N] [--jitter-ms N] [--body-timeout-seconds N] [--shape-profile FILE]` | Supported (S5) |

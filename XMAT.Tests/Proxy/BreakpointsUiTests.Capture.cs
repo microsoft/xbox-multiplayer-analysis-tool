@@ -509,6 +509,7 @@ namespace XMAT.Tests.Proxy
             {
                 var capture = NewCapture();
                 using var run = new TestRun(capture, BreakpointStage.OriginResponse);
+                run.Pause(1);
                 CaptureConnectionView view = ShowCapture(window, Context(capture), newLook, theme: theme);
                 view.BreakpointsTab.IsSelected = true;
                 WpfTestHost.Pump();

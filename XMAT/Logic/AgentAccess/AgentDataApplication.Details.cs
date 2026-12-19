@@ -4,7 +4,6 @@
 
 using System;
 using System.Linq;
-using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -50,9 +49,10 @@ namespace XMAT.AgentAccess
             Runtime.Demand(session, Summary(sourceId));
             DemandAccepting();
 
-            var limits = Runtime.GetResponseLimits(session);
             var pending = state.Pending ?? [];
-            var size = Math.Min(limits.ResponseRows, pending.Count);
+            var size = Math.Min(Runtime.GetResponseLimits(session).ResponseRows, pending.Count);
+            // Sized as a policy host writes it: projected, repeated as its text block, in the whole JSON-RPC response.
+            var ceiling = AgentReplyLimit.Ceiling(Runtime.GetSession(session).Limits.ResponseBytes);
             var result = Encode(size);
             if (!Fits(result))
             {
@@ -81,6 +81,7 @@ namespace XMAT.AgentAccess
                 state.Reason,
                 state.LocalTestCapture,
                 state.Stage,
+                state.Stages,
                 state.ListeningEndpoint,
                 state.Capacity,
                 state.ByteLimit,
@@ -89,7 +90,7 @@ namespace XMAT.AgentAccess
                 truncated = rows < pending.Count,
                 pending = pending.Take(rows).ToArray()
             });
-            bool Fits(JsonElement value) => Encoding.UTF8.GetByteCount(value.GetRawText()) <= limits.ResponseBytes - 256;
+            bool Fits(JsonElement value) => AgentReplyLimit.Fits(Project(value, "xmat_get_breakpoints"), ceiling);
         }
 
         internal async Task<JsonElement> ReadDetailsAsync(

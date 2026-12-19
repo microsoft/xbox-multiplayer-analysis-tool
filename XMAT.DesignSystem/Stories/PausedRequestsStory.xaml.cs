@@ -3,13 +3,16 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -42,6 +45,10 @@ namespace XMAT.DesignSystem
             applied.ApplyBreakpointConfiguration(Pausing(BreakpointStage.Request));
             Show(AppliedView, applied);
 
+            WebServiceDeviceCaptureController planned = NewCapture();
+            planned.ApplyBreakpointConfiguration(PlanConfiguration());
+            Show(PlanView, planned);
+
             Show(UnsupportedView, NewCapture(DeviceType.LocalPC));
 
             var armed = new SampleRun(BreakpointStage.Request);
@@ -67,6 +74,12 @@ namespace XMAT.DesignSystem
             origin.Update();
             Show(OriginView, origin.Capture);
             OnFirstLoad(OriginView, () => OriginView.PauseGrid.SelectedIndex = 0);
+
+            var chained = new SampleRun(Plan());
+            chained.PausePlanState(81, 80, "POST", 192, 840);
+            chained.Update();
+            Show(ChainedView, chained.Capture);
+            OnFirstLoad(ChainedView, () => ChainedView.PauseGrid.SelectedIndex = 0);
 
             var full = new SampleRun(BreakpointStage.Request);
             for (int index = 0; index < BreakpointCoordinator.MaximumQueueCapacity; index++)
@@ -109,6 +122,22 @@ namespace XMAT.DesignSystem
 
         private static BreakpointConfiguration Pausing(BreakpointStage stage) =>
             new(LocalTestCapture: true, PauseEnabled: true, Target: BreakpointTarget.Create(Url, stage, nameof(Url)));
+
+        private static BreakpointConfiguration PlanConfiguration() =>
+            new(LocalTestCapture: true, PauseEnabled: true, Target: null, Plan: Plan());
+
+        private static BreakpointPlan Plan() =>
+            CompileBreakpointPlanOperation.Compile(new(
+                1,
+                BreakpointTargetScope.AnyHttpOrigin,
+                new(
+                    new(
+                        "http://127.0.0.1:8000/lobby/*",
+                        "POST",
+                        HttpRequestMatchMode.Glob,
+                        HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                    new HashSet<int> { 200, 201 })));
 
         private static void Show(BreakpointsView view, WebServiceDeviceCaptureController capture)
         {
@@ -158,21 +187,33 @@ namespace XMAT.DesignSystem
         private sealed class SampleRun
         {
             private readonly StoryClock _clock = new();
-            private readonly BreakpointCoordinator _queue;
-            private readonly BreakpointOperator _operator;
+            private BreakpointCoordinator _queue;
+            private BreakpointOperator _operator;
 
             internal SampleRun(BreakpointStage stage)
             {
                 BreakpointConfiguration setup = Pausing(stage);
+                Initialize(setup, new BreakpointCoordinator(setup.Target, clock: _clock));
+            }
+
+            internal SampleRun(BreakpointPlan plan)
+            {
+                BreakpointConfiguration setup =
+                    new(LocalTestCapture: true, PauseEnabled: true, Target: null, Plan: plan);
+                Initialize(setup, new BreakpointCoordinator(plan, clock: _clock));
+            }
+
+            private void Initialize(BreakpointConfiguration setup, BreakpointCoordinator queue)
+            {
                 Capture = NewCapture();
                 Capture.ApplyBreakpointConfiguration(setup);
-                _queue = new BreakpointCoordinator(setup.Target, clock: _clock);
+                _queue = queue;
                 _operator = new BreakpointOperator(_queue);
                 Capture.Breakpoints.BeginRun(_operator, ListeningEndpoint);
                 Capture.IsRunning = true;
             }
 
-            internal WebServiceDeviceCaptureController Capture { get; }
+            internal WebServiceDeviceCaptureController Capture { get; private set; }
 
             // Waits until the pause is decided or its queue ends, whatever the clock says.
             internal void Pause(int number, string method, int requestBody, int responseBody = 0)
@@ -182,6 +223,43 @@ namespace XMAT.DesignSystem
                     ? null
                     : new ServerResponse { Status = "200", BodyBytes = new byte[responseBody] };
                 _ = _queue.PauseAsync(request, TargetUri, CancellationToken.None, response);
+            }
+
+            internal void PausePlanState(
+                int requestNumber,
+                int responseNumber,
+                string method,
+                int requestBody,
+                int responseBody)
+            {
+                BreakpointFlight requestFlight = _queue.BeginFlight(method, TargetUri);
+                var request = new ClientRequest
+                {
+                    RequestNumber = requestNumber,
+                    Method = method,
+                    BodyBytes = new byte[requestBody],
+                };
+                _ = _queue.PauseAsync(
+                    requestFlight,
+                    BreakpointStage.Request,
+                    request,
+                    TargetUri,
+                    CancellationToken.None);
+                BreakpointFlight responseFlight = _queue.BeginFlight(method, TargetUri);
+                _ = responseFlight.TryPause(BreakpointStage.Request, status: null);
+                var forwarded = new ClientRequest
+                {
+                    RequestNumber = responseNumber,
+                    Method = method,
+                };
+                _ = _queue.PauseAsync(
+                    responseFlight,
+                    BreakpointStage.OriginResponse,
+                    forwarded,
+                    TargetUri,
+                    CancellationToken.None,
+                    new ServerResponse { Status = "200", BodyBytes = new byte[responseBody] },
+                    EgressProvenance.Direct);
             }
 
             internal void Wait(double seconds) => _clock.Advance(TimeSpan.FromSeconds(seconds));
