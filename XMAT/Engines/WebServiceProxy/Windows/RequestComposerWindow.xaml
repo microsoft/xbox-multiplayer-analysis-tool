@@ -165,6 +165,9 @@
             <Button x:Name="BuildFormButton" Margin="{app:Look NewToken='SpaceS,0,0,0', Original='4,0'}"
                     Padding="{app:Look NewToken=ButtonPadding, Original='8,2'}" Click="BuildForm_Click"
                     ToolTipService.ShowOnDisabled="True"/>
+            <Button x:Name="ResolveIncludesButton" Margin="{app:Look NewToken='SpaceS,0,0,0', Original='4,0'}"
+                    Padding="{app:Look NewToken=ButtonPadding, Original='8,2'}" Click="ResolveIncludes_Click"
+                    ToolTipService.ShowOnDisabled="True"/>
             <Button x:Name="FixContentLengthButton" Margin="{app:Look NewToken='SpaceS,0,0,0', Original='4,0'}"
                     Padding="{app:Look NewToken=ButtonPadding, Original='8,2'}" Visibility="Collapsed"
                     Click="FixContentLength_Click"/>

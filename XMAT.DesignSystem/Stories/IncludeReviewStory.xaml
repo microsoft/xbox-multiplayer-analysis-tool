@@ -1,0 +1,27 @@
+<ds:Story x:Class="XMAT.DesignSystem.IncludeReviewStory"
+          xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+          xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+          xmlns:ds="clr-namespace:XMAT.DesignSystem"
+          Title="Include review"
+          Summary="The question that the composer's Resolve include tokens asks before it reads any file: every file that the body's include tokens name, each once, by its full path as the body first spells it. It shows in a window of its own in both looks, since the Windows message box can't scroll. Each example is the real review, with made-up paths."
+          Section="Patterns"
+          DefinedIn="XMAT/Engines/WebServiceProxy/Windows/IncludeReviewWindow.cs, XMAT/Controls/ConfirmPanel.xaml">
+    <StackPanel>
+        <ds:StorySection Title="Files to read"
+                         StyleName="ConfirmPanel, in IncludeReviewWindow, with InspectorTextBoxStyle"
+                         Description="The question says how many files the composer reads, and its button says it again. What reading does comes first, then every path whole, a blank line apart, with each character that could hide or reorder text shown as \uXXXX. The text can be selected and copied, and it scrolls in a window no taller than the screen, so Read and Cancel always show under it. Cancel has the focus and is the default, so Enter, Esc and closing the window read nothing; only Read reads the files.">
+            <ds:StoryExample Caption="One file, which two tokens name">
+                <Border x:Name="OneFile" BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="A path with a character that reverses the text after it, shown as its code">
+                <Border x:Name="HiddenCharacter" BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}"/>
+            </ds:StoryExample>
+            <ds:StoryExample Caption="The most: 16 files at the longest path, all in characters shown as codes">
+                <Border x:Name="Most" BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}"/>
+            </ds:StoryExample>
+        </ds:StorySection>
+    </StackPanel>
+</ds:Story>

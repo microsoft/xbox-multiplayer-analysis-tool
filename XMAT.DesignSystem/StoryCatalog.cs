@@ -27,6 +27,7 @@ namespace XMAT.DesignSystem
             () => new ScrollBarsStory(),
             () => new DataVisualizationStory(),
             () => new PausedRequestsStory(),
+            () => new IncludeReviewStory(),
         };
     }
 }

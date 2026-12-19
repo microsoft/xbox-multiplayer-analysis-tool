@@ -1331,8 +1331,8 @@ sent, sends nothing that breaks one, and adds no field and changes none.
   `Transfer-Encoding: chunked` with complete chunks, never both. **Fix
   Content-Length** sets the one `Content-Length` field to the body's length in bytes
   and changes nothing else in the head; it needs exactly one `Content-Length` field and
-  no `Transfer-Encoding`. **Build form** is not available: write the body and its
-  framing yourself, or upload its bytes.
+  no `Transfer-Encoding`. **Build form** and **Resolve include tokens** are not
+  available: write the body and its framing yourself, or upload its bytes.
 - **Rules.** A head of at most 64 KiB, with a request line of at most 16 KiB and at most
   256 field lines; a method of at most 64 characters; a body of at most 64 MiB; and
   chunk framing of at most 1 MiB in all, with chunk lines of at most 8 KiB. No
@@ -1481,8 +1481,48 @@ is read once, when you choose it: later changes to it are not sent, and the comp
 keeps only its bytes and its name. Headers such as `Content-Type` are not changed.
 **Clear body** removes the uploaded body. A file that cannot be read leaves the body as
 it was, and so does **Cancel request** during the upload. Fiddler's `<@INCLUDE@>` tokens
-are not supported: such text is sent as typed, and no file is read. To send a
-`multipart/form-data` form, use **Build form** (see below).
+are sent as typed, and no file is read for them, until you select **Resolve include
+tokens** (see below). To send a `multipart/form-data` form, use **Build form** (see
+below).
+
+### Resolve include tokens
+
+**Resolve include tokens...** resolves Fiddler's include tokens in a body typed as text,
+and only when you select it: each `<@INCLUDE *PATH*@>` is replaced by the bytes of the
+file at `PATH`, and each `<@INCLUDE base64 *PATH*@>` by their Base64; every other byte
+stays as typed. Until then, a token is text like any other: it is sent, saved and
+exported as typed, and no file is read for it.
+
+- **One question first.** The composer looks for the tokens in the background, then
+  shows the files that it would read, in a window of its own in either look: every file
+  once, by its full path as the body first spells it, with any character that could hide
+  or reorder text shown as `\uXXXX`. The list scrolls, and the window stays within the
+  screen, so its buttons always show. **Cancel**, the default, **Esc** and closing the
+  window read nothing; only **Read *N* files** reads them.
+- **Tokens.** A token is exactly `<@INCLUDE *PATH*@>` or `<@INCLUDE base64 *PATH*@>`,
+  with that case and spacing, and every `<@INCLUDE` in the body, in any case, must start
+  one. `PATH` is the full path of a local file, such as `C:\data\part.bin`: at most 260
+  characters, without `.` or `..`, wildcards, control characters, a name that ends with
+  a dot or a space, or a device name such as `CON`; a shared or relative path is not
+  one. A body has at most 128 tokens, naming at most 16 files, and is valid Unicode text
+  of at most 64 MiB as UTF-8. Otherwise nothing is asked or read, and the status says
+  why, naming the token by its number. Tokens that name a file in another case read it
+  once, by its first spelling.
+- **Files.** After **Read *N* files**, each file is read once, in the background, only
+  as a regular file on a local NTFS or ReFS drive, reached without a junction or link
+  and by its full names rather than a short 8.3 alias such as `PROGRA~1`, while nothing
+  else can write it, and within what is left of 64 MiB for the whole body, a base64 use
+  counting 4 bytes for every 3: a file that cannot fit is refused before it is read. A
+  file's bytes are data: a token in them is not resolved.
+- **The result.** The body becomes the resolved bytes, held as an uploaded file is and
+  shown only by its files and size. **Send**, **Save request as** and both cURL
+  exports use exactly those bytes, and no file is read again: later changes to the files
+  are not sent. **Clear body** removes them.
+- **When nothing is resolved.** A file that cannot be read, **Cancel request**, closing
+  the composer, or an edit of the body meanwhile resolves nothing: the body stays as
+  typed, and the status says why. The button is available in Parsed mode for a body
+  typed as text; with **Base64**, a body held as bytes, or in Raw mode, its tooltip says
+  why it is not.
 
 ### Build a multipart form
 

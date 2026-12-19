@@ -429,9 +429,20 @@ a `route` and optional `options`:
 ```
 
 - `candidate.parsed` is a whole new request: `method`, `url`, `headers` (in order, repeated names kept) and `body`
-  (`encoding` `utf8` or `base64`). An empty header list and an empty body are a request's own; a missing part is refused.
-  A header name or value with a line break or NUL, or a name with `:`, is refused rather than joined. `sequence` is
-  `START-END`, as `xmat compose --sequence` takes it, and only its widest request is checked, never every number.
+  (`encoding` `utf8`, `base64` or `includeTemplate`). An empty header list and an empty body are a request's own; a
+  missing part is refused. A header name or value with a line break or NUL, or a name with `:`, is refused rather than
+  joined. `sequence` is `START-END`, as `xmat compose --sequence` takes it, and only its widest request is checked,
+  never every number.
+- An `includeTemplate` body is `{encoding, value, includes}`: `value` is text whose `<@INCLUDE *PATH*@>` and
+  `<@INCLUDE base64 *PATH*@>` tokens resolve as `xmat --expand-includes` resolves them, and `includes`, required, is
+  `[{path, contentBase64}]`, the content of each file that a token may name. A `path` must be one that a token can name,
+  given once in any case, and it is only a key that tokens match in any case: it is never opened, looked up or probed,
+  so a token without an entry is `replay.include.unauthorized`, never read from a disk. More than 16 entries, entries
+  over 256 KiB decoded together, used or not, and a resolved body over 256 KiB give `LimitExceeded`. A template that
+  cannot be resolved is `invalid` with `replay.include.malformed`, `replay.include.no-tokens`, `replay.include.too-many`
+  or `replay.include.unauthorized`, and its `body` has `bytes` null and no `includes`. The reply's `body` of a resolved
+  one adds `includes`: `uses`, how many tokens resolved it, and `files`, how many files, never which. No other encoding
+  takes `includes`.
 - `candidate.raw` is `{targetOrigin, requestBase64, fixContentLength}`: a raw request's bytes and target origin, admitted
   as `xmat compose --raw` admits them, Fix Content-Length included when asked for (off by default). A raw request takes
   no sequence, redirects, verification, unconditional edit, proxy, managed route or credential, as with `--raw`.

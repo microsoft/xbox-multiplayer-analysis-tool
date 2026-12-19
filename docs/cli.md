@@ -27,17 +27,18 @@ xmat export INPUT --out FILE [--format xmatcap|saz|sanitized-saz] [--device ID] 
 xmat mark-capture-text INPUT --out DIR --interpret as-stored|legacy-one-layer [--max-input-mib N]
 xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional]
             [--verify] [--verify-diff] [--url URL | --origin URL] [--method METHOD] [--header "NAME: VALUE"]...
-            [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]...
-            [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS]
-            [--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL]
-            [--managed-proxy CAPTURE_ID --allow-managed-proxy]
+            [--remove-header NAME]... [--body-file FILE] [--expand-includes] [--allow-include FILE]...
+            [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
+            [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto|1.1|2]
+            [--connect-to IP:PORT] [--proxy URL] [--managed-proxy CAPTURE_ID --allow-managed-proxy]
             [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN]
             [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text]
             [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
 xmat replay-routes [--instance ID]
 xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw]
              [--fix-content-length] [--sequence START-END] [--method METHOD]
-             [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body]
+             [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE]
+             [--expand-includes] [--allow-include FILE]... [--empty-body]
              [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
              [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N]
              [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT]
@@ -46,12 +47,14 @@ xmat compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out 
              [--managed-proxy CAPTURE_ID --allow-managed-proxy]
 xmat save-request INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--device ID] [--method METHOD]
                   [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE]
+                  [--expand-includes] [--allow-include FILE]...
                   [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
                   [--unconditional] [--http-version auto|1.1|2] [--include-sensitive]
                   [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N]
                   [--max-record-mib N] [--max-records N]
 xmat curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--include-sensitive] [--device ID]
           [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE]
+          [--expand-includes] [--allow-include FILE]...
           [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]...
           [--unconditional] [--http-version auto|1.1] [--allow-origin-change] [--accept-stored-text]
           [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
@@ -675,7 +678,8 @@ not apply and the replays are not captured), without
   order, make the body a `multipart/form-data` form in place of `--body-file` or `--empty-body`, for `replay`,
   `compose`, `save-request` and `curl`. `--form NAME=@FILE` sends that file's bytes, read once when the run starts,
   under the file's own name, never its folder; `--form-string` is always text, so a value that starts with `@` is sent
-  as it is. Nothing else is ever read as a file: a captured or typed `@` or `<@INCLUDE ...@>` is just text.
+  as it is. Nothing else is ever read as a file: a captured or typed `@` is just text, and so is `<@INCLUDE ...@>`
+  everywhere but in a `--body-file` that `--expand-includes` expands (see below).
   `--form-type N=TYPE` gives the N-th part, counting `--form` and `--form-string` together, a media type such as
   `text/plain; charset=utf-8`. Text is always sent as UTF-8, so a `charset` must say so; a file part without a type is
   `application/octet-stream`. A NAME is 1 to 256 printable ASCII characters (on the command line it cannot hold `=`).
@@ -693,6 +697,39 @@ not apply and the replays are not captured), without
   removes the nomination), or when a request file left out the header block that the form's `Content-Type` needs
   until `--clear-headers` supplies it (`replay.multipart.headers-omitted`). A form completes a body that a request
   file left out, as `--body-file` does. A captured `Content-Encoding` is kept as it is: the form is not encoded with it.
+- `--expand-includes` makes the `--body-file` a template, as Fiddler's composer writes one, for `replay`, `compose`,
+  `save-request` and `curl`: each `<@INCLUDE *PATH*@>` token is replaced by the bytes of the file at `PATH`, and each
+  `<@INCLUDE base64 *PATH*@>` token by their Base64; every other byte is sent as it is. Without `--expand-includes`,
+  a token is text like any other, also in a `--body-file`, and no file is read for it.
+  - Only the files that `--allow-include FILE` names are read: `--expand-includes` needs `--body-file` and at least one
+    `--allow-include`, which repeats, once for each file, at most 16 times; `--allow-include` needs
+    `--expand-includes`. A token matches its `--allow-include` in any case, and the file is opened by the
+    `--allow-include` spelling, never the token's. `save-request` takes `--expand-includes` only with
+    `--include-sensitive`, since a template keeps no body, and `compose --raw` takes neither option. These, and an
+    `--allow-include` that no token could name or that names a file again, are usage errors (exit code 2).
+  - A token is exactly `<@INCLUDE *PATH*@>` or `<@INCLUDE base64 *PATH*@>`, with that case and spacing, and every
+    `<@INCLUDE` of the template, in any case, must start one. `PATH` is the full path of a local file: `X:\` and then
+    folder and file names, each separated by one backslash, at most 260 characters, its folder at most 240 and its file
+    name at most 160. No name is empty, `.` or `..`, ends with a dot or a space, holds a control character, C0 or C1,
+    or any of `"*/:<>?\|`, or is a reserved device name such as `CON` or `nul.txt`, and a shared, device or relative
+    path is never one. A template is UTF-8 text of at most 64 MiB, as every `--body-file` is, with at most 128 tokens
+    that name at most 16 files.
+  - xmat reads the `--body-file` first, as it always does, then checks the whole template before it reads any included
+    file: text that is not UTF-8 (`replay.include.invalid-text`), an `<@INCLUDE` that is not a whole token
+    (`replay.include.malformed`), no token (`replay.include.no-tokens`), too many tokens or files
+    (`replay.include.too-many`), or a token whose file no `--allow-include` allows (`replay.include.unauthorized`).
+    Then it reads each file once, in the order in which the template first names them, only as a regular file on a
+    local NTFS or ReFS drive, reached without a junction, symbolic link or other reparse point anywhere on its path, by
+    the full names of its folders and itself rather than a short 8.3 alias such as `PROGRA~1`, and while nothing else
+    can write it: `replay.include.not-found`, `replay.include.unsupported-file` or `replay.include.unreadable`
+    otherwise. The resolved body is at most 64 MiB, with each use of a file counted, a base64 use as 4 bytes for every 3
+    or part of 3: a file that cannot fit is refused before it is read (`replay.include.too-large`). Each refusal is
+    exit code 3, before anything is sent, reserved or created, and its message names no path, token or content. `curl`
+    checks `--include-sensitive` before it reads anything.
+  - A file's bytes are data: a token in them is not resolved. Every request of the run, every number of a sequence and
+    every repeat sends, saves or exports exactly the resolved bytes, and nothing reads the files again. The JSON
+    output's `options` says whether `--expand-includes` was given (`expandIncludes`) and how many files
+    `--allow-include` allowed (`allowIncludes`), never which.
 - Every selected request is checked before the first one is sent, and nothing is sent when one fails a check (exit
   code 3). A request that is not valid after the edits, for example one with a header value that is not ASCII, which
   the HTTP stack cannot send, fails with `replay.request.invalid`. Unless you allow it, xmat
@@ -1018,9 +1055,9 @@ not apply and the replays are not captured), without
     `--raw`, `--url`, `--method`, `--header`, `--remove-header`, `--clear-headers`, `--body-file`, `--empty-body`,
     `--form`, `--form-string`, `--form-type`, `--request-file`, `--sequence`, `--proxy`, `--allow-proxy`,
     `--client-cert`, `--allow-client-cert`, `--windows-auth`, `--allow-windows-auth`, `--allow-origin-change`,
-    `--http-version` other than `1.1` and `--follow-redirects` other than `0` are usage errors (exit code 2), and so are
-    `--target`, `--allow-raw` and `--fix-content-length` without `--raw`. `replay`, `save-request` and `curl` take none
-    of these four options.
+    `--expand-includes`, `--allow-include`, `--http-version` other than `1.1` and `--follow-redirects` other than `0`
+    are usage errors (exit code 2), and so are `--target`, `--allow-raw` and `--fix-content-length` without `--raw`.
+    `replay`, `save-request` and `curl` take none of these four options.
   - Over HTTPS, xmat offers only `http/1.1` (`replay.raw.alpn` when the server chooses another protocol), never
     resumes a session and offers no client certificate. It checks the server's certificate as every send does, without
     a revocation check and without downloading a certificate (see above).
@@ -1255,7 +1292,7 @@ as `help`, `--version` or a passing `doctor`, exits with code 70 instead.
 |---|---|
 | 0 | Success |
 | 2 | Usage error: an unknown command, option or doctor target (including those planned for later releases), a missing or invalid value, or no folder to create `--out` in |
-| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, capture-text marking refuses the input or interpretation, or `export --format sanitized-saz` reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file` or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a managed route that cannot carry the run (`replay.managed-route.unsupported`, `replay.managed-route.scope`, `replay.managed-route.loop`, `replay.managed-route.invalid`), a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
+| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, capture-text marking refuses the input or interpretation, or `export --format sanitized-saz` reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file`, `--expand-includes` (`replay.include.*`) or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a managed route that cannot carry the run (`replay.managed-route.unsupported`, `replay.managed-route.scope`, `replay.managed-route.loop`, `replay.managed-route.invalid`), a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
 | 4 | A prerequisite is missing or damaged (including analysis data), Agent Access is disabled or unavailable, a required acknowledgment or decision is missing, independent launch is unavailable, or `replay-routes` or `--managed-proxy` cannot list or acquire a usable desktop replay route (`replay.route-broker-*`, `replay.managed-route-not-found`, `replay.managed-route-ambiguous`, `replay.route-discovery-failed`; a send that fails on a route that its run holds is a failed request instead, exit code 12) |
 | 5 | Conflict: `--out` already exists; `export`'s `--out` names the input or is locked (`export.output.locked`); `capture`'s `--out` is locked while publishing (`capture.output.locked`); `capture`'s listening address or port is unavailable (`capture.listen.unavailable`); an agent policy changed concurrently; or agent shutdown is blocked or stale |
 | 6 | The operation failed, for example the output could not be written, or `--out` is not on a local NTFS volume reached without a network path, substituted drive or link (`cli.output.unprotected`), or an `export`/`capture` output is on storage without Windows permissions (`export.output.unprotected` or `capture.output.unprotected`) |
@@ -1415,11 +1452,12 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Check a device's proxy status (`proxy.status`) | (not available yet) | Planned (S6, XMAT-021) |
 | Run protected read-only SQL and discover capture schemas (`query.execute`) | (not available yet) | Planned (S9, XMAT-021) |
 | Export complete or selected SQL results (`query.export`) | (not available yet) | Planned (S9, XMAT-021) |
-| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--managed-proxy CAPTURE_ID --allow-managed-proxy]` | Supported (S9) |
-| Export requests as cURL scripts for PowerShell 7, without sending them (`request.curl`) | `xmat curl INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--include-sensitive] [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
+| Resolve include tokens in a request body from allowed local files (`request.body-includes`) | `xmat compose --url URL \| --request-file FILE --out DIR --body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...`<br>`xmat replay INPUT --request SPEC --out DIR --body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...`<br>`xmat save-request INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR --include-sensitive --body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...`<br>`xmat curl INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR --include-sensitive --body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...` | Supported (S14) |
+| Compose and send a new request (`request.compose`) | `xmat compose --url URL \| --request-file FILE \| --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] [--fix-content-length] [--sequence START-END] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--expand-includes] [--allow-include FILE]... [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--managed-proxy CAPTURE_ID --allow-managed-proxy]` | Supported (S9) |
+| Export requests as cURL scripts for PowerShell 7, without sending them (`request.curl`) | `xmat curl INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--include-sensitive] [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--expand-includes] [--allow-include FILE]... [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | List active desktop capture proxy routes for explicit CLI replay (`request.managed-replay-routes`) | `xmat replay-routes [--instance ID]` | Supported (S9) |
-| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--managed-proxy CAPTURE_ID --allow-managed-proxy] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
-| Save requests as request files, without sending them (`request.save`) | `xmat save-request INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1\|2] [--include-sensitive] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
+| Replay captured requests, as captured or edited (`request.replay`) | `xmat replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] [--verify] [--verify-diff] [--url URL \| --origin URL] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--body-file FILE] [--expand-includes] [--allow-include FILE]... [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] [--max-response-mib N] [--http-version auto\|1.1\|2] [--connect-to IP:PORT] [--proxy URL] [--managed-proxy CAPTURE_ID --allow-managed-proxy] [--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] [--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
+| Save requests as request files, without sending them (`request.save`) | `xmat save-request INPUT --request SPEC \| --request-file FILE \| --url URL --out DIR [--device ID] [--method METHOD] [--header "NAME: VALUE"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] [--expand-includes] [--allow-include FILE]... [--empty-body] [--form NAME=VALUE\|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto\|1.1\|2] [--include-sensitive] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S9) |
 | List, inspect, recover or clean up headless runs (`run.records`) | (not available yet) | Planned (S4, XMAT-021) |
 | Validate a capture script without running it (`script.validate`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Report navigation and analysis tabs (`view.analysis-navigation`) | (none) | GUI only. Presentation: moves between report views and tabs |

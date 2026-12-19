@@ -466,7 +466,9 @@ namespace XMAT.Operations.Capabilities
                 "request.replay", "Replay captured requests, as captured or edited", "S9",
                 cli: "replay INPUT --request SPEC --out DIR [--save-saz] [--device ID] [--repeat N] [--parallel N] [--unconditional] " +
                     "[--verify] [--verify-diff] [--url URL | --origin URL] [--method METHOD] [--header \"NAME: VALUE\"]... " +
-                    "[--remove-header NAME]... [--body-file FILE] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--follow-redirects N] [--timeout SECONDS] " +
+                    "[--remove-header NAME]... [--body-file FILE] [--expand-includes] [--allow-include FILE]... " +
+                    "[--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... " +
+                    "[--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
                     "[--managed-proxy CAPTURE_ID --allow-managed-proxy] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
@@ -508,7 +510,9 @@ namespace XMAT.Operations.Capabilities
                 cli: "compose --url URL | --request-file FILE | --raw FILE --target ORIGIN --out DIR [--save-saz] [--allow-raw] " +
                     "[--fix-content-length] [--sequence START-END] [--method METHOD] " +
                     "[--header \"NAME: VALUE\"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] " +
-                    "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] " +
+                    "[--expand-includes] [--allow-include FILE]... " +
+                    "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... " +
+                    "[--form-type N=TYPE]... [--repeat N] [--parallel N] [--follow-redirects N] [--timeout SECONDS] " +
                     "[--max-response-mib N] [--http-version auto|1.1|2] [--connect-to IP:PORT] [--proxy URL] " +
                     "[--client-cert THUMBPRINT] [--allow-client-cert ORIGIN] [--windows-auth] [--allow-windows-auth ORIGIN] " +
                     "[--allow-unsafe-methods] [--allow-origin-change] [--allow-connect-to] [--allow-proxy] " +
@@ -535,7 +539,9 @@ namespace XMAT.Operations.Capabilities
                 "request.save", "Save requests as request files, without sending them", "S9",
                 cli: "save-request INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--device ID] " +
                     "[--method METHOD] [--header \"NAME: VALUE\"]... [--remove-header NAME]... [--clear-headers] " +
-                    "[--body-file FILE] [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto|1.1|2] [--include-sensitive] " +
+                    "[--body-file FILE] [--expand-includes] [--allow-include FILE]... " +
+                    "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... " +
+                    "[--form-type N=TYPE]... [--unconditional] [--http-version auto|1.1|2] [--include-sensitive] " +
                     "[--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] " +
                     "[--max-records N]",
                 operation: ReplayOperation,
@@ -555,7 +561,9 @@ namespace XMAT.Operations.Capabilities
                 "request.curl", "Export requests as cURL scripts for PowerShell 7, without sending them", "S9",
                 cli: "curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR [--include-sensitive] " +
                     "[--device ID] [--method METHOD] [--header \"NAME: VALUE\"]... [--remove-header NAME]... " +
-                    "[--clear-headers] [--body-file FILE] [--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] [--http-version auto|1.1] " +
+                    "[--clear-headers] [--body-file FILE] [--expand-includes] [--allow-include FILE]... " +
+                    "[--empty-body] [--form NAME=VALUE|NAME=@FILE]... [--form-string NAME=VALUE]... " +
+                    "[--form-type N=TYPE]... [--unconditional] [--http-version auto|1.1] " +
                     "[--allow-origin-change] [--accept-stored-text] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] " +
                     "[--max-records N]",
                 operation: ReplayOperation,
@@ -564,6 +572,32 @@ namespace XMAT.Operations.Capabilities
                     Click(ComposerXaml, "CopyCurl_Click"),
                     Click(ComposerXaml, "SaveCurl_Click"),
                 }),
+
+            // Fiddler's <@INCLUDE@> tokens, resolved only when asked for: the composer's Resolve include tokens, and
+            // --expand-includes with the files that --allow-include allows, for every command that takes a --body-file.
+            // The files are read once, into the bytes that a send, a save and an export then use.
+            Capability.Supported(
+                "request.body-includes", "Resolve include tokens in a request body from allowed local files", "S14",
+                cli: "compose --url URL | --request-file FILE --out DIR --body-file FILE --expand-includes " +
+                    "--allow-include FILE [--allow-include FILE]...",
+                operation: "XMAT.Operations.Replay.RequestIncludeOperation",
+                gui: new[]
+                {
+                    Click(ComposerXaml, "ResolveIncludes_Click"),
+                    Window("XMAT.WebServiceCapture.IncludeReviewWindow"),
+                }) with
+                {
+                    AdditionalCliRoutes =
+                    [
+                        "replay INPUT --request SPEC --out DIR --body-file FILE --expand-includes " +
+                            "--allow-include FILE [--allow-include FILE]...",
+                        "save-request INPUT --request SPEC | --request-file FILE | --url URL --out DIR " +
+                            "--include-sensitive --body-file FILE --expand-includes --allow-include FILE " +
+                            "[--allow-include FILE]...",
+                        "curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR --include-sensitive " +
+                            "--body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...",
+                    ],
+                },
 
             // WebSocket handshakes are kept from the first capture slice on; message payloads are archived later.
             Capability.Planned(

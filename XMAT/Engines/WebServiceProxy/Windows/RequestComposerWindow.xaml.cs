@@ -87,6 +87,10 @@ namespace XMAT.WebServiceCapture
         private readonly RequestReplayClient _client;
         private readonly bool _ownsClient;
         private readonly Func<string, MessageLabels, bool> _confirm;
+
+        // Whether the user lets Resolve include tokens read the files that a review lists.
+        private readonly Func<IncludeReview, bool> _reviewIncludes;
+
         private readonly ReplayRecordingTarget _recording;
         private readonly IManagedReplayRouteProvider _managedReplayRoutes;
         private RequestReplayDraft _draft;
@@ -99,6 +103,10 @@ namespace XMAT.WebServiceCapture
         private bool _closed;
         private bool _updatingEditors;
         private string _bodyTextInEditor;
+
+        // Advances with every change of the body (ShowBody, an edit of the editor), so that Resolve include tokens
+        // never applies what it resolved from a body that has changed since.
+        private int _bodyGeneration;
 
         // The cancellation of the run that the user stopped with Cancel request, as opposed to a run that XMAT stopped, as
         // when it closes. It is compared with each run's own cancellation, so an earlier run's cancel never counts.
@@ -148,14 +156,15 @@ namespace XMAT.WebServiceCapture
         private int _historyGeneration;
         private bool _historyOpen;
 
-        // What the window is doing; it starts nothing else meanwhile. Preparing covers asking the user about a send, which
-        // numbers to send and whether to send it, or asking which file to upload or open, whether to replace an edited
-        // request, whether a conversion to the other mode may lose what it lists, or where and how to save it or a cURL
-        // script, and whether to export it, and the Build form dialog while it is open. ReadingFile covers reading a body or
-        // request file, or preparing a request that Load takes from the history, Checking checking a send, converting the
-        // request to the other mode, measuring the body for Fix Content-Length, making the editor's body into bytes for Use
-        // this body, checking a request before saving it, or preparing a cURL command or script, and WritingFile saving a
-        // request file or a cURL script.
+        // What the window is doing; it starts nothing else meanwhile. Preparing covers asking the user about a send,
+        // which numbers to send and whether to send it, or asking which file to upload or open, whether to replace an
+        // edited request, whether a conversion to the other mode may lose what it lists, whether to read the files that
+        // include tokens name, or where and how to save it or a cURL script, and whether to export it, and the Build
+        // form dialog while it is open. ReadingFile covers reading a body or request file or the files that include
+        // tokens name, or preparing a request that Load takes from the history, Checking checking a send, converting
+        // the request to the other mode, measuring the body for Fix Content-Length, making the editor's body into bytes
+        // for Use this body, looking for include tokens in it, checking a request before saving it, or preparing a cURL
+        // command or script, and WritingFile saving a request file or a cURL script.
         private enum ComposerState
         {
             Idle,
@@ -186,8 +195,9 @@ namespace XMAT.WebServiceCapture
         // that cannot be replayed must not leave a hidden window behind that keeps XMAT running after its last close.
         // recording is where sends are recorded, as edited replays of the capture in the tab named sourceName; without it
         // nothing is recorded, which only tests do. confirm asks the user a question with the message, Yes or No; without
-        // it, the window asks in a message box whose default answer is No (ShowQuestion). A row of the Replays tab keeps the
-        // origin that its request was captured or saved for, or first sent to (WithRecordedOrigin).
+        // it, the window asks in a message box whose default answer is No (ShowQuestion), and before Resolve include
+        // tokens reads any file, in IncludeReviewWindow. A row of the Replays tab keeps the origin that its request was
+        // captured or saved for, or first sent to (WithRecordedOrigin).
         internal RequestComposerWindow(
             ProxyConnectionModel capture,
             RequestReplayClient client = null,
@@ -309,6 +319,9 @@ namespace XMAT.WebServiceCapture
                     ? ShowQuestion(message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No)
                     : ShowMessageBox(message, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No, labels)) ==
                         MessageBoxResult.Yes;
+            _reviewIncludes = confirm != null
+                ? review => confirm(review.Text)
+                : review => IncludeReviewWindow.Ask(this, review);
 
             Title = Localization.GetLocalizedString("COMPOSER_TITLE");
             ReplayNotice.Text = Localization.GetLocalizedString("COMPOSER_NOTICE");
@@ -348,6 +361,7 @@ namespace XMAT.WebServiceCapture
             UploadFileButton.ToolTip = Localization.GetLocalizedString("COMPOSER_UPLOAD_FILE_HINT");
             BuildFormButton.Content = Localization.GetLocalizedString("COMPOSER_BUILD_FORM");
             BuildFormButton.ToolTip = Localization.GetLocalizedString("COMPOSER_BUILD_FORM_HINT");
+            ResolveIncludesButton.Content = Localization.GetLocalizedString("COMPOSER_RESOLVE_INCLUDES");
             ClearBodyButton.Content = Localization.GetLocalizedString("COMPOSER_CLEAR_BODY");
             SetWrappingOption(
                 FollowRedirectsBox,
@@ -736,6 +750,11 @@ namespace XMAT.WebServiceCapture
         // Test seam: how a file uploaded for the body is read, by default ReplayBodyFile.ReadAsync.
         [TestSeam]
         internal Func<string, CancellationToken, Task<ReplayBodyRead>> ReadBodyFile { get; set; }
+
+        // Test seam: how Resolve include tokens reads each file that the body's tokens name, off the UI thread, by
+        // default IncludeFiles.ReadAsync.
+        [TestSeam]
+        internal Func<string, long, CancellationToken, Task<ReplayBodyRead>> ReadIncludeFile { get; set; }
 
         // Test seams for request files: the file to open, or null for none; how it is read, by default
         // RequestFileReader.ReadFileAsync; where to save a request, or null for nowhere; how to save it, or null to save
@@ -1973,6 +1992,7 @@ namespace XMAT.WebServiceCapture
         private void ShowBody()
         {
             bool fromFile = _fileBody != null;
+            _bodyGeneration++;
             _updatingEditors = true;
             try
             {
@@ -1991,6 +2011,7 @@ namespace XMAT.WebServiceCapture
                 ? Localization.GetLocalizedString(_fileBodyKey, _fileName, _fileBody.LongLength)
                 : null;
             Base64Box.IsEnabled = !fromFile;
+            UpdateIncludesAvailability();
             UpdateCurlAvailability();
             ScheduleCounts();
         }
@@ -2448,6 +2469,7 @@ namespace XMAT.WebServiceCapture
                 RawTargetBox,
                 UploadFileButton,
                 BuildFormButton,
+                ResolveIncludesButton,
                 FixContentLengthButton,
                 ClearBodyButton,
                 RedirectLimitBox,
@@ -3132,6 +3154,8 @@ namespace XMAT.WebServiceCapture
                 Base64Box.IsChecked = _draft.BodyIsBase64;
                 ShowError(exception);
             }
+
+            UpdateIncludesAvailability();
         }
 
         // Upload File: the whole body becomes the bytes of a file that the user chooses, read once, now, and at most 64
@@ -3237,6 +3261,199 @@ namespace XMAT.WebServiceCapture
             _mode == ComposerMode.Raw
                 ? status + " " + Localization.GetLocalizedString("COMPOSER_RAW_LENGTH_UNCHANGED")
                 : status;
+
+        // Resolve include tokens: a body typed as text, in Parsed mode, is an include template (IncludeTemplate) whose
+        // <@INCLUDE *PATH*@> and <@INCLUDE base64 *PATH*@> tokens become the bytes of the files that they name, or
+        // their Base64 (RequestIncludeOperation), only after one question that lists every file (IncludeReview). The
+        // template is checked off the UI thread first, its UTF-8 counted before it is encoded, and one that cannot be
+        // resolved, more than 64 MiB among them, asks nothing and reads nothing. Each file is then read once, off the
+        // UI thread, by the spelling that the template first gave it, with what is left of 64 MiB, and the body becomes
+        // the resolved bytes, held as an uploaded file's are: a send, Save request as and both cURL exports take
+        // exactly those bytes, and nothing reads a file again. Declining, Cancel request, closing the window, a file
+        // that cannot be read and an edit of the body meanwhile resolve nothing: the text stays as typed, which a send
+        // sends as it is.
+        internal async Task ResolveIncludesAsync()
+        {
+            if (_state != ComposerState.Idle || _closed || _mode == ComposerMode.Raw)
+                return;
+            if (IncludesUnavailableKey() is string unavailable)
+            {
+                StatusText.Text = Localization.GetLocalizedString(unavailable);
+                return;
+            }
+
+            string text = BodyBox.Text;
+            int generation = _bodyGeneration;
+            using var checking = new CancellationTokenSource();
+            _checkingCancellation = checking;
+            _state = ComposerState.Checking;
+            SetBusy(true);
+            StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_CHECKING");
+            IncludeTemplateParse parse = null;
+            bool stopped;
+            try
+            {
+                parse = await Task.Run(() => IncludeTemplate.Parse(text, checking.Token), checking.Token);
+            }
+            catch (OperationCanceledException) when (checking.IsCancellationRequested)
+            {
+                // Cancelled, or the window closed: nothing is asked or read.
+            }
+            finally
+            {
+                stopped = Stopped(checking, _checkingCancellation);
+                _checkingCancellation = null;
+                EndState();
+            }
+
+            if (_closed)
+                return;
+            if (stopped || parse == null)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_CANCELLED");
+                return;
+            }
+
+            if (generation != _bodyGeneration)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_STALE");
+                return;
+            }
+
+            if (!parse.Succeeded)
+            {
+                StatusText.Text = IncludeRefusalText(parse);
+                return;
+            }
+
+            bool accepted;
+            _state = ComposerState.Preparing;
+            try
+            {
+                accepted = _reviewIncludes(new IncludeReview(parse.Template.Files, parse.Template.Tokens.Length));
+            }
+            finally
+            {
+                EndState();
+            }
+
+            if (_closed)
+                return;
+            if (!accepted)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_DECLINED");
+                return;
+            }
+
+            if (generation != _bodyGeneration)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_STALE");
+                return;
+            }
+
+            await ReadIncludesAsync(parse.Template, generation);
+        }
+
+        // Reads the template's files off the UI thread and holds what they resolve to as the body, unless the read was
+        // stopped or the body has changed since the template was taken from it (generation).
+        private async Task ReadIncludesAsync(IncludeTemplate template, int generation)
+        {
+            var request = new RequestIncludeRequest(
+                template, template.Files, ReadIncludeFile ?? IncludeFiles.ReadAsync);
+            using var reading = new CancellationTokenSource();
+            _readingCancellation = reading;
+            _state = ComposerState.ReadingFile;
+            SetBusy(true);
+            StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_READING");
+            OperationResult<ResolvedIncludeBody> resolved = null;
+            bool stopped;
+            try
+            {
+                resolved = await Task.Run(
+                    () => new RequestIncludeOperation().ExecuteAsync(request, OperationContext.None, reading.Token),
+                    reading.Token);
+            }
+            catch (OperationCanceledException) when (reading.IsCancellationRequested)
+            {
+                // Cancelled, or the window closed: the body stays as it was.
+            }
+            finally
+            {
+                // What was resolved by the time that the user cancelled is not used either.
+                stopped = Stopped(reading, _readingCancellation);
+                _readingCancellation = null;
+                EndState();
+            }
+
+            if (_closed)
+                return;
+            if (stopped || resolved == null || resolved.Outcome == OperationOutcome.Cancelled)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_CANCELLED");
+                return;
+            }
+
+            if (generation != _bodyGeneration)
+            {
+                StatusText.Text = Localization.GetLocalizedString("COMPOSER_INCLUDES_STALE");
+                return;
+            }
+
+            if (!resolved.Succeeded)
+            {
+                StatusText.Text = IncludeFailureText(resolved.Diagnostics[0].Code);
+                return;
+            }
+
+            ResolvedIncludeBody snapshot = resolved.Value;
+            byte[] body = snapshot.TakeBody();
+            _draft.SetBodyBytes(body);
+            _fileBody = body;
+            _fileName = snapshot.Files.Length == 1
+                ? UntrustedText.Show(snapshot.Files[0].FileName, MaxShownFileNameChars)
+                : Localization.GetLocalizedString("COMPOSER_INCLUDES_FILES", snapshot.Files.Length);
+            _fileBodyKey = "COMPOSER_BODY_INCLUDES";
+            _formSeed = null;
+            ShowBody();
+            StatusText.Text = Localization.GetLocalizedString(
+                "COMPOSER_INCLUDES_RESOLVED", snapshot.Tokens, snapshot.Files.Length, body.LongLength);
+        }
+
+        private static string IncludeRefusalText(IncludeTemplateParse parse) => parse.Code switch
+        {
+            IncludeCodes.InvalidText => Localization.GetLocalizedString("COMPOSER_INCLUDES_INVALID_TEXT"),
+            IncludeCodes.NoTokens => Localization.GetLocalizedString("COMPOSER_INCLUDES_NONE"),
+            IncludeCodes.TooMany => Localization.GetLocalizedString("COMPOSER_INCLUDES_TOO_MANY"),
+            IncludeCodes.TooLarge => Localization.GetLocalizedString("COMPOSER_INCLUDES_TEMPLATE_TOO_LARGE"),
+            _ => Localization.GetLocalizedString("COMPOSER_INCLUDES_MALFORMED", parse.TokenOrdinal),
+        };
+
+        private static string IncludeFailureText(string code) => Localization.GetLocalizedString(code switch
+        {
+            IncludeCodes.NotFound => "COMPOSER_INCLUDES_NOT_FOUND",
+            IncludeCodes.UnsupportedFile => "COMPOSER_INCLUDES_UNSUPPORTED_FILE",
+            IncludeCodes.TooLarge => "COMPOSER_INCLUDES_TOO_LARGE",
+            _ => "COMPOSER_INCLUDES_UNREADABLE",
+        });
+
+        // Why Resolve include tokens is unavailable, as the key of its text: in Raw mode, which sends its body as
+        // typed, and for a body that is not typed as text, in Base64 or held as bytes, as an uploaded file is; null
+        // when it is available.
+        private string IncludesUnavailableKey() =>
+            _mode == ComposerMode.Raw
+                ? "COMPOSER_RAW_OFF_RESOLVE_INCLUDES"
+                : _fileBody != null || _draft?.BodyIsBase64 == true
+                    ? "COMPOSER_INCLUDES_TEXT_ONLY"
+                    : null;
+
+        // Available or not, with the reason in its tooltip, which shows while it is disabled.
+        private void UpdateIncludesAvailability()
+        {
+            string unavailable = IncludesUnavailableKey();
+            ResolveIncludesButton.IsEnabled = unavailable == null;
+            ResolveIncludesButton.ToolTip =
+                Localization.GetLocalizedString(unavailable ?? "COMPOSER_RESOLVE_INCLUDES_HINT");
+        }
 
         private string ChooseBodyFileInDialog()
         {
@@ -4749,8 +4966,8 @@ namespace XMAT.WebServiceCapture
         // their text for Parsed mode, and its own notice in place of Parsed mode's. The options that Raw mode never uses are
         // disabled there, each with the reason in its tooltip, which shows while it is disabled, and keep their values for
         // Parsed mode: the HTTP version, which shows HTTP/1.1 only, Follow same-origin redirects, Explicit proxy, Client
-        // certificate, Automatically authenticate with Windows, Build form and Save request as. Both cURL exports are
-        // unavailable in Raw mode (CurlUnavailableText).
+        // certificate, Automatically authenticate with Windows, Build form, Resolve include tokens and Save request as.
+        // Both cURL exports are unavailable in Raw mode (CurlUnavailableText).
         private void ShowMode()
         {
             bool raw = _mode == ComposerMode.Raw;
@@ -4781,6 +4998,7 @@ namespace XMAT.WebServiceCapture
             RedirectLimitBox.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_REDIRECTS", "COMPOSER_REDIRECT_LIMIT");
             BuildFormButton.IsEnabled = !raw;
             BuildFormButton.ToolTip = Hint(raw, "COMPOSER_RAW_OFF_BUILD_FORM", "COMPOSER_BUILD_FORM_HINT");
+            UpdateIncludesAvailability();
             SaveRequestButton.IsEnabled = !raw && _state == ComposerState.Idle;
             SaveRequestButton.ToolTip = Hint(raw, "COMPOSER_SAVE_RAW", "COMPOSER_SAVE_REQUEST_HINT");
             UpdateRouteAvailability();
@@ -4945,7 +5163,11 @@ namespace XMAT.WebServiceCapture
 
         private void RawHeadBox_TextChanged(object sender, TextChangedEventArgs e) => ScheduleCounts();
 
-        private void BodyBox_TextChanged(object sender, TextChangedEventArgs e) => ScheduleCounts();
+        private void BodyBox_TextChanged(object sender, TextChangedEventArgs e)
+        {
+            _bodyGeneration++;
+            ScheduleCounts();
+        }
 
         // History: the requests that the Replays tab recorded in this session (ReplayHistory), newest first, in a menu that
         // lists them from the history as it is when the menu opens, and keeps them current while it is open. Each entry
@@ -5644,6 +5866,7 @@ namespace XMAT.WebServiceCapture
 
         private async void UploadFile_Click(object sender, RoutedEventArgs e) => await UploadBodyAsync();
         private void BuildForm_Click(object sender, RoutedEventArgs e) => BuildForm();
+        private async void ResolveIncludes_Click(object sender, RoutedEventArgs e) => await ResolveIncludesAsync();
         private async void OpenRequest_Click(object sender, RoutedEventArgs e) => await OpenRequestAsync();
         private async void SaveRequest_Click(object sender, RoutedEventArgs e) => await SaveRequestAsync();
         private void ClearBody_Click(object sender, RoutedEventArgs e) => ClearBody();
