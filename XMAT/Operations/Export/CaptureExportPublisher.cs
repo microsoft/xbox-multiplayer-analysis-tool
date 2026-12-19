@@ -15,6 +15,8 @@ namespace XMAT.Operations.Export
     internal sealed class CaptureExportPublisher : ICaptureExportPublisher
     {
         private const int FileSystemAttempts = 10;
+        private const string StagedFileName = "capture";
+        private const string StagingDirectoryPrefix = ".xmat-export-";
         private static readonly TimeSpan RetryDelay = TimeSpan.FromMilliseconds(100);
 
         internal Func<string, bool> StagingIsPrivate { get; set; } = PrivateFolder.IsPrivate;
@@ -46,8 +48,8 @@ namespace XMAT.Operations.Export
                 throw new CaptureExportDestinationException("export.output.exists");
             }
 
-            string stagingDirectory = CreateStagingDirectory(directory, Path.GetFileName(normalized));
-            string staged = Path.Join(stagingDirectory, Path.GetFileName(normalized));
+            string stagingDirectory = CreateStagingDirectory(directory);
+            string staged = Path.Join(stagingDirectory, StagedFileName);
             bool protectedOutput = StagingIsPrivate(stagingDirectory);
             var committed = false;
             PublishedCapture publication = null;
@@ -119,13 +121,13 @@ namespace XMAT.Operations.Export
             return publication;
         }
 
-        private static string CreateStagingDirectory(string directory, string destinationName)
+        private static string CreateStagingDirectory(string directory)
         {
             for (var attempt = 0; attempt < FileSystemAttempts; attempt++)
             {
                 string candidate = Path.Join(
                     directory,
-                    $".{destinationName}.export-{Guid.NewGuid():N}");
+                    $"{StagingDirectoryPrefix}{Guid.NewGuid():N}");
                 try
                 {
                     PrivateFolder.Create(candidate);

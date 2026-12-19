@@ -62,8 +62,7 @@ namespace XMAT.Tests.Cli
         // An .xmatcap row whose base64 request and response bodies (about 43 MiB) exceed the former 32 MiB record default:
         // the defaults admit it, and xmat export keeps both bodies exactly. A lowered record limit still refuses it (the
         // reader sets SQLITE_LIMIT_LENGTH to the record limit plus 1 MiB), and a 32 MiB input limit refuses the file before
-        // anything is read. The export's name is short because the staged copy and its SQLite journal must stay under 260
-        // characters in CI's deeper test folder (xmat.exe isn't long-path aware).
+        // anything is read.
         [Fact]
         public async Task Analyze_LargeXmatcapBodies_AreAdmittedByDefault_AndFollowLoweredLimits()
         {

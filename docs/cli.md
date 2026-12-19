@@ -546,9 +546,8 @@ Capture failures use stable codes and never echo paths or values:
   a cleanup failure after publication exits with code 7 and can still report `export.output.published` as `true`. Where
   Windows cannot restrict access to that folder (storage without Windows permissions, such as FAT drives or some network
   shares), xmat publishes nothing (`export.output.unprotected`, exit code 6). A selection with no session to write
-  publishes nothing (`export.no-eligible-rows`, exit code 3). An `.xmatcap` export also publishes nothing
-  (`export.write.failed`, exit code 6) when its staged file, in the folder next to `FILE`, would have a path longer
-  than Windows' 260-character limit; choose a shorter folder. `.saz` and `.har` outputs are not affected.
+  publishes nothing (`export.no-eligible-rows`, exit code 3), and one that cannot be written publishes nothing
+  (`export.write.failed`, exit code 6).
 - HAR export preserves a valid imported phase-timing tuple. Native sessions have only start and completion times, not
   HAR `send`/`wait`/`receive` phases, so the default `PreserveOrRefuse` policy fails atomically with
   `export.har.timings-unavailable`. `--allow-lossy-har-timings` is accepted only when the effective output format is
