@@ -20,6 +20,8 @@ namespace XMAT.Tests.Cli
     [Collection(IsolatedProxyTests.Name)]
     public class XmatExportTests
     {
+        private const int MaxPath = 260;
+
         // A SAZ export keeps each selected session whole (its own response and XMAT's metadata, as the import reads them),
         // leaves the input byte for byte, and reports its publication without naming a path or a captured value.
         [Fact]
@@ -83,26 +85,72 @@ namespace XMAT.Tests.Cli
             }
         }
 
-        // xmat.exe is not long-path aware, yet a SAZ export into a folder past the classic 260-character limit (three
-        // 100-character folders) is staged and published like any other. SQLite cannot open a staged path that long, so an
-        // XMATCAP export there fails cleanly: exit 6, nothing published and no staging folder left behind.
         [Fact]
-        public async Task Export_PublishesSazButNotXmatcapIntoAFolderLongerThanMaxPath()
+        public async Task Export_PublishesXmatcapWhenOnlyTheLegacyStagingPathExceedsMaxPath()
         {
+            const string Extension = ".xmatcap";
+            const int AddedPathSeparators = 2;
+            const int OutputNameLength = 60;
+            const int TargetDestinationLength = 205;
+            using var directory = new CliTestDirectory();
+            string input = ProcessCaptures.WriteXmatcap(
+                directory.Root,
+                "capture.xmatcap",
+                ProcessCaptures.MixedSessions);
+            string outputName = new string('x', OutputNameLength - Extension.Length) + Extension;
+            int paddingLength = Math.Max(
+                1,
+                TargetDestinationLength - directory.Root.Length - outputName.Length - AddedPathSeparators);
+            string outputDirectory = Path.Join(directory.Root, new string('d', paddingLength));
+            Directory.CreateDirectory(outputDirectory);
+            string output = Path.Join(outputDirectory, outputName);
+            string legacyStaged = Path.Join(
+                outputDirectory,
+                $".{outputName}.export-{Guid.Empty:N}",
+                outputName);
+            Assert.InRange(output.Length, TargetDestinationLength, MaxPath - 1);
+            Assert.True(legacyStaged.Length > MaxPath);
+
+            XmatRun run = await XmatProcess.RunAsync(
+                directory.Root,
+                "export",
+                input,
+                "--out",
+                output);
+
+            CliAssert.ExitCode(0, run);
+            Assert.Equal(new long[] { 1, 2, 3, 4, 5, 6, 7, 8 }, RequestNumbers(output));
+            Assert.Equal(new[] { output }, Directory.GetFileSystemEntries(outputDirectory));
+        }
+
+        // Exercise xmat.exe: test-host path settings can mask native SQLite path regressions.
+        [Fact]
+        public async Task Export_PublishesSazAndXmatcapIntoAFolderLongerThanMaxPath()
+        {
+            const int LongSegmentLength = 100;
             using var directory = new CliTestDirectory();
             string input = Path.Join(directory.Root, "capture.saz");
             SazArchive.Write(input, new[] { PairedSession(1) });
-            string folder = Path.Join(directory.Root, new string('d', 100), new string('e', 100), new string('f', 100));
+            string folder = Path.Join(
+                directory.Root,
+                new string('d', LongSegmentLength),
+                new string('e', LongSegmentLength),
+                new string('f', LongSegmentLength));
             Directory.CreateDirectory(folder);
-            string output = Path.Join(folder, "x.saz");
+            string sazOutput = Path.Join(folder, "x.saz");
+            string xmatcapOutput = Path.Join(folder, "x.xmatcap");
+            Assert.True(folder.Length > MaxPath + LongSegmentLength);
 
-            XmatRun saz = await XmatProcess.RunAsync(directory.Root, "export", input, "--out", output);
+            XmatRun saz = await XmatProcess.RunAsync(directory.Root, "export", input, "--out", sazOutput);
             XmatRun xmatcap = await XmatProcess.RunAsync(
-                directory.Root, "export", input, "--out", Path.Join(folder, "x.xmatcap"));
+                directory.Root, "export", input, "--out", xmatcapOutput);
 
             CliAssert.ExitCode(0, saz);
-            CliAssert.ExitCode(6, xmatcap);
-            Assert.Equal(new[] { output }, Directory.GetFileSystemEntries(folder));
+            CliAssert.ExitCode(0, xmatcap);
+            Assert.Equal(new long[] { 1 }, RequestNumbers(xmatcapOutput));
+            Assert.Equal(
+                new[] { sazOutput, xmatcapOutput }.OrderBy(path => path, StringComparer.Ordinal),
+                Directory.GetFileSystemEntries(folder).OrderBy(path => path, StringComparer.Ordinal));
         }
 
         // The request numbers in an exported capture, in order.

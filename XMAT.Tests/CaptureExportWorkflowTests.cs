@@ -559,7 +559,7 @@ namespace XMAT.Tests
             internal void AssertNoStaging() =>
                 Assert.DoesNotContain(
                     Directory.GetFileSystemEntries(_directory.Root),
-                    path => Path.GetFileName(path).Contains(".export-", StringComparison.Ordinal));
+                    path => Path.GetFileName(path).StartsWith(".xmat-export-", StringComparison.Ordinal));
 
             public async ValueTask DisposeAsync()
             {

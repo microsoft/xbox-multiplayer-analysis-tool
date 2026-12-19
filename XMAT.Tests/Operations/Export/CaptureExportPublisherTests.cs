@@ -115,6 +115,35 @@ namespace XMAT.Tests.Operations.Export
             Assert.Equal(new[] { destination }, Directory.GetFileSystemEntries(directory.Root));
         }
 
+        [Fact]
+        public async Task Publish_UsesShortStagingNamesIndependentOfTheDestinationName()
+        {
+            using var directory = new ExportTestDirectory();
+            string destinationName = new string('d', 80) + ".xmatcap";
+            string destination = directory.PathOf(destinationName);
+            string staged = null;
+            var publisher = new CaptureExportPublisher();
+
+            await publisher.PublishAsync(
+                destination,
+                replaceExisting: false,
+                allowUnprotected: false,
+                _ => { },
+                (path, cancellationToken) =>
+                {
+                    staged = path;
+                    return File.WriteAllTextAsync(path, "complete", cancellationToken);
+                },
+                CancellationToken.None);
+
+            Assert.Equal("capture", Path.GetFileName(staged));
+            Assert.Equal(string.Empty, Path.GetExtension(staged));
+            string stagingName = Path.GetFileName(Path.GetDirectoryName(staged));
+            Assert.Matches(@"^\.xmat-export-[0-9a-f]{32}$", stagingName);
+            Assert.DoesNotContain(destinationName, staged, StringComparison.OrdinalIgnoreCase);
+            Assert.Equal(new[] { destination }, Directory.GetFileSystemEntries(directory.Root));
+        }
+
         [Theory]
         [InlineData(false)]
         [InlineData(true)]
