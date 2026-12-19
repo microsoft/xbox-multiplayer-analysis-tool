@@ -123,7 +123,7 @@ XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFileImports|2
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFileInputs|2
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFileLoads|1
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFileLoads+LoadedFile|1
-XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFiles|3
+XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureFiles|2
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.CaptureReadonlySources|3
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.WindowsExportFolder|3
 XboxMultiplayerAnalysisTool.dll|XMAT.ApplicationServices.WindowsExportFolder+OwnedDirectory|1

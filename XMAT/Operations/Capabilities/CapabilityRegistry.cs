@@ -163,6 +163,16 @@ namespace XMAT.Operations.Capabilities
                     EnumValue("XMAT.Models.ImportType", "Fiddler"),
                     EnumValue(DeviceTypeEnum, "Unknown"),
                 }),
+            Capability.Supported(
+                "capture-file.import-har", "Read HTTP Archive files (.har)", "S15",
+                cli: "analyze INPUT.har --out DIR",
+                operation: AnalyzeCaptureOperation,
+                gui: new[]
+                {
+                    Command(AppCommandsPrefix + "Import"),
+                    EnumValue("XMAT.Models.ImportType", "Har"),
+                    EnumValue(DeviceTypeEnum, "Unknown"),
+                }),
             Capability.Planned(
                 "capture-file.import-etl", "Read network traces (.etl)", "S8b", Owner,
                 gui: new[]
@@ -181,10 +191,15 @@ namespace XMAT.Operations.Capabilities
             // list's row menu (the selected or the visible sessions), whose save dialog offers each format.
             Capability.Supported(
                 "capture-file.export-xmatcap", "Export sessions as an XMAT capture (.xmatcap)", "S10",
-                cli: "export INPUT --out FILE [--format xmatcap|saz|sanitized-saz] [--device ID] " +
+                cli: "export INPUT --out FILE [--format xmatcap|saz|sanitized-saz|har|sanitized-har] [--device ID] " +
                     "[--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... " +
                     "[--exclude-host PATTERN]... [--host-mode glob|exact] [--status VALUE]... [--method VALUE]... " +
                     "[--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]",
+                operation: ExportCaptureSessionsOperation,
+                gui: ExportEntryPoints("Export")),
+            Capability.Supported(
+                "capture-file.export-har", "Export sessions as an HTTP Archive (.har)", "S15",
+                cli: "export INPUT --out FILE.har --format har [--allow-lossy-har-timings]",
                 operation: ExportCaptureSessionsOperation,
                 gui: ExportEntryPoints("Export")),
             Capability.Supported(
@@ -195,6 +210,11 @@ namespace XMAT.Operations.Capabilities
             Capability.Supported(
                 "capture-file.sanitize", "Export sessions as a sanitized Fiddler archive", "S2",
                 cli: "export INPUT --out FILE.saz --format sanitized-saz",
+                operation: ExportCaptureSessionsOperation,
+                gui: ExportEntryPoints("ExportSanitized")),
+            Capability.Supported(
+                "capture-file.sanitize-har", "Export sessions as a sanitized HTTP Archive", "S15",
+                cli: "export INPUT --out FILE.har --format sanitized-har [--allow-lossy-har-timings]",
                 operation: ExportCaptureSessionsOperation,
                 gui: ExportEntryPoints("ExportSanitized")),
             Capability.Planned(

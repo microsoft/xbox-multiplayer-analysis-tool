@@ -27,6 +27,14 @@ namespace XMAT.Operations.Export
         Xmatcap,
         Saz,
         SanitizedSaz,
+        Har,
+        SanitizedHar,
+    }
+
+    internal enum HarTimingPolicy
+    {
+        PreserveOrRefuse = 0,
+        ZeroPlaceholder = 1,
     }
 
     internal static class CaptureExportFormats
@@ -34,10 +42,23 @@ namespace XMAT.Operations.Export
         internal static bool HasExpectedExtension(CaptureExportFormat format, string path)
         {
             string extension = System.IO.Path.GetExtension(path);
-            return format == CaptureExportFormat.Xmatcap
-                ? string.Equals(extension, ".xmatcap", StringComparison.OrdinalIgnoreCase)
-                : string.Equals(extension, ".saz", StringComparison.OrdinalIgnoreCase);
+            return format switch
+            {
+                CaptureExportFormat.Xmatcap =>
+                    string.Equals(extension, ".xmatcap", StringComparison.OrdinalIgnoreCase),
+                CaptureExportFormat.Saz or CaptureExportFormat.SanitizedSaz =>
+                    string.Equals(extension, ".saz", StringComparison.OrdinalIgnoreCase),
+                CaptureExportFormat.Har or CaptureExportFormat.SanitizedHar =>
+                    string.Equals(extension, ".har", StringComparison.OrdinalIgnoreCase),
+                _ => false,
+            };
         }
+
+        internal static bool IsHar(CaptureExportFormat format) =>
+            format is CaptureExportFormat.Har or CaptureExportFormat.SanitizedHar;
+
+        internal static bool IsSanitized(CaptureExportFormat format) =>
+            format is CaptureExportFormat.SanitizedSaz or CaptureExportFormat.SanitizedHar;
     }
 
     // Include null disables host inclusion. A present default or empty array is enabled and matches nothing. Exclude
@@ -66,7 +87,8 @@ namespace XMAT.Operations.Export
         string OutputPath,
         bool ReplaceExisting,
         AnalysisLimits Limits,
-        bool AllowUnprotectedOutput = false);
+        bool AllowUnprotectedOutput = false,
+        HarTimingPolicy HarTimingPolicy = global::XMAT.Operations.Export.HarTimingPolicy.PreserveOrRefuse);
 
     // Key is the exact ProxyConnectionModel.RowKey for live, loaded, and imported tabs. Host, Path, Status, and Method
     // are frozen stored/display values: NULL becomes "", with no other normalization. HeaderProvenance is the stored header
@@ -83,10 +105,17 @@ namespace XMAT.Operations.Export
         bool HasRecordedResponseHeaders,
         bool HasRecordedResponseTimestamp,
         long PayloadVersion,
-        HeaderProvenance HeaderProvenance = HeaderProvenance.Unknown)
+        HeaderProvenance HeaderProvenance = HeaderProvenance.Unknown,
+        bool HasValidHarTimings = false,
+        bool HasHarUnavailableResponse = false,
+        HarCaptureReader.MetadataReference HarMetadata = null)
     {
         internal bool IsComplete => HasRecordedResponseHeaders && HasRecordedResponseTimestamp;
         internal bool NoRecordedResponse => !HasRecordedResponseHeaders;
+        internal bool HasValidHarTimingsForExport() =>
+            HarMetadata?.GetFacts().HasValidTimings ?? HasValidHarTimings;
+        internal bool HasHarUnavailableResponseForExport() =>
+            HarMetadata?.GetFacts().HasUnavailableResponse ?? HasHarUnavailableResponse;
     }
 
     // NoRecordedResponse is a subset of SkippedIncomplete. Published=false requires Exported=0.
@@ -134,7 +163,8 @@ namespace XMAT.Operations.Export
         CaptureRowKey Key,
         long RowId,
         long PayloadVersion,
-        IReadOnlyDictionary<string, object> Values);
+        IReadOnlyDictionary<string, object> Values,
+        HarCaptureReader.MetadataReference HarMetadata = null);
 
     internal sealed record CaptureExportChunk(
         IReadOnlyList<CaptureRowKey> ConsumedKeys,
@@ -149,7 +179,10 @@ namespace XMAT.Operations.Export
     // RowsWritten measures staging activity, not published output.
     internal sealed record ExportWriteSummary(
         long RowsWritten,
-        SanitizedExportSummary Sanitization);
+        SanitizedExportSummary Sanitization,
+        int HarTimingCompatibilitySessions = 0,
+        int HarPrivateRequestBodies = 0,
+        int SyntheticHttpVersionSessions = 0);
 
     internal interface ICaptureExportPublisher
     {
@@ -183,7 +216,11 @@ namespace XMAT.Operations.Export
         long? OutputBytes,
         string OutputSha256,
         bool Published,
-        bool? OutputProtected);
+        bool? OutputProtected,
+        HarTimingPolicy HarTimingPolicy = global::XMAT.Operations.Export.HarTimingPolicy.PreserveOrRefuse,
+        int HarTimingCompatibilitySessions = 0,
+        int HarPrivateRequestBodies = 0,
+        int SyntheticHttpVersionSessions = 0);
 
     internal static class CaptureExportErrorCodes
     {
@@ -194,6 +231,8 @@ namespace XMAT.Operations.Export
         internal const string FormatMismatch = "export.output.format-mismatch";
         internal const string SanitizerFailed = "export.sanitize.failed";
         internal const string WriteFailed = "export.write.failed";
+        internal const string HarTimingsUnavailable = "export.har.timings-unavailable";
+        internal const string HarContentUnavailable = "export.har.content-unavailable";
 
         // A sanitized archive needs text whose meaning is known: an unmarked XMAT capture is refused, nothing written.
         internal const string TextAmbiguous = "capture.text.ambiguous-export";
@@ -204,12 +243,30 @@ namespace XMAT.Operations.Export
     {
         // A published sanitized archive holds sessions whose header history is unknown (HeaderProvenance.Unknown).
         internal const string HeaderProvenanceUnknown = "export.sanitization.header-provenance-unknown";
+        internal const string HarTimingCompatibility = "export.har.timing-compatibility";
+        internal const string HarPrivateRequestBody = "export.har.request-body-private";
+        internal const string SazSyntheticHttpVersion = "export.saz.synthetic-http-version";
 
         // The fixed text of that warning, with the number of such sessions that the archive holds.
         internal static string HeaderProvenanceUnknownMessage(long sessions) =>
             $"Header history is unknown for {sessions.ToString(CultureInfo.InvariantCulture)} exported sessions. Earlier " +
             "processing may have discarded context needed to recognize secrets. Sanitization inspected the data available; " +
             "review the archive before sharing.";
+
+        internal static string HarTimingCompatibilityMessage(int sessions) =>
+            $"{sessions.ToString(CultureInfo.InvariantCulture)} exported session(s) had no HAR phase timings. " +
+            "Their HAR time, send, wait and receive values are explicit zero placeholders; XMAT's elapsed total is " +
+            "a qualified _xmat claim.";
+
+        internal static string HarPrivateRequestBodyMessage(int sessions) =>
+            $"{sessions.ToString(CultureInfo.InvariantCulture)} exported request body or bodies could not be " +
+            "represented losslessly as HAR postData text. Their current bytes are in the private _xmat " +
+            "request-body field.";
+
+        internal static string SazSyntheticHttpVersionMessage(int sessions) =>
+            $"{sessions.ToString(CultureInfo.InvariantCulture)} exported SAZ session(s) used synthetic HTTP/1.1 " +
+            "start lines because the source HAR protocol version was unknown. XMAT metadata marks the version as " +
+            "unobserved.";
     }
 
     // Only expected input, destination-protection, sanitizer, and write failures use this type. Cancellation and
@@ -245,6 +302,10 @@ namespace XMAT.Operations.Export
                     (OperationOutcome.InvalidInput, "The export format does not match the output file name."),
                 CaptureExportErrorCodes.SanitizerFailed =>
                     (OperationOutcome.Failed, "The sanitized export could not be produced."),
+                CaptureExportErrorCodes.HarTimingsUnavailable =>
+                    (OperationOutcome.InvalidInput, "HAR phase timings are unavailable."),
+                CaptureExportErrorCodes.HarContentUnavailable =>
+                    (OperationOutcome.InvalidInput, "A body cannot be represented as HAR content."),
                 CaptureExportErrorCodes.WriteFailed =>
                     (OperationOutcome.Failed, "The export could not be written."),
                 _ => throw new ArgumentOutOfRangeException(nameof(code), "The export error code is not recognized."),

@@ -221,6 +221,7 @@ namespace XMAT.DataAbstractionLayer
                         Integer(WebProxyCaptureSchema.HeadersUninspectable),
                     [WebProxyCaptureSchema.ManagedReplay] = Text(WebProxyCaptureSchema.ManagedReplay),
                     [WebProxyCaptureSchema.Egress] = Text(WebProxyCaptureSchema.Egress),
+                    [WebProxyCaptureSchema.HarMetadata] = Text(WebProxyCaptureSchema.HarMetadata),
                 };
 
         // The profile of a capture opened in XMAT: it needs only CaptureDevices, reads every known table, and has

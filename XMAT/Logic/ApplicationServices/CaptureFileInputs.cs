@@ -49,6 +49,7 @@ namespace XMAT.ApplicationServices
                     ".txt" => CaptureInputKind.ScriptSource,
                     ".xmatcap" => CaptureInputKind.CaptureDatabase,
                     ".saz" => CaptureInputKind.FiddlerSaz,
+                    ".har" => CaptureInputKind.Har,
                     ".etl" => CaptureInputKind.NetworkTraceEtl,
                     ".json" => CaptureInputKind.ReplaySummary,
                     _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath)
@@ -136,6 +137,10 @@ namespace XMAT.ApplicationServices
         public Task<InputFileDescriptor> CopySazAsync(
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
             CopyAsync(inputId, CaptureInputKind.FiddlerSaz, destination, maximumBytes, cancellationToken);
+
+        public Task<InputFileDescriptor> CopyHarAsync(
+            Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
+            CopyAsync(inputId, CaptureInputKind.Har, destination, maximumBytes, cancellationToken);
 
         public Task<InputFileDescriptor> CopyEtlAsync(
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>

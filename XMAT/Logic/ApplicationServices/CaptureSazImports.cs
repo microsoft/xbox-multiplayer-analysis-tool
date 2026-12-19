@@ -18,9 +18,16 @@ using XMAT.WebServiceCapture;
 
 namespace XMAT.ApplicationServices
 {
+    internal enum CaptureFileImportKind
+    {
+        Saz,
+        Har,
+        Etl,
+    }
+
     internal class CaptureFileImports(
         CaptureAppModel model, Dispatcher dispatcher, CaptureQueries sources, ICaptureFileInputs inputs,
-        CaptureType captureType, Func<IDataTable> getTable = null,
+        CaptureFileImportKind importKind, Func<IDataTable> getTable = null,
         Func<string, Action<string>, CancellationToken, Task> readEtl = null) : ICaptureFileImports
     {
         private readonly object _gate = new();
@@ -29,8 +36,10 @@ namespace XMAT.ApplicationServices
         private TaskCompletionSource _completion;
         private volatile bool _disposed;
 
-        private bool IsEtl => captureType == CaptureType.NetworkTrace;
-        private string Extension => IsEtl ? ".etl" : ".saz";
+        private bool IsEtl => importKind == CaptureFileImportKind.Etl;
+        private bool IsHar => importKind == CaptureFileImportKind.Har;
+        private CaptureType ImportedCaptureType => IsEtl ? CaptureType.NetworkTrace : CaptureType.WebProxy;
+        private string Extension => IsEtl ? ".etl" : IsHar ? ".har" : ".saz";
         private string TableName => IsEtl ? NetworkTraceCaptureMethod.TableName : WebServiceCaptureMethod.TableName;
 
         public Task<CaptureImportTarget> GetTargetAsync(string fileName, CancellationToken cancellationToken = default) =>
@@ -51,12 +60,12 @@ namespace XMAT.ApplicationServices
             if (string.IsNullOrWhiteSpace(fileName) || Path.GetFileName(fileName) != fileName ||
                 !Path.GetExtension(fileName).Equals(Extension, StringComparison.OrdinalIgnoreCase))
                 throw new CaptureFileException(CaptureFileFailure.InvalidPath);
-            var name = $"{(IsEtl ? "NetTrace" : "Fiddler")} - {fileName}";
+            var name = $"{(IsEtl ? "NetTrace" : IsHar ? "HAR" : "Fiddler")} - {fileName}";
             var affected = model.CaptureDeviceContexts.Where(context =>
-                context.CaptureType == captureType && context.DeviceName == name).ToArray();
+                context.CaptureType == ImportedCaptureType && context.DeviceName == name).ToArray();
             if (affected.Any(context => !context.IsReadOnly))
                 throw new QueryException(QueryError.SourceBusy, "A writable capture uses the imported device name.");
-            var target = model.GetDeviceContext(DeviceType.Unknown, name, captureType, true);
+            var target = model.GetDeviceContext(DeviceType.Unknown, name, ImportedCaptureType, true);
             var sourceId = sources.GetSourceId(model.ActiveDatabase);
             var revisions = affected.Select(context => model.CaptureCatalog.DescribeTarget(context))
                 .Select(context => new { context.Id, context.Revision }).ToArray();
@@ -97,8 +106,11 @@ namespace XMAT.ApplicationServices
             ArgumentNullException.ThrowIfNull(beforePublish);
             ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
             return ImportAsync(expectedTarget, async (destination, token) =>
-                (IsEtl ? await inputs.CopyEtlAsync(inputId, destination, maximumBytes, token) :
-                    await inputs.CopySazAsync(inputId, destination, maximumBytes, token)).FileName,
+                (IsEtl
+                    ? await inputs.CopyEtlAsync(inputId, destination, maximumBytes, token)
+                    : IsHar
+                        ? await inputs.CopyHarAsync(inputId, destination, maximumBytes, token)
+                        : await inputs.CopySazAsync(inputId, destination, maximumBytes, token)).FileName,
                 maximumBytes, beforePublish, cancellationToken);
         }
 
@@ -142,8 +154,12 @@ namespace XMAT.ApplicationServices
                 var context = await InvokeAsync(() =>
                 {
                     Demand(expected, cancellationToken);
-                    var target = model.GetDeviceContext(DeviceType.Unknown, expected.DeviceName, captureType, true) ??
-                        new CaptureDeviceContextModel(DeviceType.Unknown, expected.DeviceName, captureType,
+                    var target = model.GetDeviceContext(
+                        DeviceType.Unknown,
+                        expected.DeviceName,
+                        ImportedCaptureType,
+                        true) ??
+                        new CaptureDeviceContextModel(DeviceType.Unknown, expected.DeviceName, ImportedCaptureType,
                             true, null, hostListPolicy: model.HostListPolicy, attachLiveRows: false);
                     model.CaptureCatalog.DescribeTarget(target);
                     return Task.FromResult(target);
@@ -151,8 +167,15 @@ namespace XMAT.ApplicationServices
                 var web = context.CaptureController as WebServiceDeviceCaptureController;
                 web?.CancelExistingFiddlerImport();
                 cancellationToken.ThrowIfCancellationRequested();
-                using var imported = await PreparedCaptureImport.PrepareAsync(path, captureType, expected.DeviceName,
-                    web, maximumBytes, readEtl, cancellationToken);
+                using var imported = await PreparedCaptureImport.PrepareAsync(
+                    path,
+                    ImportedCaptureType,
+                    expected.DeviceName,
+                    web,
+                    maximumBytes,
+                    readEtl,
+                    cancellationToken,
+                    har: IsHar);
                 return await InvokeAsync(async () =>
                 {
                     Demand(expected, cancellationToken);
@@ -199,8 +222,15 @@ namespace XMAT.ApplicationServices
                             notified &= Notify(operation.Dispose);
                     }
                     return new CaptureImportReceipt(expected.SourceId, model.CaptureCatalog.DescribeTarget(context).Id,
-                        expected.DeviceName, imported.Count, !expected.CaptureId.HasValue, true, notified);
+                        expected.DeviceName, imported.Count, !expected.CaptureId.HasValue, true, notified,
+                        imported.HarPagesDropped, imported.HarNormalizedEntries,
+                        imported.HarTimingUnavailableEntries, imported.HarSkippedWebSocketEntries);
                 });
+            }
+            catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception) &&
+                exception is IOException or UnauthorizedAccessException)
+            {
+                throw new CaptureFileException(CaptureFileFailure.Unavailable);
             }
             catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception) &&
                 exception is not (CaptureFileException or QueryException or AgentAccessException or OperationCanceledException))
@@ -291,13 +321,22 @@ namespace XMAT.ApplicationServices
 
     internal sealed class CaptureSazImports(
         CaptureAppModel model, Dispatcher dispatcher, CaptureQueries sources, ICaptureFileInputs inputs,
-        Func<IDataTable> getTable = null) : CaptureFileImports(model, dispatcher, sources, inputs, CaptureType.WebProxy, getTable),
+        Func<IDataTable> getTable = null) : CaptureFileImports(
+            model, dispatcher, sources, inputs, CaptureFileImportKind.Saz, getTable),
         ICaptureSazImports
+    { }
+
+    internal sealed class CaptureHarImports(
+        CaptureAppModel model, Dispatcher dispatcher, CaptureQueries sources, ICaptureFileInputs inputs,
+        Func<IDataTable> getTable = null) : CaptureFileImports(
+            model, dispatcher, sources, inputs, CaptureFileImportKind.Har, getTable),
+        ICaptureHarImports
     { }
 
     internal sealed class CaptureEtlImports(
         CaptureAppModel model, Dispatcher dispatcher, CaptureQueries sources, ICaptureFileInputs inputs,
         Func<string, Action<string>, CancellationToken, Task> readEtl = null, Func<IDataTable> getTable = null) :
-        CaptureFileImports(model, dispatcher, sources, inputs, CaptureType.NetworkTrace, getTable, readEtl), ICaptureEtlImports
+        CaptureFileImports(model, dispatcher, sources, inputs, CaptureFileImportKind.Etl, getTable, readEtl),
+        ICaptureEtlImports
     { }
 }

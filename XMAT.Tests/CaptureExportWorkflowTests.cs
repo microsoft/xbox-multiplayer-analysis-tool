@@ -129,6 +129,32 @@ namespace XMAT.Tests
             AssertReleased(app, snapshot);
         }
 
+        [Fact]
+        public async Task HarLossConsentIsBoundToThePreflightSnapshotAndAffectedCount()
+        {
+            var app = new CaptureAppModel();
+            ICaptureDeviceContext tab = Tab(app, "Game PC");
+            var snapshot = new Snapshot(
+                true,
+                Session(1) with { HasValidHarTimings = true },
+                Session(2));
+            var dialogs = new Dialogs
+            {
+                Destination = new("capture.har", CaptureExportFormat.Har, false),
+            };
+            var operation = new Operation(app);
+
+            await Workflow(dialogs, snapshot, operation).RunAsync(app, tab, Selection(), sanitizedOnly: false);
+
+            Assert.Equal(
+                new[] { "confirm Game PC", "destination", "lossy har timing", "progress", "result" },
+                dialogs.Calls);
+            Assert.Equal(1L, dialogs.LossyHarTimingSessions.GetValueOrDefault());
+            Assert.Same(snapshot, operation.Request.Snapshot);
+            Assert.Equal(HarTimingPolicy.ZeroPlaceholder, operation.Request.HarTimingPolicy);
+            AssertReleased(app, snapshot);
+        }
+
         [Theory]
         [InlineData("source", nameof(CaptureExportFormat.Saz), "export.output.is-source")]
         [InlineData("source", nameof(CaptureExportFormat.SanitizedSaz), "export.output.is-source")]
@@ -425,6 +451,34 @@ namespace XMAT.Tests
                 message.Contains("Header history is unknown for 2 exported sessions.", StringComparison.Ordinal));
         }
 
+        [Fact]
+        public void ResultMessage_ReportsSyntheticHttpVersionLoss()
+        {
+            Localization.LoadLanguage("en-us");
+            var value = new ExportCaptureResult(
+                CaptureExportFormat.Saz,
+                Selection(),
+                new CaptureExportCounts(2, 2, 2, 2, 2, 0, 0, 0),
+                null,
+                null,
+                null,
+                "records",
+                "sha256",
+                1,
+                "output-sha256",
+                Published: true,
+                OutputProtected: true,
+                SyntheticHttpVersionSessions: 2);
+
+            string message = MainWindow.ExportResultMessage(
+                OperationResult<ExportCaptureResult>.Success(value));
+
+            Assert.Contains(
+                Localization.GetLocalizedString("SAZ_EXPORT_SYNTHETIC_HTTP_VERSION_SUMMARY", 2),
+                message,
+                StringComparison.Ordinal);
+        }
+
         private static ICaptureDeviceContext Tab(CaptureAppModel app, string name, IDeviceCaptureController controller = null)
         {
             var tab = new TestCaptureContext(controller, name, readOnly: false, DeviceType.LocalPC);
@@ -532,6 +586,7 @@ namespace XMAT.Tests
             internal bool AllowUnprotected { get; init; }
             internal CaptureExportCounts Counts { get; private set; }
             internal long? UnknownHeaderProvenanceSessions { get; private set; }
+            internal long? LossyHarTimingSessions { get; private set; }
             internal OperationResult<ExportCaptureResult> Result { get; private set; }
 
             public Task ShowBusyAsync() => Record("busy", Task.CompletedTask);
@@ -553,6 +608,12 @@ namespace XMAT.Tests
             {
                 UnknownHeaderProvenanceSessions = unknownHeaderProvenanceSessions;
                 return Record("consent", Task.FromResult(Consent));
+            }
+
+            public Task<bool> ConfirmLossyHarTimingsAsync(long affectedSessions)
+            {
+                LossyHarTimingSessions = affectedSessions;
+                return Record("lossy har timing", Task.FromResult(Consent));
             }
 
             public Task<bool> ConfirmUnprotectedAsync(string path) =>

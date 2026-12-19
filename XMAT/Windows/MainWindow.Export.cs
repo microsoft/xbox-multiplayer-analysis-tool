@@ -22,6 +22,8 @@ namespace XMAT
     public partial class MainWindow : ICaptureExportDialogService
     {
         private const string SanitizedFilter = "Sanitized Fiddler SAZ files (*.saz)|*.saz";
+        private const string HarExportFilter = "HTTP Archive files (*.har)|*.har";
+        private const string SanitizedHarFilter = "Sanitized HTTP Archive files (*.har)|*.har";
 
         private void Export_CanExecute(object sender, CanExecuteRoutedEventArgs e) =>
             e.CanExecute = CaptureAppModel.AppModel.CanExportSelectedCapture;
@@ -50,9 +52,21 @@ namespace XMAT
         // The filter chooses the format; the dialog asks before an existing file is replaced.
         Task<CaptureExportDestination> ICaptureExportDialogService.ChooseDestinationAsync(bool sanitizedOnly)
         {
+            CaptureExportFormat[] formats = sanitizedOnly
+                ? [CaptureExportFormat.SanitizedSaz, CaptureExportFormat.SanitizedHar]
+                :
+                [
+                    CaptureExportFormat.Xmatcap,
+                    CaptureExportFormat.Saz,
+                    CaptureExportFormat.SanitizedSaz,
+                    CaptureExportFormat.Har,
+                    CaptureExportFormat.SanitizedHar,
+                ];
             var dialog = new SaveFileDialog
             {
-                Filter = sanitizedOnly ? SanitizedFilter : $"{XMATFilter}|{FiddlerFilter}|{SanitizedFilter}",
+                Filter = sanitizedOnly
+                    ? $"{SanitizedFilter}|{SanitizedHarFilter}"
+                    : $"{XMATFilter}|{FiddlerFilter}|{SanitizedFilter}|{HarExportFilter}|{SanitizedHarFilter}",
                 Title = Localization.GetLocalizedString(sanitizedOnly ? "EXPORT_SANITIZED_TITLE" : "EXPORT_TITLE"),
             };
             if (dialog.ShowDialog(this) != true)
@@ -60,9 +74,7 @@ namespace XMAT
                 return Task.FromResult<CaptureExportDestination>(null);
             }
 
-            CaptureExportFormat format = sanitizedOnly
-                ? CaptureExportFormat.SanitizedSaz
-                : (CaptureExportFormat)(dialog.FilterIndex - 1);
+            CaptureExportFormat format = formats[dialog.FilterIndex - 1];
             return Task.FromResult(new CaptureExportDestination(dialog.FileName, format, File.Exists(dialog.FileName)));
         }
 
@@ -82,6 +94,16 @@ namespace XMAT
                 ? Localization.GetLocalizedString("SANITIZED_EXPORT_CONFIRM")
                 : Localization.GetLocalizedString("SANITIZED_EXPORT_UNKNOWN_HEADER_HISTORY", unknownHeaderProvenanceSessions) +
                     Environment.NewLine + Environment.NewLine + Localization.GetLocalizedString("SANITIZED_EXPORT_CONFIRM");
+
+        Task<bool> ICaptureExportDialogService.ConfirmLossyHarTimingsAsync(long affectedSessions) =>
+            Task.FromResult(MessageWindow.Show(
+                this,
+                Localization.GetLocalizedString("HAR_EXPORT_LOSSY_TIMING_CONFIRM", affectedSessions),
+                Localization.GetLocalizedString("EXPORT_TITLE"),
+                MessageBoxButton.OKCancel,
+                MessageBoxImage.Warning,
+                labels: new MessageLabels(Localization.GetLocalizedString("HAR_EXPORT_LOSSY_TIMING_ACTION"))) ==
+                MessageBoxResult.OK);
 
         Task<bool> ICaptureExportDialogService.ConfirmUnprotectedAsync(string path) =>
             Task.FromResult(MessageWindow.Show(
@@ -163,7 +185,7 @@ namespace XMAT
                     }
                 }
 
-                if (value.Format == CaptureExportFormat.SanitizedSaz && value.Sanitization is { } sanitized)
+                if (CaptureExportFormats.IsSanitized(value.Format) && value.Sanitization is { } sanitized)
                 {
                     lines.Add(Localization.GetLocalizedString(
                         "EXPORT_SANITIZED_SUMMARY", sanitized.RedactedValues, sanitized.OmittedBodies, sanitized.OmittedHeaders));
@@ -172,6 +194,24 @@ namespace XMAT
                         lines.Add(Localization.GetLocalizedString(
                             "EXPORT_SANITIZED_UNKNOWN_HEADER_HISTORY", sanitized.UnknownHeaderProvenanceSessions));
                     }
+                }
+                if (value.HarTimingCompatibilitySessions != 0)
+                {
+                    lines.Add(Localization.GetLocalizedString(
+                        "HAR_EXPORT_LOSSY_TIMING_SUMMARY",
+                        value.HarTimingCompatibilitySessions));
+                }
+                if (value.HarPrivateRequestBodies != 0)
+                {
+                    lines.Add(Localization.GetLocalizedString(
+                        "HAR_EXPORT_PRIVATE_BODY_SUMMARY",
+                        value.HarPrivateRequestBodies));
+                }
+                if (value.SyntheticHttpVersionSessions != 0)
+                {
+                    lines.Add(Localization.GetLocalizedString(
+                        "SAZ_EXPORT_SYNTHETIC_HTTP_VERSION_SUMMARY",
+                        value.SyntheticHttpVersionSessions));
                 }
 
                 if (value.OutputProtected == false)
@@ -208,6 +248,8 @@ namespace XMAT
             CaptureExportErrorCodes.FormatMismatch => "EXPORT_ERROR_FORMAT",
             CaptureExportErrorCodes.InputLimit => "EXPORT_ERROR_LIMIT",
             CaptureExportErrorCodes.InvalidHttp or CaptureExportErrorCodes.InvalidBody => "EXPORT_ERROR_INPUT",
+            CaptureExportErrorCodes.HarTimingsUnavailable => "HAR_EXPORT_TIMINGS_UNAVAILABLE",
+            CaptureExportErrorCodes.HarContentUnavailable => "HAR_EXPORT_CONTENT_UNAVAILABLE",
             CaptureExportErrorCodes.TextAmbiguous => "CAPTURE_TEXT_EXPORT_POLICY_REQUIRED",
             "export.snapshot.changed" or "export.no-eligible-rows" => "EXPORT_ERROR_CHANGED",
             CaptureExportErrorCodes.WriteFailed or CaptureExportErrorCodes.SanitizerFailed => "EXPORT_ERROR_WRITE",

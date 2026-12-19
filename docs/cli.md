@@ -20,7 +20,8 @@ reports use MCP's shared application services, not another implementation inside
 ```
 xmat analyze INPUT --out DIR [--device ID] [--fail-on findings] [--max-input-mib N] [--max-data-mib N]
              [--max-record-mib N] [--max-records N] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...
-xmat export INPUT --out FILE [--format xmatcap|saz|sanitized-saz] [--device ID] [--process NAME_OR_PID]...
+xmat export INPUT --out FILE [--format xmatcap|saz|sanitized-saz|har|sanitized-har] [--device ID]
+            [--allow-lossy-har-timings] [--process NAME_OR_PID]...
             [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]...
             [--host-mode glob|exact] [--status VALUE]... [--method VALUE]... [--match-none]
             [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]
@@ -350,19 +351,20 @@ Capture failures use stable codes and never echo paths or values:
 
 ### Analyze and export
 
-- `xmat analyze` reads a Fiddler archive (`.saz`) or an XMAT capture (`.xmatcap`), recognized by its content, and runs
-  the Xbox Live service call rules on it. It writes `summary.json` (schema `xmat-analysis/1`) to `DIR`, which must not
-  exist yet: xmat prepares the results in a private `.xmat-staging-<run id>` folder next to `DIR` and renames that
-  folder to `DIR` only when the run completes successfully, so `DIR` is either complete or absent. Only the user who
-  ran xmat can open it, so `DIR` must be on a local NTFS volume and reached directly. Before it creates or reaches
-  anything, xmat refuses (`cli.output.unprotected`, exit code 6) a network path, a mapped or substituted drive, a
-  junction, mounted folder or symbolic link in any folder above `DIR` (folders that OneDrive keeps online are fine), and
-  a folder whose volume is not local NTFS, such as FAT, exFAT or ReFS; give the folder's real path instead. It then
-  reads the staging folder's storage, owner and permissions back before it writes anything, and refuses the same way
-  unless they keep the output private. While it runs, xmat holds the staging folder and every folder above it open, so
-  none of them can be renamed, replaced or turned into a link until the results are published or removed. `--device`
-  limits a capture of several devices to one, by the id (`d1`, `d2`, ...) that an earlier run reported. With
-  `--fail-on findings`, xmat exits with code 10 when the rules report findings (the results are still written).
+- `xmat analyze` reads a Fiddler archive (`.saz`), HTTP Archive 1.2 file (`.har`) or XMAT capture (`.xmatcap`),
+  recognized by its content, and runs the Xbox Live service call rules on it. It writes `summary.json` (schema
+  `xmat-analysis/1`) to `DIR`, which must not exist yet: xmat prepares the results in a private `.xmat-staging-<run id>`
+  folder next to `DIR`, then renames that folder to `DIR` only when the run completes successfully, so `DIR` is either
+  complete or absent. Only the user who ran xmat can open it, so `DIR` must be on a local NTFS volume and reached
+  directly. Before it creates or reaches anything, xmat refuses (`cli.output.unprotected`, exit code 6) a network path,
+  a mapped or substituted drive, junction, mounted folder or symbolic link in any folder above `DIR` (folders that
+  OneDrive keeps online are fine), or a folder whose volume is not local NTFS, such as FAT, exFAT or ReFS; give the
+  folder's real path instead. It then reads the staging folder's storage, owner and permissions back before it writes
+  anything, and refuses the same way unless they keep the output private. While it runs, xmat holds the staging folder
+  and every folder above it open, so none of them can be renamed, replaced or turned into a link until the results are
+  published or removed. `--device` limits a capture of several devices to one, by the id (`d1`, `d2`, ...) that an
+  earlier run reported. With `--fail-on findings`, xmat exits with code 10 when the rules report findings (the results
+  are still written).
 - `xmat mark-capture-text` creates a new marked `.xmatcap`; it never changes `INPUT`. The input must be an unmarked
   native XMAT capture. `--interpret as-stored` preserves every stored value and marks the copy as literal storage.
   `--interpret legacy-one-layer` first requires every known text value to be valid UTF-8 whose runs of `"` have even
@@ -402,14 +404,16 @@ Capture failures use stable codes and never echo paths or values:
   see [Capture files](capture-files.md#process-information)), its optional response columns (`ResponseTrailers`
   TEXT and `ResponseBodyTruncatedAt` INTEGER; see [Capture files](capture-files.md#streamed-responses)) and
   `HeadersUninspectable` INTEGER, which records each session's header history (see
-  [Capture files](capture-files.md#header-history)). One of them
-  spelled or typed otherwise is rejected (`analysis.input.schema`), but a NULL or unreadable value in them is never
-  rejected. In the process and response columns it is read as missing: a session without usable process information
-  counts as unknown, as in a capture saved without these columns, and one without response columns has no trailers and
-  a complete body. In `HeadersUninspectable`, `-1` is an unknown history, `0` no known loss, and NULL or any other value
-  uninspectable; a capture saved without the column has an unknown history. A Fiddler
-  archive whose directory records are missing, inconsistent or span several disks is rejected too
-  (`analysis.input.malformed`); single-disk ZIP64 archives are supported. These limits bound the capture data that
+  [Capture files](capture-files.md#header-history)), and `HarMetadata` TEXT, the sensitive bounded `xmat-har/1`
+  claims/availability sidecar (see [HAR 1.2 import and export](capture-files.md#har-12-import-and-export)). One of them
+  spelled or typed otherwise is rejected (`analysis.input.schema`). NULL or unreadable process and response values are
+  read as missing: a session without usable process information counts as unknown, as in a capture saved without these
+  columns, and one without response columns has no trailers and a complete body. Nonempty `HarMetadata` is opaque for
+  `.xmatcap`, query and CSV copy but must pass bounded schema/token/string checks before HAR or SAZ interpretation.
+  Redacted sharing omits it without interpretation. In `HeadersUninspectable`, `-1` is an unknown history, `0` no known
+  loss, and NULL or any other value uninspectable; a capture saved without the column has an unknown history. A Fiddler
+  archive whose directory records are missing, inconsistent or span several disks is rejected with
+  `analysis.input.malformed`; single-disk ZIP64 archives are supported. These limits bound the capture data that
   xmat reads, not its exact memory use, and how many calls fit depends on the data: typical Xbox Live traffic stores
   about 5.6 KB per call, so about 45,000 calls fit in the default 256 MiB. For a capture that only these limits
   refuse, raise them, up to their maximums, or use the GUI; the GUI applies the header and schema checks too, but they
@@ -436,6 +440,32 @@ Capture failures use stable codes and never echo paths or values:
   `analysis.input.incomplete-frame`. The other frames are still analyzed; when no frame is left, there is nothing to
   analyze (`analysis.no-data`, exit code 3) and nothing is published. A request whose time is unknown, such as a timer
   that Fiddler never set, or earlier than 1601 is read but not analyzed, as the rules compare calls by their time.
+- HAR input is strict UTF-8 JSON with at most 64 nesting levels and 100,000 entries. Duplicate object keys, invalid
+  UTF-8 or surrogate escapes, a URL over 64 KiB, a property name over 256 UTF-8 bytes, a JSON number over 1,024 bytes,
+  a non-body scalar over 1 MiB, or a reconstructed request/response head plus decoded body over 16 MiB is refused.
+  Detection streams past an optional initial UTF-8 BOM and JSON whitespace within the input limit. One entry may
+  contain at most 262,144 JSON tokens and one file 4,194,304, counting keys, containers and scalars, including skipped
+  fields and `log.creator`. Before a retained token is allocated, it is charged 64 bytes plus a conservative
+  UTF-16/byte payload estimate against the 128 MiB entry budget. A retained number whose text is not its canonical
+  decimal form, such as one with an exponent, costs 256 bytes of fixed overhead plus its length. The bounded serialized
+  sidecar, decoded bodies and operational heads are checked before materialization against the independent 128 MiB
+  entry and 256 MiB aggregate retained-data limits. The
+  first input, token, entry, message or retained-data bound reached refuses the file; the
+  limits do not guarantee capacity for 100,000 maximum-sized entries. String limits use unescaped UTF-8 units. Stored
+  metadata gets 1,024 generated envelope tokens beyond the unchanged 262,144-token claims cap; encoded JSON, UTF-16
+  storage and writer scratch have separate bounds. Invalid or over-limit stored metadata refuses HAR or SAZ export.
+  Response `content.text` is already HTTP-decoded HAR content: base64 is decoded once, plain text is transcoded to
+  UTF-8, and XMAT never decompresses it again. Request `postData.text` is UTF-8 text; params-only data stays unavailable
+  rather than becoming invented form bytes. The private `_xmat.requestBody` form is strict base64 captured entity
+  octets and cannot appear with standard post data. Header arrays retain order, casing and duplicates in the sensitive
+  `xmat-har/1` sidecar; operational heads remove stale framing/coding fields only when the represented body is decoded.
+  Body payloads are stored once in session body columns; the sidecar keeps their shape, representation and encoding
+  choices. `status: 0` remains unavailable. Empty protocol versions use synthetic HTTP/1.1 only in the operational
+  head and stay unknown in the sidecar. Missing phase fields make timing unavailable; missing MIME and invalid
+  advisory `content.size` claims stay unknown. Compatibility normalization reports `analysis.input.har-normalized`;
+  unusable phase timings report `analysis.input.har-timing-unavailable` and remain unavailable. Skipped `ws`/`wss`
+  entries report `analysis.input.har-websocket-skipped`; `pages` and `pageref` are dropped together with
+  `analysis.input.har-pages-dropped`.
 - Before hashing or reading an XMAT capture, xmat opens the same guarded file identity that SQLite reads immutable.
   A `-journal`, `-wal` or `-shm` file or a WAL-mode database is refused as
   `analysis.input.live-database`; a location for which Windows cannot provide a normalized final path is refused as
@@ -486,7 +516,7 @@ Capture failures use stable codes and never echo paths or values:
   there is nothing to analyze (`analysis.no-data`, exit code 3), and the JSON output still reports the counts.
 - `xmat export` writes the sessions that its selectors choose to a new `FILE`, through the operation that the GUI's
   exports use: an XMAT capture (`.xmatcap`, with the original rows, ids and any extra columns), a Fiddler archive
-  (`.saz`) or, only with `--format sanitized-saz`, a sanitized Fiddler archive. The format otherwise follows `FILE`'s
+  (`.saz`), an HTTP Archive (`.har`) or an explicitly requested sanitized SAZ/HAR. The format otherwise follows `FILE`'s
   extension, and one that does not agree with it is a usage error. It reads `INPUT` with `analyze`'s reader and
   limits and never changes it, but equal limits do not mean equal codes: the reader's diagnostics keep their
   `analysis.*` codes, except that an input over a limit is `export.input.limit`, as is a Fiddler archive of devices
@@ -518,7 +548,28 @@ Capture failures use stable codes and never echo paths or values:
   shares), xmat publishes nothing (`export.output.unprotected`, exit code 6). A selection with no session to write
   publishes nothing (`export.no-eligible-rows`, exit code 3). An `.xmatcap` export also publishes nothing
   (`export.write.failed`, exit code 6) when its staged file, in the folder next to `FILE`, would have a path longer
-  than Windows' 260-character limit; choose a shorter folder. `.saz` outputs are not affected.
+  than Windows' 260-character limit; choose a shorter folder. `.saz` and `.har` outputs are not affected.
+- HAR export preserves a valid imported phase-timing tuple. Native sessions have only start and completion times, not
+  HAR `send`/`wait`/`receive` phases, so the default `PreserveOrRefuse` policy fails atomically with
+  `export.har.timings-unavailable`. `--allow-lossy-har-timings` is accepted only when the effective output format is
+  `har` or `sanitized-har`; it writes explicit zero placeholders for unavailable standard phases, reports
+  `export.har.timing-compatibility`, and keeps XMAT's elapsed total only as a qualified `_xmat` claim. Valid HAR tuples
+  remain unchanged. Native response bodies are already transfer-decoded; HAR export content-decodes supported
+  gzip/x-gzip, deflate and Brotli exactly once, then writes standard base64 resource content. Unsupported, malformed,
+  truncated or over-limit content fails atomically with `export.har.content-unavailable`. A request body uses standard
+  `postData.text` only when its stored bytes are lossless UTF-8 with compatible coding; otherwise its current bytes use
+  private `_xmat.requestBody` and the run reports `export.har.request-body-private`. Derived HAR writes
+  `content.mimeType: "x-unknown"` when MIME is unavailable, without adding an HTTP `Content-Type`. Semantic body
+  content is reconstructed from session bytes, never source JSON escaping or a body marked omitted. Unknown
+  unavailable-body reasons refuse interpretation without being echoed; sanitized status-zero output never copies a
+  source MIME claim. Unavailable bodies retain a valid known HAR content-size claim, marked in
+  `_xmat.availability`; unknown size is `-1`. Every XMAT-written HAR entry includes `_xmat.headerHistory`:
+  `uninspectable` for an uninspectable stored state and `unknown` otherwise. Import honors only `uninspectable`; absent,
+  `unknown` and `noKnownLoss` values become unknown because HAR heads are synthesized.
+- HAR export writes an imported unknown protocol version as `""`. SAZ needs a parseable start line, so it writes
+  synthetic HTTP/1.1, preserves an XMAT metadata marker that the version was unobserved, and reports the counted warning
+  `export.saz.synthetic-http-version`. Plain and sanitized SAZ use the same marker; neither presents it as observed.
+  JSON reports expose `syntheticHttpVersionSessions` and reason `sourceHarVersionUnknown`.
 - A sanitized archive's sessions whose header history is unknown, such as those of a Fiddler archive from another tool
   or of a capture saved before XMAT recorded the history (see
   [Capture files](capture-files.md#sessions-with-an-unknown-header-history)), are sanitized from the data that is
@@ -528,7 +579,10 @@ Capture failures use stable codes and never echo paths or values:
   sharing." N counts the exported sessions, not those that the selectors left out or that were skipped, and so does
   `sanitization.unknownHeaderProvenanceSessions` in the JSON output. The warning doesn't change the exit code, so an
   export that otherwise succeeds exits with code 0. A run that publishes nothing never reports it, and ordinary exports
-  carry each session's header history without it.
+  carry header history without it: SAZ keeps the exact state, while HAR preserves `uninspectable` and writes the other
+  states as `unknown`. Sanitized HAR never copies source cookies, comments, pages, `pageref`, server/connection fields
+  or extension objects; only XMAT-generated availability and header-history fields and sanitizer-produced bytes are
+  written.
 - Exact rule evaluation has one work and live-memory budget shared across all selected devices, consoles, endpoints
   and rules, and never samples, truncates or publishes partial findings. Analysis uses safety budgets, not a fixed
   duration limit. In testing, one regular 1 Hz polling key completed at 75 minutes but exceeded the budget at
@@ -1214,15 +1268,17 @@ Agent commands add an `agent` object with their policy, configuration, instance,
 These fields may include installation/output paths and host metadata; the offline analysis summary privacy contract
 does not describe interactive MCP data sharing.
 
-`export` reports an `export` block and keeps `artifacts` empty: `format`; `input` (`kind` and `sha256`); `limits`;
-`selection`, which counts instead of repeating the values: `device`, `host` (`mode`, and how many `include` and
-`exclude` values were given, `include` being `null` without `--host`), `statuses` and `methods` (counts, or `null` when
-not given) and `matchNone`; `processFilter` as for `analyze`; `counts` with `total`, `matched` (by the filters),
-`selected`, `eligible`, `exported`, `unavailable`, `skippedIncomplete` and `noRecordedResponse` (sessions without a
-recorded response, part of `skippedIncomplete`), and the same counts per device in `devices`; `sanitization`
-(`redactedValues`, `omittedBodies`, `omittedHeaders` and `unknownHeaderProvenanceSessions`, the exported sessions whose
-header history is unknown) for a sanitized archive; and `output` (`published`, `bytes`,
-`sha256`). Fields that the run did not reach are `null`.
+`export` reports an `export` block and keeps `artifacts` empty: `format`; for HAR, `harTimingPolicy`
+(`preserveOrRefuse` or `zeroPlaceholder`); `input` (`kind` and `sha256`); `limits`; `selection`, which
+counts instead of repeating the values: `device`, `host` (`mode`, and how many `include` and `exclude`
+values were given, `include` being `null` without `--host`), `statuses` and `methods` (counts, or `null` when not
+given) and `matchNone`; `processFilter` as for `analyze`; `syntheticHttpVersionSessions`; `syntheticHttpVersionReason`;
+`counts` with `total`, `matched` (by the filters), `selected`, `eligible`, `exported`, `unavailable`,
+`skippedIncomplete` and `noRecordedResponse` (sessions without a recorded response, part of `skippedIncomplete`),
+and the same counts per device in `devices`; `sanitization` (`redactedValues`, `omittedBodies`, `omittedHeaders`
+and `unknownHeaderProvenanceSessions`, the exported sessions whose header history is unknown) for a sanitized
+archive; `har` (`timingCompatibilitySessions` and `privateRequestBodies`) for HAR output; and `output`
+(`published`, `bytes`, `sha256`). Fields that the run did not reach are `null`.
 
 Instead of the analysis fields, `replay` and `compose` report `options` (`repeat`, `parallel`, `timeoutSeconds`,
 `maxResponseMib`, `followRedirects`, `unconditional`, `verify`, `verifyDiff`, `allowUnsafeMethods`, `allowOriginChange`,
@@ -1292,7 +1348,7 @@ as `help`, `--version` or a passing `doctor`, exits with code 70 instead.
 |---|---|
 | 0 | Success |
 | 2 | Usage error: an unknown command, option or doctor target (including those planned for later releases), a missing or invalid value, or no folder to create `--out` in |
-| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, capture-text marking refuses the input or interpretation, or `export --format sanitized-saz` reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file`, `--expand-includes` (`replay.include.*`) or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a managed route that cannot carry the run (`replay.managed-route.unsupported`, `replay.managed-route.scope`, `replay.managed-route.loop`, `replay.managed-route.invalid`), a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
+| 3 | Invalid input or nothing to analyze or export: the input is missing, unreadable, unsupported, corrupt or over a safety limit, `--device` names no device, the process selectors leave no session, `export` has no session to write, HAR phase timings/content are unavailable under the selected policy, capture-text marking refuses the input or interpretation, or sanitized export reads an unmarked XMAT capture (`capture.text.ambiguous-export`; nothing is published); for `replay` and `compose` also a selection, edit, sequence, `--body-file`, `--expand-includes` (`replay.include.*`) or `--form` body, HTTP version, connect-to endpoint, proxy, client certificate or Windows authentication that cannot be used, a managed route that cannot carry the run (`replay.managed-route.unsupported`, `replay.managed-route.scope`, `replay.managed-route.loop`, `replay.managed-route.invalid`), a Fiddler control header, a `--raw` file or request that Raw mode refuses, or a request that needs `--allow-raw`, `--allow-unsafe-methods`, `--allow-origin-change`, `--allow-connect-to`, `--allow-proxy`, `--allow-client-cert` or `--allow-windows-auth` for its origin (nothing is sent); and for `replay`, `save-request` and `curl` an unmarked XMAT capture without `--accept-stored-text` (`replay.capture-text.ambiguous`, `capture.text.ambiguous-export`; nothing is sent or published) |
 | 4 | A prerequisite is missing or damaged (including analysis data), Agent Access is disabled or unavailable, a required acknowledgment or decision is missing, independent launch is unavailable, or `replay-routes` or `--managed-proxy` cannot list or acquire a usable desktop replay route (`replay.route-broker-*`, `replay.managed-route-not-found`, `replay.managed-route-ambiguous`, `replay.route-discovery-failed`; a send that fails on a route that its run holds is a failed request instead, exit code 12) |
 | 5 | Conflict: `--out` already exists; `export`'s `--out` names the input or is locked (`export.output.locked`); `capture`'s `--out` is locked while publishing (`capture.output.locked`); `capture`'s listening address or port is unavailable (`capture.listen.unavailable`); an agent policy changed concurrently; or agent shutdown is blocked or stale |
 | 6 | The operation failed, for example the output could not be written, or `--out` is not on a local NTFS volume reached without a network path, substituted drive or link (`cli.output.unprotected`), or an `export`/`capture` output is on storage without Windows permissions (`export.output.unprotected` or `capture.output.unprotected`) |
@@ -1409,13 +1465,16 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Import and export Fiddler AutoResponder FARX files without activating rules (`autoresponder.rules.farx`) | `xmat autoresponder import INPUT.farx [--out FILE.json --include-sensitive]`<br>`xmat autoresponder export RULES_FILE [--out FILE.farx --include-sensitive]`<br>`xmat autoresponder export --rules RULES_FILE [--out FILE.farx --include-sensitive]` | Supported (S11) |
 | Create disabled response rules from captured sessions or a SAZ archive (`autoresponder.rules.import-saz`) | `xmat autoresponder import-saz INPUT.saz [--out FILE --include-sensitive]` | Supported (S10) |
 | Validate AutoResponder rules and test their first-match behavior without sending requests (`autoresponder.rules.offline`) | `xmat autoresponder validate RULES_FILE`<br>`xmat autoresponder test RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test RULES_FILE --saz INPUT.saz`<br>`xmat autoresponder validate --rules RULES_FILE`<br>`xmat autoresponder test --rules RULES_FILE --url URL [--method METHOD]`<br>`xmat autoresponder test --rules RULES_FILE --saz INPUT.saz` | Supported (S10) |
+| Export sessions as an HTTP Archive (.har) (`capture-file.export-har`) | `xmat export INPUT --out FILE.har --format har [--allow-lossy-har-timings]` | Supported (S15) |
 | Export sessions as Fiddler archives (.saz) (`capture-file.export-saz`) | `xmat export INPUT --out FILE.saz` | Supported (S2) |
-| Export sessions as an XMAT capture (.xmatcap) (`capture-file.export-xmatcap`) | `xmat export INPUT --out FILE [--format xmatcap\|saz\|sanitized-saz] [--device ID] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]... [--host-mode glob\|exact] [--status VALUE]... [--method VALUE]... [--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S10) |
+| Export sessions as an XMAT capture (.xmatcap) (`capture-file.export-xmatcap`) | `xmat export INPUT --out FILE [--format xmatcap\|saz\|sanitized-saz\|har\|sanitized-har] [--device ID] [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]... [--host PATTERN]... [--exclude-host PATTERN]... [--host-mode glob\|exact] [--status VALUE]... [--method VALUE]... [--match-none] [--max-input-mib N] [--max-data-mib N] [--max-record-mib N] [--max-records N]` | Supported (S10) |
 | Read network traces (.etl) (`capture-file.import-etl`) | (not available yet) | Planned (S8b, XMAT-021) |
+| Read HTTP Archive files (.har) (`capture-file.import-har`) | `xmat analyze INPUT.har --out DIR` | Supported (S15) |
 | Read Fiddler archives (.saz) (`capture-file.import-saz`) | `xmat analyze INPUT.saz --out DIR` | Supported (S1) |
 | Mark or repair capture text storage (`capture-file.mark-text`) | `xmat mark-capture-text INPUT --out DIR --interpret as-stored\|legacy-one-layer [--max-input-mib N]` | Supported (S10) |
 | Read XMAT capture files (.xmatcap) (`capture-file.read-xmatcap`) | `xmat analyze INPUT.xmatcap --out DIR` | Supported (S1) |
 | Export sessions as a sanitized Fiddler archive (`capture-file.sanitize`) | `xmat export INPUT --out FILE.saz --format sanitized-saz` | Supported (S2) |
+| Export sessions as a sanitized HTTP Archive (`capture-file.sanitize-har`) | `xmat export INPUT --out FILE.har --format sanitized-har [--allow-lossy-har-timings]` | Supported (S15) |
 | Save captures (.xmatcap) (`capture-file.save-xmatcap`) | (not available yet) | Planned (S5, XMAT-021) |
 | Choose the device and capture method (`capture.add-device`) | (not available yet) | Planned (S5, XMAT-021) |
 | Mock proxy responses with ordered rules (`capture.auto-responder`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE` | Supported (S10) |

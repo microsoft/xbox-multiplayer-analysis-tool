@@ -70,6 +70,15 @@
                                       ConfirmText="Close" CanCancel="False"/>
                 </Border>
             </ds:StoryExample>
+            <ds:StoryExample Caption="Explicit lossy export consent">
+                <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
+                        Background="{DynamicResource SurfacePanelBrush}">
+                    <app:ConfirmPanel Heading="Export Sessions" Severity="Warning" IsMessageSelectable="True"
+                                      Message="{x:Static ds:DialogsStory.HarLossyTimingMessage}"
+                                      ConfirmText="Export with zero timing placeholders" DeclineText="Cancel"
+                                      CanCancel="False"/>
+                </Border>
+            </ds:StoryExample>
             <ds:StoryExample Caption="Error">
                 <Border BorderThickness="1" BorderBrush="{DynamicResource BorderSubtleBrush}"
                         Background="{DynamicResource SurfacePanelBrush}">

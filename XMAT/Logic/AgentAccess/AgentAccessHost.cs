@@ -107,7 +107,8 @@ namespace XMAT.AgentAccess
                 () => IsAccepting);
             _captureFiles = new AgentCaptureFileApplication(Runtime, model.CaptureQueries, model.CaptureFiles,
                 model.CaptureFileExports, () => IsAccepting, model.CaptureFileInputs, model.CaptureFileLoads,
-                model.CaptureSazImports, etlImports ?? model.CaptureEtlImports, model.CaptureReadonlySources);
+                model.CaptureSazImports, model.CaptureHarImports, etlImports ?? model.CaptureEtlImports,
+                model.CaptureReadonlySources);
             _clear = new AgentClearApplication(Runtime, _catalog, model.CaptureDataOperations, () => IsAccepting);
             _administration = new AgentAdministrationApplication(Runtime, model.HostPolicyOperations,
                 model.ApplicationPreferences, model.ApplicationDiagnostics, model.DesktopActions,

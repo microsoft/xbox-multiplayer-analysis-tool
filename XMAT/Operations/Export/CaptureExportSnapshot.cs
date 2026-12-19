@@ -133,6 +133,8 @@ namespace XMAT.Operations.Export
                 {
                     var key = new CaptureRowKey(sourceId, 0, record.RowId, ++incarnation);
                     ClientProcessInfo process = ClientProcessRecordCodec.Read(record);
+                    string harMetadata = WebProxyCaptureSchema.ReadHarMetadata(record);
+                    var harReference = new HarCaptureReader.MetadataReference(harMetadata);
                     sessions.Add(new CaptureExportSession(
                         key,
                         deviceId,
@@ -146,8 +148,9 @@ namespace XMAT.Operations.Export
                         !string.IsNullOrEmpty(
                             record.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp)),
                         0,
-                        WebProxyCaptureSchema.ReadHeaderProvenance(record)));
-                    rows.Add(key, new LoadedExportRow(record, process));
+                        WebProxyCaptureSchema.ReadHeaderProvenance(record),
+                        HarMetadata: harReference));
+                    rows.Add(key, new LoadedExportRow(record, process, harReference));
                 }
             }
 
@@ -175,7 +178,7 @@ namespace XMAT.Operations.Export
                         break;
                     }
                     consumed.Add(key);
-                    result.Add(new RawExportRow(key, row.Record.RowId, 0, values));
+                    result.Add(new RawExportRow(key, row.Record.RowId, 0, values, row.HarMetadata));
                     bytes += rowBytes;
                     if (result.Count == 64 || rowBytes > 8 * 1024 * 1024)
                     {
@@ -194,7 +197,13 @@ namespace XMAT.Operations.Export
                 devices,
                 sessions.AsReadOnly(),
                 isLive: false,
-                input.Kind == AnalysisInputKind.XmatCapture ? "xmatcap" : "saz",
+                input.Kind switch
+                {
+                    AnalysisInputKind.XmatCapture => "xmatcap",
+                    AnalysisInputKind.Saz => "saz",
+                    AnalysisInputKind.Har => "har",
+                    _ => "records",
+                },
                 input.InputIdentity,
                 input.InputSha256,
                 ReadRows,
@@ -213,7 +222,8 @@ namespace XMAT.Operations.Export
 
         private sealed record LoadedExportRow(
             IDataRecord Record,
-            ClientProcessInfo Process);
+            ClientProcessInfo Process,
+            HarCaptureReader.MetadataReference HarMetadata);
 
         internal static void RejectSourceDestination(
             string destination,

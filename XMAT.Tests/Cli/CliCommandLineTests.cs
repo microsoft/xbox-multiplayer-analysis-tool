@@ -750,8 +750,8 @@ namespace XMAT.Tests.Cli
             }
         }
 
-        // export selects sessions by process as analyze does, so both list capture.process-filter, each with only its
-        // own command lines: export's help gains an export command line, and analyze's help is unchanged.
+        // export selects sessions by process as analyze does, so both list capture.process-filter with only their own
+        // command lines; analyze also lists every capture reader routed through its shared input.
         [Fact]
         public void Help_ListsProcessFilteringUnderEachCommandWithItsOwnCommandLines()
         {
@@ -763,7 +763,14 @@ namespace XMAT.Tests.Cli
                 "export INPUT --out FILE [--process NAME_OR_PID]... [--exclude-process NAME_OR_PID]...", export.Usage);
             Assert.All(export.Usage, usage => Assert.Equal(CliCommands.Export, CliCatalog.CommandOf(usage)));
             Assert.Equal(
-                new[] { "analysis.xbox-live", "capture-file.import-saz", "capture-file.read-xmatcap", "capture.process-filter" },
+                new[]
+                {
+                    "analysis.xbox-live",
+                    "capture-file.import-har",
+                    "capture-file.import-saz",
+                    "capture-file.read-xmatcap",
+                    "capture.process-filter",
+                },
                 analyze.Capabilities);
             Assert.Equal(
                 CliCatalog.CapabilitiesOf(CliCommands.Analyze).Select(item => item.CliRoute), analyze.Usage);

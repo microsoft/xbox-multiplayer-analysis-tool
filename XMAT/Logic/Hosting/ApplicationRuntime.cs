@@ -247,6 +247,7 @@ namespace XMAT.Hosting
                 await Model.DisposeInvestigationAsync();
                 await Model.CaptureReadonlySources.DisposeAsync();
                 await Task.WhenAll(Model.CaptureSazImports.DisposeAsync().AsTask(),
+                    Model.CaptureHarImports.DisposeAsync().AsTask(),
                     Model.CaptureEtlImports.DisposeAsync().AsTask(), Model.CaptureFileLoads.DisposeAsync().AsTask());
                 foreach (var analyzer in Model.CaptureAnalyzers)
                     analyzer.Shutdown();

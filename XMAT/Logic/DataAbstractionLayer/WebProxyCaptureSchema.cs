@@ -226,6 +226,7 @@ namespace XMAT.DataAbstractionLayer
         internal const string HeadersUninspectable = "HeadersUninspectable";
         internal const string ManagedReplay = "ManagedReplay";
         internal const string Egress = "Egress";
+        internal const string HarMetadata = "HarMetadata";
 
         internal static IReadOnlyList<IField> Fields { get; } =
             Array.AsReadOnly<IField>(
@@ -257,6 +258,7 @@ namespace XMAT.DataAbstractionLayer
                     new Field<long>(HeadersUninspectable),
                     new Field<string>(ManagedReplay),
                     new Field<string>(Egress),
+                    new Field<string>(HarMetadata),
                 });
 
         internal static IField[] CreateFields() => Fields.ToArray();
@@ -304,6 +306,17 @@ namespace XMAT.DataAbstractionLayer
             values != null && values.TryGetValue(Egress, out object value)
                 ? EgressProvenanceStorage.ParseStoredValue(value as string)
                 : EgressProvenance.Unknown;
+
+        internal static string ReadHarMetadata(IDataRecord record) =>
+            record is IOptionalTypedDataRecord optional &&
+                optional.TryReadString(HarMetadata, out string value)
+                ? value ?? string.Empty
+                : string.Empty;
+
+        internal static string HarMetadataOf(IReadOnlyDictionary<string, object> values) =>
+            values != null && values.TryGetValue(HarMetadata, out object value)
+                ? value as string ?? string.Empty
+                : string.Empty;
 
         // The stored HeadersUninspectable value: -1, 0 or 1 (HeaderProvenance). A capture saved before the column existed,
         // or a row without the field, has an unknown history. NULL or any other stored value can't be trusted, so it

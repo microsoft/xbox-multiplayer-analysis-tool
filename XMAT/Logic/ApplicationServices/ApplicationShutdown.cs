@@ -185,7 +185,10 @@ namespace XMAT.ApplicationServices
                     {
                         var sourceId = ((CaptureQueries)model.CaptureQueries).GetSourceId(model.ActiveDatabase);
                         await using var archive = await model.CaptureFiles.CreateArchiveAsync(
-                            sourceId, CaptureArchiveFormat.CaptureDatabase, 512L * 1024 * 1024, cancellationToken);
+                            sourceId,
+                            CaptureArchiveFormat.CaptureDatabase,
+                            512L * 1024 * 1024,
+                            cancellationToken: cancellationToken);
                         effectsStarted = true;
                         await model.CaptureFileExports.SaveCaptureAsync(archive,
                             new(plan.Capture.FolderId, plan.Capture.FileName, CaptureArchiveFormat.CaptureDatabase, plan.Capture.Overwrite),

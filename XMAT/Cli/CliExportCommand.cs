@@ -36,7 +36,8 @@ namespace XMAT.Cli
                     request.Output,
                     ReplaceExisting: false,
                     report.Export.Limits.ToAnalysisLimits(),
-                    AllowUnprotectedOutput: false),
+                    AllowUnprotectedOutput: false,
+                    HarTimingPolicy: request.HarTimingPolicy),
                 OperationContext.None,
                 cancellationToken).ConfigureAwait(false);
             report.Export.Result = result.Value;

@@ -20,6 +20,7 @@ namespace XMAT.SharedInterfaces
         ReplaySummary,
         AutoResponderRules,
         AutoResponderFarx,
+        Har,
     }
     public sealed record InputFileDescriptor(
         Guid Id, CaptureInputKind Kind, string FileName, long Length, string Sha256);
@@ -42,6 +43,9 @@ namespace XMAT.SharedInterfaces
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default);
         Task<InputFileDescriptor> CopySazAsync(
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default);
+        Task<InputFileDescriptor> CopyHarAsync(
+            Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
         Task<InputFileDescriptor> CopyEtlAsync(
             Guid inputId, Stream destination, long maximumBytes, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();

@@ -21,9 +21,13 @@ namespace XMAT.AgentAccess
             var tools = new McpServerPrimitiveCollection<McpServerTool>
             {
             runtime.Policy == null
-                ? AgentMcpTools.Tool((Func<Guid, CaptureArchiveFormat, Guid, string, string, string, CancellationToken, Task<CallToolResult>>)SaveAsync,
+                ? AgentMcpTools.Tool(
+                    (Func<Guid, CaptureArchiveFormat, Guid, string, string, string, bool, CancellationToken,
+                        Task<CallToolResult>>)SaveAsync,
                     "xmat_save_capture", "AGENT_TOOL_CAPTURE_FILE", false)
-                : AgentMcpTools.Tool((Func<Guid, CaptureArchiveFormat, string, string, string, bool, CancellationToken, Task<CallToolResult>>)SavePathAsync,
+                : AgentMcpTools.Tool(
+                    (Func<Guid, CaptureArchiveFormat, string, string, string, bool, bool, CancellationToken,
+                        Task<CallToolResult>>)SavePathAsync,
                     "xmat_save_capture", "AGENT_TOOL_CAPTURE_FILE", false),
             runtime.Policy == null
                 ? AgentMcpTools.Tool((Func<Guid, string, Guid?, CancellationToken, Task<CallToolResult>>)LoadAsync,
@@ -35,6 +39,12 @@ namespace XMAT.AgentAccess
                     "xmat_import_saz", "AGENT_TOOL_SAZ_IMPORT", false)
                 : AgentMcpTools.Tool((Func<string, Guid, string, CancellationToken, Task<CallToolResult>>)ImportSazPathAsync,
                     "xmat_import_saz", "AGENT_TOOL_SAZ_IMPORT", false),
+            runtime.Policy == null
+                ? AgentMcpTools.Tool((Func<Guid, Guid, string, CancellationToken, Task<CallToolResult>>)ImportHarAsync,
+                    "xmat_import_har", "AGENT_TOOL_HAR_IMPORT", false)
+                : AgentMcpTools.Tool(
+                    (Func<string, Guid, string, CancellationToken, Task<CallToolResult>>)ImportHarPathAsync,
+                    "xmat_import_har", "AGENT_TOOL_HAR_IMPORT", false),
             runtime.Policy == null
                 ? AgentMcpTools.Tool((Func<Guid, Guid, string, CancellationToken, Task<CallToolResult>>)ImportEtlAsync,
                     "xmat_import_etl", "ETL_TOOL_IMPORT", false)
@@ -54,9 +64,18 @@ namespace XMAT.AgentAccess
 
         private Task<CallToolResult> SaveAsync(
             Guid sourceId, CaptureArchiveFormat format, Guid folderId, string fileName,
-            string idempotencyKey, string deviceName = null, CancellationToken cancellationToken = default) =>
+            string idempotencyKey, string deviceName = null, bool allowLossyHarTimings = false,
+            CancellationToken cancellationToken = default) =>
             wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.SaveAsync(
-                session, sourceId, format, folderId, fileName, idempotencyKey, deviceName, cancellationToken))));
+                session,
+                sourceId,
+                format,
+                folderId,
+                fileName,
+                idempotencyKey,
+                deviceName,
+                allowLossyHarTimings,
+                cancellationToken))));
 
         private Task<CallToolResult> LoadAsync(
             Guid inputId, string idempotencyKey, Guid? expectedLoadedSourceId = null, CancellationToken cancellationToken = default) =>
@@ -73,11 +92,25 @@ namespace XMAT.AgentAccess
             wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.ImportEtlAsync(
                 session, inputId, sourceId, idempotencyKey, cancellationToken))));
 
+        private Task<CallToolResult> ImportHarAsync(
+            Guid inputId, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken = default) =>
+            wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.ImportHarAsync(
+                session, inputId, sourceId, idempotencyKey, cancellationToken))));
+
         private Task<CallToolResult> SavePathAsync(
             Guid sourceId, CaptureArchiveFormat format, string path, string idempotencyKey,
-            string deviceName = null, bool overwrite = false, CancellationToken cancellationToken = default) =>
+            string deviceName = null, bool overwrite = false, bool allowLossyHarTimings = false,
+            CancellationToken cancellationToken = default) =>
             wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.SavePathAsync(
-                session, sourceId, format, path, idempotencyKey, deviceName, overwrite, cancellationToken))));
+                session,
+                sourceId,
+                format,
+                path,
+                idempotencyKey,
+                deviceName,
+                overwrite,
+                allowLossyHarTimings,
+                cancellationToken))));
 
         private Task<CallToolResult> LoadPathAsync(
             string path, string idempotencyKey, Guid? expectedLoadedSourceId = null, CancellationToken cancellationToken = default) =>
@@ -87,11 +120,16 @@ namespace XMAT.AgentAccess
         private Task<CallToolResult> ImportSazPathAsync(
             string path, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken = default) =>
             wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.ImportPathAsync(
-                session, path, sourceId, idempotencyKey, false, cancellationToken))));
+                session, path, sourceId, idempotencyKey, CaptureInputKind.FiddlerSaz, cancellationToken))));
+
+        private Task<CallToolResult> ImportHarPathAsync(
+            string path, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken = default) =>
+            wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.ImportPathAsync(
+                session, path, sourceId, idempotencyKey, CaptureInputKind.Har, cancellationToken))));
 
         private Task<CallToolResult> ImportEtlPathAsync(
             string path, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken = default) =>
             wrap(async () => AgentJson.Encode(runtime.GetOperation(session, await files.ImportPathAsync(
-                session, path, sourceId, idempotencyKey, true, cancellationToken))));
+                session, path, sourceId, idempotencyKey, CaptureInputKind.NetworkTraceEtl, cancellationToken))));
     }
 }

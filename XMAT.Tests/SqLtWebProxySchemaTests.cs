@@ -28,7 +28,7 @@ namespace XMAT.Tests
                 BindingFlags.NonPublic).Invoke(method, null);
 
             IFieldDefinition[] fields = method.WebProxyConnectionsTable.Dataset.FieldDefs.ToArray();
-            Assert.Equal(26, fields.Length);
+            Assert.Equal(27, fields.Length);
             Assert.Collection(
                 fields.Skip(16),
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessName, FieldValueType.String),
@@ -40,7 +40,8 @@ namespace XMAT.Tests
                 field => AssertField(field, WebProxyCaptureSchema.ResponseInterventionField, FieldValueType.String),
                 field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer),
                 field => AssertField(field, "ManagedReplay", FieldValueType.String),
-                field => AssertField(field, WebProxyCaptureSchema.Egress, FieldValueType.String));
+                field => AssertField(field, WebProxyCaptureSchema.Egress, FieldValueType.String),
+                field => AssertField(field, WebProxyCaptureSchema.HarMetadata, FieldValueType.String));
         }
 
         // Any change by a file or a person, or a hop that a name or an empty send would make, reads as no hop.

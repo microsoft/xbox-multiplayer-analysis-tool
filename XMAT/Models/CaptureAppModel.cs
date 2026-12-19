@@ -28,7 +28,8 @@ namespace XMAT.Models
     public enum ImportType : int
     {
         Fiddler = 0,
-        NetTrace = 1
+        NetTrace = 1,
+        Har = 2,
     }
 
     internal sealed record CaptureLoadResult(
@@ -159,6 +160,7 @@ namespace XMAT.Models
         internal ApplicationServices.ApplicationShutdown HostLifecycle { get; }
         internal ICaptureFileLoads CaptureFileLoads { get; }
         internal ICaptureSazImports CaptureSazImports { get; }
+        internal ICaptureHarImports CaptureHarImports { get; }
         internal ICaptureEtlImports CaptureEtlImports { get; }
         internal ICaptureFiles CaptureFiles { get; }
         private AgentAccess.AgentAccessHost _agentAccess;
@@ -408,8 +410,12 @@ namespace XMAT.Models
             CaptureFileLoads = new ApplicationServices.CaptureFileLoads(this, _dispatcher, queries, CaptureFileInputs);
             CaptureReadonlySources = new ApplicationServices.CaptureReadonlySources(CaptureFileInputs, CaptureFileLoads);
             HostLifecycle = new(this, _dispatcher);
-            CaptureSazImports = new ApplicationServices.CaptureSazImports(this, _dispatcher, queries, CaptureFileInputs);
-            CaptureEtlImports = new ApplicationServices.CaptureEtlImports(this, _dispatcher, queries, CaptureFileInputs);
+            CaptureSazImports = new ApplicationServices.CaptureSazImports(
+                this, _dispatcher, queries, CaptureFileInputs);
+            CaptureHarImports = new ApplicationServices.CaptureHarImports(
+                this, _dispatcher, queries, CaptureFileInputs);
+            CaptureEtlImports = new ApplicationServices.CaptureEtlImports(
+                this, _dispatcher, queries, CaptureFileInputs);
             PreferencesModel = new();
             ReplayHistory = new ReplayHistory(this);
             _captureDeviceContexts.CollectionChanged += CaptureDeviceContexts_CollectionChanged;
@@ -1630,6 +1636,8 @@ namespace XMAT.Models
         {
             if (importType == ImportType.Fiddler)
                 return ImportSazDesktopAsync(fromFilePath);
+            if (importType == ImportType.Har)
+                return ImportHarDesktopAsync(fromFilePath);
             if (importType == ImportType.NetTrace)
                 return ImportEtlDesktopAsync(fromFilePath);
             return ImportDataCapturesAsync(
@@ -1653,6 +1661,16 @@ namespace XMAT.Models
         private async Task ImportSazDesktopAsync(string path)
         {
             var receipt = await CaptureSazImports.ImportDesktopAsync(path);
+            await CaptureCatalog.WithTargetAsync(receipt.CaptureId, null, (target, _) =>
+            {
+                SelectedDeviceContext = target;
+                return Task.FromResult(true);
+            });
+        }
+
+        private async Task ImportHarDesktopAsync(string path)
+        {
+            var receipt = await CaptureHarImports.ImportDesktopAsync(path);
             await CaptureCatalog.WithTargetAsync(receipt.CaptureId, null, (target, _) =>
             {
                 SelectedDeviceContext = target;
@@ -1751,6 +1769,11 @@ namespace XMAT.Models
                 case ImportType.NetTrace:
                 {
                     await ImportEtlDesktopAsync(fromFilePath);
+                    return;
+                }
+                case ImportType.Har:
+                {
+                    await ImportHarDesktopAsync(fromFilePath);
                     return;
                 }
             }

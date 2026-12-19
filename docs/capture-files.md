@@ -20,11 +20,11 @@ says how many. Loaded and imported web captures are supported.
 |---|---|
 | **Save Captures** | Saves all open web proxy and network trace captures to an `.XMATCAP` file |
 | **Load Captures** | Opens an `.XMATCAP` file in read-only tabs |
-| **Import** | Opens a Fiddler `.SAZ` archive or a network `.ETL` trace captured with `netsh` in a read-only tab; re-importing the same-named `.SAZ` replaces that tab's data |
-| **Export Selected Tab...** | Exports every session of the selected web proxy capture to an `.XMATCAP` file or a Fiddler `.SAZ` archive, as chosen in the save dialog |
-| **Export Selected Tab Sanitized...** | Exports a sanitized `.SAZ` copy of the selected web capture without changing the original |
+| **Import** | Opens a Fiddler `.SAZ`, HTTP Archive `.HAR`, or network `.ETL` trace in a read-only tab; re-importing the same-named web archive replaces that tab's data |
+| **Export Selected Tab...** | Exports every session of the selected web proxy capture to `.XMATCAP`, `.SAZ`, `.HAR`, or a sanitized archive, as chosen in the save dialog |
+| **Export Selected Tab Sanitized...** | Exports a sanitized `.SAZ` or `.HAR` copy without changing the original |
 
-You can also drag `.XMATCAP`, `.SAZ`, or `.ETL` files onto the main window.
+You can also drag `.XMATCAP`, `.SAZ`, `.HAR`, or `.ETL` files onto the main window.
 **WebSocket messages are not saved to or loaded from `.XMATCAP` files.**
 
 **Expected result:** loaded/imported captures appear in read-only tabs; exports are
@@ -232,13 +232,20 @@ other stored value counts as uninspectable. A `.SAZ` export, sanitized or not, w
 the state as the `x-xmat-headers-uninspectable` flag with the same values. An import
 reads that flag whatever its case: an archive without it has an unknown history, and a
 value other than `-1`, `0` or `1`, or values that differ, count as uninspectable. Header
-lines that the import itself leaves out always make the session uninspectable, and a
-flag never clears an unknown or uninspectable history. Wherever two states meet, the
-more cautious one wins: uninspectable over unknown over no known loss. Saving, copying
-and exporting keep each session's state, and adding live sessions to a capture never
-changes the state of the sessions already in it. A tool that drops XMAT's flags or
-columns drops this record too: such a session's history is then unknown, even if it was
-uninspectable.
+lines that the import itself leaves out always make the session uninspectable, and a flag never clears an unknown or
+uninspectable history.
+
+An XMAT-written HAR stores `_xmat.headerHistory` under the `xmat-har/1` schema. It writes `uninspectable` for an
+uninspectable state and `unknown` for both unknown and no known loss. Import honors only `uninspectable`; an absent
+field, `unknown` or `noKnownLoss` becomes unknown because HAR heads are synthesized. Any other value or type under the
+recognized schema becomes uninspectable, while an `_xmat` object without that schema is ignored. HAR never promotes a
+session to no known loss.
+
+Wherever two states meet, the more cautious one wins: uninspectable over unknown over no known loss. Saving and copying
+keep each session's state. SAZ export keeps it exactly; HAR export preserves uninspectable and conservatively writes
+the other states as unknown. Adding live sessions to a capture never changes the state of the sessions already in it.
+A tool that drops XMAT's flags, fields or columns drops this record too: such a session's history is then unknown, even
+if it was uninspectable.
 
 ### Replays saved by xmat
 
@@ -314,6 +321,86 @@ Versions before capture-text fidelity cannot reliably filter a marked capture
 whose device name contains a double quotation mark, so such a tab can appear
 empty; open it with the current XMAT version.
 
+## HAR 1.2 import and export
+
+XMAT imports strict UTF-8 HAR 1.2 as read-only web sessions. Header arrays retain their order, casing and duplicates.
+HAR supplies decoded text and resource content rather than wire bytes, so XMAT stores a normalized operational HTTP
+view and a sensitive `xmat-har/1` sidecar with the original claims, generated availability and conservative header
+history. The `_xmat` object carries its `schema`, `headerHistory`, `availability`, optional private `requestBody` and
+qualified compatibility `claims`, plus retained source members whose names start with `_`. Those retained members are
+untrusted claims carried only when ordinary HAR export re-emits stored claims, never by derived or sanitized output.
+The sidecar distinguishes available, present-empty, missing and params-only bodies and records whether bytes came from
+UTF-8 text, standard HAR base64 or XMAT's private request-body form. Body payloads are stored once in the session body
+columns, not duplicated in the sidecar; the sidecar retains body shape, representation and encoding choices. It is raw
+capture content, not authority to replay, configure or send.
+
+Response content is never decompressed again during import. Standard plain text is transcoded to UTF-8; standard
+base64 is decoded once. Stale `Content-Length`, transfer framing and content-coding fields are removed from the
+operational head when they no longer describe those bytes, while exact source headers remain in the sidecar. A private
+`_xmat.requestBody` instead represents transfer-decoded entity octets and keeps a coherent `Content-Encoding` claim.
+`status: 0` remains an unavailable response, not an HTTP status line or observed zero latency. Page objects and
+`pageref` are dropped together and the imported tab reports that loss.
+
+HAR parsing is atomic and bounded: 512 MiB input, 64 JSON levels, 100,000 entries, 262,144 JSON tokens per entry,
+4,194,304 tokens per file, 128 MiB encoded/retained entry budgets, 256 MiB aggregate retained data, 16,384 headers per
+message and 16 MiB for each reconstructed HTTP message including its decoded body. Keys, containers and scalars each
+cost 64 bytes plus a conservative UTF-16/byte payload charge before allocation. URLs are at most 64 KiB, property names
+256 UTF-8 bytes, JSON numbers 1,024 bytes and other scalar strings 1 MiB. A retained number whose text is not its
+canonical decimal form, such as one with an exponent, costs 256 bytes of fixed overhead plus its length. The first
+bound reached wins; these independent limits do not guarantee that a file can hold 100,000 maximum-sized entries.
+String limits use unescaped UTF-8 units. Stored sidecars
+may use up to 1,024 additional generated envelope tokens while source claims remain capped at 262,144 tokens. Encoded
+JSON bytes, UTF-16 storage and bounded writer scratch are limited separately. Invalid or
+over-limit stored metadata refuses HAR or SAZ interpretation; `.xmatcap` copy preserves the bounded opaque value
+verbatim without granting provenance. The 512 MiB input and 100,000-entry values are ceilings, not capacity promises:
+structural and UTF-16 overhead also consume the 256 MiB retained budget, so the first limit reached wins. For example, a
+63.5 MiB HAR with 40,000 small entries can be refused by the retained-data limit.
+
+Common producer differences are normalized per entry and counted: HTTP versions are case-insensitive, an empty version
+stays unknown while the operational start line uses explicitly synthetic HTTP/1.1, `postData.text` wins over
+simultaneous params, known HTTP/2 pseudo-headers are omitted from the operational head, missing or invalid phase timing
+data makes timing unavailable, a missing content MIME type stays unknown, and an invalid advisory `content.size`
+becomes unknown while its original claim remains in the sidecar. `ws` and `wss` entries are parsed against every
+resource budget, then skipped with a counted warning.
+
+Structural corruption still refuses the whole import: missing required objects or incompatible member types, duplicate
+JSON keys, invalid UTF-8 or surrogate escapes, a `log.version` other than `1.2`, non-HTTP/WebSocket URLs, unsupported
+body encodings or HTTP version strings, contradictory standard/private request bodies, decoded base64 expansion,
+`startedDateTime` without a full ISO 8601 date-time and offset, non-ASCII text after `HTTP/`, C0/DEL or line injection
+in operational start/header values, and any resource limit. No earlier entry is published when a later one fails.
+
+Ordinary HAR export preserves a valid imported phase-timing tuple. XMAT-native captures have an elapsed total but no
+trustworthy HAR `send`, `wait` and `receive` phases, so export refuses them unless the user explicitly accepts zero
+phase placeholders. The output marks those placeholders and keeps XMAT's elapsed value only as a qualified `_xmat`
+claim. Native response bodies are already transfer-decoded; export content-decodes supported gzip, deflate and Brotli
+once and writes standard base64 resource content. Unsupported, malformed, truncated or oversized content refuses the
+whole ordinary HAR export. Binary request bodies use the private `_xmat.requestBody` field and are reported as an
+interoperability loss. A stored sidecar whose `claims._xmat` is present but null, non-object, missing the
+`xmat-har/1` schema or using another schema refuses HAR export instead of being restamped. `.xmatcap` and CSV copies
+keep treating the bounded sidecar as opaque. Export reconstructs semantic body content from the stored session bytes
+and sidecar representation, not the source JSON escaping, and never reconstructs a body marked omitted. When content
+MIME is unknown, derived HAR writes required `content.mimeType: "x-unknown"` without inventing an HTTP `Content-Type`.
+Missing and params-only bodies remain unavailable in derived output: no text is emitted, `bodySize` is `-1`, and
+`_xmat.availability` retains the reason. A valid known HAR `content.size` remains as a marked claim; unknown size is
+`-1`. Present-empty bodies remain available with zero bytes. Unavailable-body reasons are limited to `missing`,
+`params-only`, `status-zero`, `not-kept` and `uninspectable`; unrecognized stored reasons refuse interpretation without
+being echoed. An unrecognized or contradictory stored content-size interpretation refuses HAR interpretation without
+being echoed; a missing one is derived from the size claim. Sanitized status-zero output always uses
+`content.mimeType: "x-unknown"` rather than copying the raw MIME claim.
+
+HAR export restores an unknown imported protocol as `""`. SAZ requires a parseable start line, so ordinary and
+sanitized SAZ write synthetic HTTP/1.1 and preserve an XMAT metadata marker that the protocol was unobserved. The
+counted `export.saz.synthetic-http-version` warning reports that loss; an XMAT re-import keeps the unknown-version fact.
+GUI summaries, CLI JSON and MCP receipts expose `syntheticHttpVersionSessions`, counting each affected row once.
+
+HAR does not carry response intervention provenance. Imported HAR sessions report `Unknown`, and XMAT ignores even a
+recognized `_xmat.responseIntervention` claim. Use `.xmatcap` or SAZ when that provenance must survive export.
+
+Sanitized HAR uses the same sanitizer as sanitized SAZ. It never copies the raw sidecar, source cookies, comments,
+page data, server/connection fields or extension objects. Only sanitized URL/header/body representations and generated
+availability and conservative header history are written. Automatic scanning remains best effort; review the file
+before sharing.
+
 ## Export a sanitized capture
 
 1. Select the web proxy capture to share.
@@ -326,9 +413,9 @@ Sanitization is per export, not a preference. Ordinary exports and native
 **Save Captures** remain unsanitized. Only the chosen sessions are exported;
 the original capture is not sanitized in place. A sanitized archive keeps XMAT's
 request numbers, connection ids, times and schemes, but not the client IP address,
-the raw request path, the client process or response trailers. It keeps each session's
-header history (see [Header history](#header-history)), so exporting it again keeps
-what is known.
+the raw request path, the client process or response trailers. Sanitized SAZ keeps each
+session's exact header history; sanitized HAR writes `uninspectable` or conservative
+`unknown` as described in [Header history](#header-history).
 
 The same absolute-request-line conversion runs **after sanitization**, using only
 the sanitized Host (including `redacted.invalid` when the session was made opaque).
@@ -349,8 +436,9 @@ sessions have one: "Header history is unknown for N exported sessions. Earlier
 processing may have discarded context needed to recognize secrets. Sanitization
 inspected the data available; review the archive before sharing." The warning doesn't
 stop the export. A session whose history is uninspectable is left out instead (see
-[Omissions and processing limits](#omissions-and-processing-limits)), and an ordinary
-export carries each session's state without this warning.
+[Omissions and processing limits](#omissions-and-processing-limits)). Native saves and ordinary SAZ exports carry the
+exact state without this warning, and sanitized SAZ keeps it too. HAR export preserves `uninspectable` and writes every
+other state as `unknown`.
 
 An unmarked or unclassified selected capture is refused before export work
 starts. Create a marked copy with `xmat mark-capture-text`, open that copy, and

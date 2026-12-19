@@ -43,6 +43,13 @@ namespace XMAT.Operations.Export
                         _ => throw new ArgumentOutOfRangeException(nameof(format)),
                     };
 
+        internal Func<
+            CaptureExportFormat,
+            string,
+            HarTimingPolicy,
+            ICaptureExportWriter> HarWriterFactory { get; set; } =
+                static (format, path, timingPolicy) => CreateHarWriter(path, format, timingPolicy);
+
         private static ICaptureExportWriter CreateSazWriter(
             string path, bool sanitized, long expectedRows, ICaptureExportSnapshot snapshot) =>
             CreateSazWriter(path, sanitized, expectedRows, snapshot.DeviceDescriptors.Values);
@@ -63,6 +70,23 @@ namespace XMAT.Operations.Export
                 name is string device && history.TryGetValue(device, out NetworkShapingMetadata metadata)
                     ? metadata : null);
         }
+
+        internal static ICaptureExportWriter CreateHarWriter(
+            string path,
+            CaptureExportFormat format,
+            HarTimingPolicy timingPolicy) =>
+            format switch
+            {
+                CaptureExportFormat.Har => new HarExportWriter(
+                    path,
+                    sanitized: false,
+                    timingPolicy: timingPolicy),
+                CaptureExportFormat.SanitizedHar => new HarExportWriter(
+                    path,
+                    sanitized: true,
+                    timingPolicy: timingPolicy),
+                _ => throw new ArgumentOutOfRangeException(nameof(format)),
+            };
 
         internal const string SelectPhase = "export.select";
         internal const string ReadPhase = "export.read";
@@ -92,6 +116,7 @@ namespace XMAT.Operations.Export
                     request.Limits == null ||
                     string.IsNullOrWhiteSpace(request.OutputPath) ||
                     !Enum.IsDefined(request.Format) ||
+                    !Enum.IsDefined(request.HarTimingPolicy) ||
                     (string.IsNullOrWhiteSpace(request.InputPath) == (request.Snapshot == null)))
                 {
                     return Failure(
@@ -106,6 +131,16 @@ namespace XMAT.Operations.Export
                     throw new CaptureExportException(
                         CaptureExportErrorCodes.FormatMismatch,
                         OperationOutcome.InvalidInput);
+                }
+                if (!CaptureExportFormats.IsHar(request.Format) &&
+                    request.HarTimingPolicy != HarTimingPolicy.PreserveOrRefuse)
+                {
+                    return Failure(
+                        OperationOutcome.InvalidInput,
+                        result,
+                        diagnostics,
+                        "export.request.invalid",
+                        "The HAR timing policy applies only to HAR output.");
                 }
                 PrecheckDestination(request);
                 CaptureInputReader.ValidateLimits(request.Limits);
@@ -146,7 +181,7 @@ namespace XMAT.Operations.Export
                     InputKind = snapshot.InputKind,
                     InputSha256 = snapshot.InputSha256,
                 };
-                if (request.Format == CaptureExportFormat.SanitizedSaz &&
+                if (CaptureExportFormats.IsSanitized(request.Format) &&
                     snapshot.TextSource?.Semantics != CaptureTextSemantics.Literal)
                 {
                     return Failure(
@@ -164,7 +199,8 @@ namespace XMAT.Operations.Export
                     process,
                     request.DeviceId,
                     snapshot.IsLive,
-                    cancellationToken);
+                    cancellationToken,
+                    request.Format);
                 if (!selection.Succeeded)
                 {
                     return new OperationResult<ExportCaptureResult>(
@@ -201,11 +237,13 @@ namespace XMAT.Operations.Export
                     snapshot.ValidateDestination,
                     (stagedPath, token) =>
                     {
-                        using ICaptureExportWriter writer = WriterFactory(
-                            request.Format,
-                            stagedPath,
-                            snapshot,
-                            selected.Counts.Eligible);
+                        using ICaptureExportWriter writer = CaptureExportFormats.IsHar(request.Format)
+                            ? HarWriterFactory(request.Format, stagedPath, request.HarTimingPolicy)
+                            : WriterFactory(
+                                request.Format,
+                                stagedPath,
+                                snapshot,
+                                selected.Counts.Eligible);
                         var offset = 0;
                         while (offset < selected.Keys.Count)
                         {
@@ -280,6 +318,7 @@ namespace XMAT.Operations.Export
                     CompletedDevices(selected.Devices, sessionByKey, selected.Keys, unavailableByDevice);
                 AddUnavailableDiagnostic(diagnostics, unavailable);
                 AddHeaderProvenanceDiagnostic(diagnostics, writeSummary.Sanitization);
+                AddHarDiagnostics(diagnostics, writeSummary);
                 result = result with
                 {
                     Counts = completedCounts,
@@ -289,6 +328,10 @@ namespace XMAT.Operations.Export
                     OutputSha256 = published.Sha256,
                     Published = true,
                     OutputProtected = published.Protected,
+                    HarTimingPolicy = request.HarTimingPolicy,
+                    HarTimingCompatibilitySessions = writeSummary.HarTimingCompatibilitySessions,
+                    HarPrivateRequestBodies = writeSummary.HarPrivateRequestBodies,
+                    SyntheticHttpVersionSessions = writeSummary.SyntheticHttpVersionSessions,
                 };
                 context.Progress.Report(new OperationProgress(PublishPhase, 1));
                 return OperationResult<ExportCaptureResult>.Success(result, diagnostics);
@@ -311,6 +354,7 @@ namespace XMAT.Operations.Export
                 if (publishedBeforeCleanup)
                 {
                     AddHeaderProvenanceDiagnostic(diagnostics, writeSummary?.Sanitization);
+                    AddHarDiagnostics(diagnostics, writeSummary);
                 }
                 result = publishedBeforeCleanup
                     ? result with
@@ -326,6 +370,10 @@ namespace XMAT.Operations.Export
                         OutputSha256 = exception.Publication.Sha256,
                         Published = true,
                         OutputProtected = exception.Publication.Protected,
+                        HarTimingPolicy = request.HarTimingPolicy,
+                        HarTimingCompatibilitySessions = writeSummary?.HarTimingCompatibilitySessions ?? 0,
+                        HarPrivateRequestBodies = writeSummary?.HarPrivateRequestBodies ?? 0,
+                        SyntheticHttpVersionSessions = writeSummary?.SyntheticHttpVersionSessions ?? 0,
                     }
                     : FailedResult(result, selected, unavailable, unavailableByDevice);
                 return Failure(
@@ -363,6 +411,16 @@ namespace XMAT.Operations.Export
             string Code,
             string Message) ClassifyFailure(Exception exception)
         {
+            if (exception is HarCaptureException metadata)
+            {
+                bool limit = metadata.Failure == HarCaptureFailure.Limit;
+                return (
+                    OperationOutcome.InvalidInput,
+                    limit ? CaptureExportErrorCodes.InputLimit : CaptureExportErrorCodes.InvalidBody,
+                    limit
+                        ? "Stored HAR metadata exceeds an export safety limit."
+                        : "Stored HAR metadata is malformed.");
+            }
             if (exception is CaptureInputException input)
             {
                 bool limit = input.Code is "analysis.input.too-large" or "analysis.input.limit";
@@ -446,7 +504,8 @@ namespace XMAT.Operations.Export
                 null,
                 null,
                 Published: false,
-                OutputProtected: null);
+                OutputProtected: null,
+                HarTimingPolicy: request?.HarTimingPolicy ?? HarTimingPolicy.PreserveOrRefuse);
 
         private static CaptureExportCounts CompletedCounts(
             CaptureExportCounts counts,
@@ -538,6 +597,35 @@ namespace XMAT.Operations.Export
                     CaptureExportWarningCodes.HeaderProvenanceUnknown,
                     OperationDiagnosticSeverity.Warning,
                     CaptureExportWarningCodes.HeaderProvenanceUnknownMessage(unknown)));
+            }
+        }
+
+        private static void AddHarDiagnostics(
+            ICollection<OperationDiagnostic> diagnostics,
+            ExportWriteSummary summary)
+        {
+            if (summary?.HarTimingCompatibilitySessions > 0)
+            {
+                diagnostics.Add(new OperationDiagnostic(
+                    CaptureExportWarningCodes.HarTimingCompatibility,
+                    OperationDiagnosticSeverity.Warning,
+                    CaptureExportWarningCodes.HarTimingCompatibilityMessage(
+                        summary.HarTimingCompatibilitySessions)));
+            }
+            if (summary?.HarPrivateRequestBodies > 0)
+            {
+                diagnostics.Add(new OperationDiagnostic(
+                    CaptureExportWarningCodes.HarPrivateRequestBody,
+                    OperationDiagnosticSeverity.Warning,
+                    CaptureExportWarningCodes.HarPrivateRequestBodyMessage(summary.HarPrivateRequestBodies)));
+            }
+            if (summary?.SyntheticHttpVersionSessions > 0)
+            {
+                diagnostics.Add(new OperationDiagnostic(
+                    CaptureExportWarningCodes.SazSyntheticHttpVersion,
+                    OperationDiagnosticSeverity.Warning,
+                    CaptureExportWarningCodes.SazSyntheticHttpVersionMessage(
+                        summary.SyntheticHttpVersionSessions)));
             }
         }
 

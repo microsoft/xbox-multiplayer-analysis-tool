@@ -182,7 +182,20 @@ namespace XMAT.Tests.Cli
 
             JsonElement block = root.GetProperty("export");
             Assert.Equal(
-                new[] { "format", "input", "limits", "selection", "processFilter", "counts", "devices", "sanitization", "output" },
+                new[]
+                {
+                    "format",
+                    "input",
+                    "limits",
+                    "selection",
+                    "processFilter",
+                    "syntheticHttpVersionSessions",
+                    "syntheticHttpVersionReason",
+                    "counts",
+                    "devices",
+                    "sanitization",
+                    "output",
+                },
                 block.EnumerateObject().Select(property => property.Name));
             Assert.Equal("sanitized-saz", block.GetProperty("format").GetString());
             Assert.Equal("{\"kind\":\"xmatcap\",\"sha256\":\"ab12\"}", Compact(block.GetProperty("input")));

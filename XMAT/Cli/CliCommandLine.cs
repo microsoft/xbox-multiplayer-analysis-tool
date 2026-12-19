@@ -69,7 +69,9 @@ namespace XMAT.Cli
         BreakpointStage BreakpointStage = BreakpointStage.Request,
         string BreakpointPlanPath = null,
         Guid? ReplayRouteInstanceId = null,
-        CliGatewayRequest Gateway = null);
+        CliGatewayRequest Gateway = null,
+        HarTimingPolicy HarTimingPolicy =
+            global::XMAT.Operations.Export.HarTimingPolicy.PreserveOrRefuse);
 
     internal sealed record CliGatewayRequest(
         string Action,
@@ -187,6 +189,7 @@ namespace XMAT.Cli
         internal const string StatusOption = "--status";
         internal const string MethodOption = "--method";
         internal const string MatchNoneSwitch = "--match-none";
+        internal const string AllowLossyHarTimingsSwitch = "--allow-lossy-har-timings";
         internal const string InterpretOption = "--interpret";
         internal const string VersionSwitch = "--version";
         internal const string FindingsValue = "findings";
@@ -352,6 +355,7 @@ namespace XMAT.Cli
             StatusOption,
             MethodOption,
             MatchNoneSwitch,
+            AllowLossyHarTimingsSwitch,
             CliLimits.InputOption,
             CliLimits.DataOption,
             CliLimits.RecordOption,
@@ -378,10 +382,14 @@ namespace XMAT.Cli
             MethodOption,
         };
 
-        private static readonly HashSet<string> ExportSwitches = new(StringComparer.Ordinal) { MatchNoneSwitch };
+        private static readonly HashSet<string> ExportSwitches = new(StringComparer.Ordinal)
+        {
+            MatchNoneSwitch,
+            AllowLossyHarTimingsSwitch,
+        };
 
         // The --format values, in CaptureExportFormat order.
-        private static readonly string[] FormatNames = { "xmatcap", "saz", "sanitized-saz" };
+        private static readonly string[] FormatNames = { "xmatcap", "saz", "sanitized-saz", "har", "sanitized-har" };
 
         // Options with a value that compose and replay share; --header and --remove-header may repeat.
         private static readonly string[] SendOptions =
@@ -801,8 +809,15 @@ namespace XMAT.Cli
                 return CliParseResult.UsageError(
                     command,
                     "cli.usage.invalid-value",
-                    "--out must end in .xmatcap or .saz, and --format (xmatcap, saz or sanitized-saz, which needs .saz) " +
-                        "must agree with it.");
+                    "--out must end in .xmatcap, .saz or .har, and --format must agree with it.");
+            }
+            bool allowLossyHarTimings = arguments.Options.ContainsKey(AllowLossyHarTimingsSwitch);
+            if (allowLossyHarTimings && !CaptureExportFormats.IsHar(format.Value))
+            {
+                return CliParseResult.UsageError(
+                    command,
+                    "cli.usage.invalid-value",
+                    "--allow-lossy-har-timings applies only to effective HAR output.");
             }
 
             string mode = arguments.Options.GetValueOrDefault(HostModeOption, "glob");
@@ -850,14 +865,21 @@ namespace XMAT.Cli
                 DeviceId: deviceId,
                 Limits: limits,
                 Format: format,
-                Selection: selection.Value));
+                Selection: selection.Value,
+                HarTimingPolicy: allowLossyHarTimings
+                    ? HarTimingPolicy.ZeroPlaceholder
+                    : HarTimingPolicy.PreserveOrRefuse));
         }
 
         // An ordinary format follows --out's extension; a sanitized archive is only made when asked for. A format that
         // does not agree with the extension is null, so a file never gets a misleading name.
         private static CaptureExportFormat? ExportFormat(string output, string format)
         {
-            format ??= CaptureExportFormats.HasExpectedExtension(CaptureExportFormat.Xmatcap, output) ? "xmatcap" : "saz";
+            format ??= CaptureExportFormats.HasExpectedExtension(CaptureExportFormat.Xmatcap, output)
+                ? "xmatcap"
+                : CaptureExportFormats.HasExpectedExtension(CaptureExportFormat.Har, output)
+                    ? "har"
+                    : "saz";
             int index = Array.IndexOf(FormatNames, format);
             return index >= 0 && CaptureExportFormats.HasExpectedExtension((CaptureExportFormat)index, output)
                 ? (CaptureExportFormat)index

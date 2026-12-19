@@ -34,6 +34,29 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public async Task CsvExportTreatsCorruptHarMetadataAsOpaqueText()
+        {
+            using var directory = new DirectoryFixture();
+            string path = Path.Join(directory.Path, "metadata.csv");
+            var exports = new CaptureFileExports();
+            CaptureLocalDestination prepared = await exports.PrepareDestinationAsync(path, false);
+            using var database = new SqLtDatabase();
+            database.Initialize();
+            await using var snapshot = await database.CreateQuerySessionAsync();
+            await using IQueryResult result = await snapshot.ExecuteAsync(
+                "SELECT '{not-json' AS HarMetadata",
+                new(TimeSpan.FromSeconds(10), 65536));
+
+            await exports.SaveQueryAsync(
+                result,
+                new(prepared.FolderId, prepared.FileName, QueryExportFormat.Csv),
+                65536,
+                _ => Task.CompletedTask);
+
+            Assert.Equal("\"HarMetadata\"\r\n\"{not-json\"\r\n", await File.ReadAllTextAsync(path));
+        }
+
+        [Fact]
         public async Task ChangedOverwriteTargetsAreRejectedWithoutTouchingTheNewContents()
         {
             using var directory = new DirectoryFixture();

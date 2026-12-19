@@ -8,6 +8,7 @@ using XMAT.Models;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
 using static XMAT.Tests.CaptureDeviceTestData;
 
@@ -106,7 +107,7 @@ namespace XMAT.Tests
                 {
                     Assert.ThrowsAny<OperationCanceledException>(() => Complete(
                         model.CaptureFiles.CreateArchiveAsync(source.Id, CaptureArchiveFormat.CaptureDatabase,
-                            1024 * 1024, cancellation.Token)));
+                            1024 * 1024, cancellationToken: cancellation.Token)));
                     Assert.False(model.IsCaptureDataOperationRunning);
                 }
                 finally { Finish(model.AgentAccess.DisposeAsync().AsTask()); }
@@ -216,6 +217,52 @@ namespace XMAT.Tests
                     using var reader = new StreamReader(request.Open());
                     Assert.Contains(CaptureInvestigationTestData.Secret, reader.ReadToEnd());
                     Assert.Null(model.SelectedDeviceContext);
+                }
+                finally
+                {
+                    Finish(archive.DisposeAsync().AsTask());
+                    Finish(model.AgentAccess.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void SazReceiptCountsRowsWithSyntheticHarVersions()
+        {
+            application.Run(_ =>
+            {
+                using var database = new SqLtDatabase();
+                database.Initialize();
+                IDataTable table = database.CreateTable(
+                    WebServiceCaptureMethod.TableName,
+                    WebProxyCaptureSchema.CreateFields());
+                var row = new ProxyConnectionModel(
+                    1,
+                    "200",
+                    new DateTime(2026, 12, 18, 12, 0, 0, DateTimeKind.Utc),
+                    TimeSpan.FromMilliseconds(10),
+                    "https",
+                    "example.test:443",
+                    "GET",
+                    "/",
+                    "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                    Array.Empty<byte>(),
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n",
+                    "ok"u8.ToArray(),
+                    "127.0.0.1");
+                row.SetHarMetadata(HarCaptureReader.CreateVersionAvailabilityMetadata(
+                    unknownRequestVersion: true,
+                    unknownResponseVersion: true));
+                table.AddRow(row.ToDataTableValues("device"));
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                QuerySourceDescriptor source = Complete(model.CaptureQueries.GetSourcesAsync()).Single();
+                ICaptureArchive archive = Complete(model.CaptureFiles.CreateArchiveAsync(
+                    source.Id,
+                    CaptureArchiveFormat.FiddlerSaz,
+                    1024 * 1024));
+                try
+                {
+                    Assert.Equal(1, archive.Receipt.SyntheticHttpVersionSessions);
                 }
                 finally
                 {
@@ -338,7 +385,11 @@ namespace XMAT.Tests
                     using var cancellation = new CancellationTokenSource();
                     cancellation.Cancel();
                     Assert.ThrowsAny<OperationCanceledException>(() => Finish(
-                        model.CaptureFiles.SaveDesktopAsync(source.Id, CaptureArchiveFormat.CaptureDatabase, path, cancellation.Token)));
+                        model.CaptureFiles.SaveDesktopAsync(
+                            source.Id,
+                            CaptureArchiveFormat.CaptureDatabase,
+                            path,
+                            cancellationToken: cancellation.Token)));
                     Assert.Equal("human", File.ReadAllText(path));
                     Assert.Single(Directory.GetFiles(directory.Path));
                 }

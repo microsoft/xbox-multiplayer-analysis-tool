@@ -103,6 +103,8 @@ namespace XMAT.WebServiceCapture.Models
 
         public string EgressKind => Egress.ToString();
 
+        internal string HarMetadata { get; private set; } = string.Empty;
+
         // The response's status and headers were recorded, but it has not ended yet: a streamed response still arriving.
         public bool IsResponseStreaming => !string.IsNullOrEmpty(ResponseLineAndHeaders) && !HasRecordedResponseTimestamp;
 
@@ -457,6 +459,18 @@ namespace XMAT.WebServiceCapture.Models
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(FilterRevision)));
         }
 
+        internal void SetHarMetadata(string metadata)
+        {
+            HarMetadata = metadata ?? string.Empty;
+        }
+
+        internal void SetImportedTiming(DateTime requestTime, TimeSpan duration, bool hasResponseTimestamp)
+        {
+            RequestTime = requestTime;
+            Duration = duration;
+            HasRecordedResponseTimestamp = hasResponseTimestamp;
+        }
+
         internal void SetClientProcess(ClientProcessInfo info, bool resolving = false)
         {
             ClientProcessInfo value = info ?? ClientProcessInfo.NotRecorded;
@@ -551,6 +565,7 @@ namespace XMAT.WebServiceCapture.Models
                     [WebProxyCaptureSchema.HeadersUninspectable] = (long)HeaderProvenance,
                     [WebProxyCaptureSchema.ManagedReplay] = ManagedReplay?.ToStoredValue() ?? string.Empty,
                     [WebProxyCaptureSchema.Egress] = Egress.ToStoredValue(),
+                    [WebProxyCaptureSchema.HarMetadata] = HarMetadata,
                 },
                 ClientProcess);
         }
@@ -683,6 +698,7 @@ namespace XMAT.WebServiceCapture.Models
             HeaderProvenance = WebProxyCaptureSchema.ReadHeaderProvenance(dataRecord);
             ManagedReplay = WebProxyCaptureSchema.ReadManagedReplay(dataRecord);
             Egress = WebProxyCaptureSchema.ReadEgress(dataRecord);
+            HarMetadata = WebProxyCaptureSchema.ReadHarMetadata(dataRecord);
 
             ClientProcessInfo process = ClientProcessRecordCodec.Read(dataRecord);
             if (ClientProcess.Status != ClientProcessStatus.NotRecorded && process != ClientProcess)
