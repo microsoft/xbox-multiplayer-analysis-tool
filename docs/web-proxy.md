@@ -652,6 +652,19 @@ body says that it is empty, and a body that XMAT did not keep (see
 in the **XMAT Replays** tab, and the composer's response, are shown as the HTTP stack
 delivered them: their chunked framing is never removed a second time.
 
+### HAR availability and decoded content
+
+A `.har` import is a read-only diagnostic view, not a reconstruction of wire traffic. HAR response content is already
+de-chunked and decompressed by its producer. XMAT records whether each imported body is available, present-empty,
+missing or represented only by form parameters, and whether its bytes came from UTF-8 text, HAR base64 or XMAT's
+private request-body field. The request and response panes use normalized operational heads so they do not decode a
+HAR body twice or pair decoded bytes with stale transfer/content-coding fields. Exact source claims remain only in the
+sensitive capture sidecar and do not make a request safe or authoritative to resend.
+
+An imported response with HAR status `0` has no response head or completion time. Page grouping is not shown: XMAT
+drops `pages` and `pageref` together and reports that loss. For full import/export behavior and safety limits, see
+[HAR 1.2 import and export](capture-files.md#har-12-import-and-export).
+
 ### Filter connections
 
 With **New look** on, the search box at the start of the filter row finds requests as

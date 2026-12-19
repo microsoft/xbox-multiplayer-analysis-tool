@@ -123,7 +123,8 @@ namespace XMAT.AgentAccess
                     "xmat_acknowledge_trace_recovery" or "xmat_add_device" or "xmat_remove_device" or "xmat_set_pending_proxy_port" or
                     "xmat_set_device_proxy" or "xmat_apply_proxy_port" or "xmat_save_query_result" or "xmat_save_capture" or
                     "xmat_set_upstream_gateway" or
-                    "xmat_save_script" or "xmat_load_script" or "xmat_load_capture" or "xmat_import_saz" or "xmat_import_etl" or "xmat_clear_capture" or
+                    "xmat_save_script" or "xmat_load_script" or "xmat_load_capture" or "xmat_import_saz" or
+                    "xmat_import_har" or "xmat_import_etl" or "xmat_clear_capture" or
                     "xmat_update_host_policy" or "xmat_update_preferences" or "xmat_export_diagnostics" or
                     "xmat_reveal_desktop_target" or "xmat_request_desktop_lifecycle" or "xmat_export_analysis_report" or
                     "xmat_export_autoresponder_farx" or
@@ -166,7 +167,8 @@ namespace XMAT.AgentAccess
                     "device-creation-removal", "device-configuration-inspection", "pending-proxy-port",
                     "approved-device-proxy", "approved-proxy-port-application", "approved-query-file-export",
                     "approved-source-capture-file-export", "approved-script-source-file-export",
-                    "approved-script-input-files", "approved-native-capture-loading", "approved-saz-import", "approved-etl-import",
+                    "approved-script-input-files", "approved-native-capture-loading", "approved-saz-import",
+                    "approved-har-import", "approved-etl-import",
                     "host-policy", "typed-preferences", "diagnostics-public-certificate", "explicit-desktop-navigation",
                     "approved-normal-close", "operator-elevated-restart-request", "approved-capture-clear", "read-only-view-close",
                     "snapshot-bound-raw-records-findings", "session-websocket-inspection", "completed-report-manifests-export",

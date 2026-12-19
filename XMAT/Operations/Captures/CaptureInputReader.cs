@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -106,7 +107,10 @@ namespace XMAT.Operations.Captures
                         "The analysis input exceeds the configured size limit.");
                 }
 
-                AnalysisInputKind? detectedKind = DetectInputKind(snapshot);
+                AnalysisInputKind? detectedKind = DetectInputKind(
+                    snapshot,
+                    limits.MaxInputBytes,
+                    cancellationToken);
                 if (!detectedKind.HasValue)
                 {
                     throw new CaptureInputException(
@@ -142,6 +146,26 @@ namespace XMAT.Operations.Captures
                             "notNeeded"),
                         textSource: CaptureTextSource.Literal);
                 }
+                if (detectedKind.Value == AnalysisInputKind.Har)
+                {
+                    List<IDataRecord> records = LoadHar(snapshot, limits, diagnostics, cancellationToken);
+                    return new LoadedInput(
+                        AnalysisInputKind.Har,
+                        hash,
+                        new[]
+                        {
+                            new LoadedDevice(
+                                string.Empty,
+                                records,
+                                ownsRecords: true),
+                        },
+                        inputIdentity: SqLtFileIdentity.FromHandle(snapshot.SafeFileHandle),
+                        inputPath: input.Path,
+                        storedText: new StoredTextSummary(
+                            "notApplicable",
+                            "notNeeded"),
+                        textSource: CaptureTextSource.Literal);
+                }
                 throw new CaptureInputException(
                     "analysis.input.unsupported",
                     "The analysis input format is unsupported.");
@@ -163,33 +187,115 @@ namespace XMAT.Operations.Captures
             }
         }
 
-        private static AnalysisInputKind? DetectInputKind(Stream input)
+        private static AnalysisInputKind? DetectInputKind(
+            Stream input,
+            long maximumBytes,
+            CancellationToken cancellationToken)
         {
-            var header = new byte[16];
-            input.Seek(0, SeekOrigin.Begin);
-            int count = input.Read(header, 0, header.Length);
-            input.Seek(0, SeekOrigin.Begin);
-            if (count >= 4 &&
-                header[0] == (byte)'P' &&
-                header[1] == (byte)'K' &&
-                ((header[2] == 3 && header[3] == 4) ||
-                 (header[2] == 5 && header[3] == 6) ||
-                 (header[2] == 7 && header[3] == 8)))
+            var header = new byte[64];
+            long originalPosition = input.Position;
+            try
             {
-                return AnalysisInputKind.Saz;
-            }
+                input.Seek(0, SeekOrigin.Begin);
+                cancellationToken.ThrowIfCancellationRequested();
+                int headerLimit = (int)Math.Min(header.Length, maximumBytes);
+                int count = input.Read(header, 0, headerLimit);
+                if (count >= 4 &&
+                    header[0] == (byte)'P' &&
+                    header[1] == (byte)'K' &&
+                    ((header[2] == 3 && header[3] == 4) ||
+                     (header[2] == 5 && header[3] == 6) ||
+                     (header[2] == 7 && header[3] == 8)))
+                {
+                    return AnalysisInputKind.Saz;
+                }
 
-            ReadOnlySpan<byte> sqliteHeader =
-            [
-                (byte)'S', (byte)'Q', (byte)'L', (byte)'i',
-                (byte)'t', (byte)'e', (byte)' ', (byte)'f',
-                (byte)'o', (byte)'r', (byte)'m', (byte)'a',
-                (byte)'t', (byte)' ', (byte)'3', 0,
-            ];
-            return count == sqliteHeader.Length && header.AsSpan().SequenceEqual(sqliteHeader)
-                ? AnalysisInputKind.XmatCapture
-                : null;
+                ReadOnlySpan<byte> sqliteHeader =
+                [
+                    (byte)'S', (byte)'Q', (byte)'L', (byte)'i',
+                    (byte)'t', (byte)'e', (byte)' ', (byte)'f',
+                    (byte)'o', (byte)'r', (byte)'m', (byte)'a',
+                    (byte)'t', (byte)' ', (byte)'3', 0,
+                ];
+                if (count >= sqliteHeader.Length &&
+                    header.AsSpan(0, sqliteHeader.Length).SequenceEqual(sqliteHeader))
+                {
+                    return AnalysisInputKind.XmatCapture;
+                }
+
+                input.Seek(0, SeekOrigin.Begin);
+                var prefix = new byte[3];
+                int prefixLimit = (int)Math.Min(prefix.Length, maximumBytes);
+                cancellationToken.ThrowIfCancellationRequested();
+                int prefixCount = input.Read(prefix, 0, prefixLimit);
+                long examined = prefixCount;
+                int prefixOffset = 0;
+                if (prefixCount != 0 && prefix[0] == 0xEF)
+                {
+                    if (prefixCount < 3)
+                    {
+                        if (examined >= maximumBytes)
+                        {
+                            throw DetectionLimit();
+                        }
+                        return null;
+                    }
+                    if (prefix[1] != 0xBB || prefix[2] != 0xBF)
+                    {
+                        return null;
+                    }
+                    prefixOffset = 3;
+                }
+                int detected = DetectJsonStart(prefix.AsSpan(prefixOffset, prefixCount - prefixOffset));
+                if (detected != 0)
+                {
+                    return detected > 0 ? AnalysisInputKind.Har : null;
+                }
+                var buffer = new byte[64 * 1024];
+                while (true)
+                {
+                    if (examined >= maximumBytes)
+                    {
+                        throw DetectionLimit();
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    int requested = (int)Math.Min(buffer.Length, maximumBytes - examined);
+                    int read = input.Read(buffer, 0, requested);
+                    if (read == 0)
+                    {
+                        return null;
+                    }
+                    examined += read;
+                    detected = DetectJsonStart(buffer.AsSpan(0, read));
+                    if (detected != 0)
+                    {
+                        return detected > 0 ? AnalysisInputKind.Har : null;
+                    }
+                }
+            }
+            finally
+            {
+                input.Seek(originalPosition, SeekOrigin.Begin);
+            }
         }
+
+        private static int DetectJsonStart(ReadOnlySpan<byte> buffer)
+        {
+            foreach (byte value in buffer)
+            {
+                if (value is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n')
+                {
+                    continue;
+                }
+                return value == (byte)'{' ? 1 : -1;
+            }
+            return 0;
+        }
+
+        private static CaptureInputException DetectionLimit() =>
+            new(
+                "analysis.input.limit",
+                "The analysis input exhausted its format-detection limit.");
 
         private static List<IDataRecord> LoadSaz(
             Stream input,
@@ -255,6 +361,73 @@ namespace XMAT.Operations.Captures
                     index + 1,
                     record))
                 .ToList();
+        }
+
+        private static List<IDataRecord> LoadHar(
+            Stream input,
+            AnalysisLimits limits,
+            ICollection<OperationDiagnostic> diagnostics,
+            CancellationToken cancellationToken)
+        {
+            try
+            {
+                input.Seek(0, SeekOrigin.Begin);
+                HarCaptureReadResult result = HarCaptureReader.Read(input, limits, cancellationToken);
+                if (result.PagesDropped)
+                {
+                    diagnostics.Add(new OperationDiagnostic(
+                        "analysis.input.har-pages-dropped",
+                        OperationDiagnosticSeverity.Warning,
+                        "HAR page grouping was dropped; entries remain independent."));
+                }
+                if (result.NormalizedEntries > 0)
+                {
+                    string count = result.NormalizedEntries.ToString(CultureInfo.InvariantCulture);
+                    diagnostics.Add(new OperationDiagnostic(
+                        "analysis.input.har-normalized",
+                        OperationDiagnosticSeverity.Warning,
+                        $"{count} HAR entry or entries used compatibility normalization."));
+                }
+                if (result.TimingUnavailableEntries > 0)
+                {
+                    string count = result.TimingUnavailableEntries.ToString(CultureInfo.InvariantCulture);
+                    diagnostics.Add(new OperationDiagnostic(
+                        "analysis.input.har-timing-unavailable",
+                        OperationDiagnosticSeverity.Warning,
+                        $"{count} HAR entry or entries " +
+                            "had unusable phase timings; no response completion time was inferred."));
+                }
+                if (result.SkippedWebSocketEntries > 0)
+                {
+                    string count = result.SkippedWebSocketEntries.ToString(CultureInfo.InvariantCulture);
+                    diagnostics.Add(new OperationDiagnostic(
+                        "analysis.input.har-websocket-skipped",
+                        OperationDiagnosticSeverity.Warning,
+                        $"{count} ws/wss HAR entry or entries were skipped."));
+                }
+                return result.Records
+                    .Select((record, index) => (IDataRecord)AnalyzeCaptureOperation.AnalysisDataRecord.FromProxyModel(
+                        index + 1,
+                        record))
+                    .ToList();
+            }
+            catch (HarCaptureException exception)
+            {
+                throw new CaptureInputException(
+                    exception.Failure switch
+                    {
+                        HarCaptureFailure.Limit => "analysis.input.limit",
+                        HarCaptureFailure.Unsupported => "analysis.input.unsupported",
+                        _ => "analysis.input.malformed",
+                    },
+                    exception.Failure switch
+                    {
+                        HarCaptureFailure.Limit => "The analysis input exceeds a configured safety limit.",
+                        HarCaptureFailure.Unsupported => "The HAR input uses an unsupported version or representation.",
+                        _ => "The HAR input is malformed.",
+                    },
+                    exception);
+            }
         }
 
         private LoadedInput LoadXmatCapture(

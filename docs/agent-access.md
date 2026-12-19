@@ -267,6 +267,9 @@ Exactly one read-only result statement is accepted: no writes, batches, transact
 `PRAGMA` or extension loading. Only the DAL opens SQLite. Under redaction, it builds a **fresh private
 projected database before arbitrary SQL**, so `hex()`, concatenation or aliases cannot recover omitted
 source secrets. Base64 HTTP bodies are decoded before filtering; opaque/oversized payloads are omitted.
+`HarMetadata` is always omitted, as one value, under Redacted sharing: it is the raw source entry and can contain
+headers, cookies, extensions and encoded bodies. The omission is counted and applies to query pages, detail views,
+downloads and saved projected results even when the caller has `RawDataRead`. Complete sharing retains it.
 Stable per-view pseudonyms preserve device/address filter use and original control IDs/hashes.
 
 `xmat_get_query_page` reads immutable ordinal results; `xmat_get_query_value` retrieves exact byte
@@ -506,7 +509,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Inspect the breakpoint pauses of a local test capture | `xmat_get_breakpoints` |
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
-| Open, save or import capture data | `xmat_open_capture`, `xmat_load_capture`, `xmat_save_capture`, `xmat_import_saz`, `xmat_import_etl`, `xmat_clear_capture` |
+| Open, save or import capture data | `xmat_open_capture`, `xmat_load_capture`, `xmat_save_capture`, `xmat_import_saz`, `xmat_import_har`, `xmat_import_etl`, `xmat_clear_capture` |
 | Manage devices, capture, proxy and per-capture gateway state under Full control | `xmat_add_device`, `xmat_remove_device`, `xmat_describe_devices`, `xmat_set_capture_running`, `xmat_set_device_proxy`, `xmat_set_pending_proxy_port`, `xmat_apply_proxy_port`, `xmat_get_upstream_gateway`, `xmat_set_upstream_gateway`, `xmat_list_upstream_gateway_credentials` |
 | Work with scripts under Full control | `xmat_list_scripts`, `xmat_read_script`, `xmat_update_script`, `xmat_validate_script`, `xmat_set_script_enabled`, `xmat_save_script` |
 | Recover or stop owned work | `xmat_resolve_startup_recovery`, `xmat_acknowledge_trace_recovery`, `xmat_retry_resource_cleanup`, `xmat_take_over_resource`, `xmat_stop_host` |
@@ -554,12 +557,26 @@ while active-input capacity remains, using a new path avoids superseding the old
 `overwrite` (default false). `xmat_export_query_result` plus `xmat_get_query_export_chunk` provides bounded
 MCP downloads. All rows/types/duplicate labels are retained. CSV quoting does not neutralize formulas.
 
-`xmat_save_capture` supports `CaptureDatabase`, `FiddlerSaz` and `SanitizedFiddlerSaz`; native save
-includes the entire chosen source. `xmat_save_script`, `xmat_export_diagnostics` and
-`xmat_export_analysis_report` use the shared serializers/manifests. Native/raw capture, script,
-diagnostic and report files saved locally retain original fidelity even in redacted sharing mode;
-warnings identify raw local output. An agent's other filesystem tools may read those files.
-Sanitized SAZ is the existing explicit sanitizer, still not anonymity or guaranteed privacy.
+`xmat_save_capture` supports `CaptureDatabase`, `FiddlerSaz`, `SanitizedFiddlerSaz`, `Har` and `SanitizedHar`; native
+save includes the entire chosen source. HAR defaults to preserving valid imported phase timings or refusing the export.
+`allowLossyHarTimings: true` is valid only for HAR formats, is included in the operation hash and confirmation, and
+permits explicit zero timing placeholders only where phase timings are unavailable. XMAT's elapsed total remains a
+qualified private claim, not a fabricated HAR phase. SAZ receipts count `syntheticHttpVersionSessions` when unknown HAR
+versions required marked synthetic HTTP/1.1 start lines and report reason `sourceHarVersionUnknown`. `xmat_save_script`,
+`xmat_export_diagnostics` and `xmat_export_analysis_report` use the shared serializers/manifests. `CaptureDatabase` save
+copies bounded `HarMetadata` opaquely; SAZ/HAR save validates it before interpretation. Native/raw capture, script,
+diagnostic and report files saved locally retain original fidelity even in redacted sharing mode; warnings identify raw
+local output. An agent's other filesystem tools may read those files. Sanitized SAZ/HAR uses the existing explicit
+sanitizer, still not anonymity or guaranteed privacy. Sanitized HAR drops source cookies, comments, page data and
+extension fields, and writes only sanitizer-produced body bytes.
+
+`xmat_import_har` is separate from `xmat_import_saz`. Desktop mode takes an admitted `inputId`; policy hosts take an
+absolute guarded `.har` path. Both require exact-source `CaptureImport` and exact-input `FileRead`, stage and validate
+the whole file before atomic replacement, and create/reuse only `HAR - <filename>`. HAR page grouping is dropped,
+status `0` remains an unavailable response, decoded-body availability stays explicit, and the sensitive
+`xmat-har/1` sidecar keeps body shape/representation but not duplicate payload bytes; session body storage remains
+authoritative. The sidecar is available only with Complete sharing and raw-data permission. Redacted sharing omits it
+entirely and counts the omission. Import never grants replay or network authority.
 
 Explicit overwrite binds the observed destination identity/length/hash. A newly appearing file is
 not overwritten. Single-file publication is atomic; multi-file report replacement stages outputs and
@@ -583,6 +600,7 @@ Confirmation is reserved for actual consequences:
 - Clearing a nonempty host list or changing an all-host (`*`) block/bypass rule.
 - Ownership takeover, stopping another client's capture, or recovery cleanup affecting another client's live resources.
 - Raw local capture/script/report/log output while Redacted sharing is selected; public-certificate export is not raw captured data.
+- Lossy HAR timing placeholders, even for sanitized HAR, bound to the exact source and export arguments.
 - Shutdown that loses unsaved work, disconnects other clients, overwrites files, saves raw output under Redacted, or changes console proxies.
 - Reading a local replay summary into the session with `xmat_open_replay_summary`, which shares that file's metadata: the confirmation names the exact admitted file, its size and SHA-256.
 
@@ -606,10 +624,10 @@ remain conservatively destructive. A client may impose its own tool approvals in
 
 ## Full-control actions and recovery
 
-Full control adds `xmat_add_device`, `xmat_remove_device`, capture start/stop/clear, proxy changes/port
-drafts, destructive `xmat_import_saz`/`xmat_import_etl`, script edits/activation, host lists and ordinary
-preferences. Inspect availability first and use exact revisions/hashes. Adding a device does not start
-capture, configure its proxy or enable scripts. Import-over-active-data is distinct from read-only open.
+Full control adds `xmat_add_device`, `xmat_remove_device`, capture start/stop/clear, proxy changes/port drafts,
+destructive `xmat_import_saz`/`xmat_import_har`/`xmat_import_etl`, script edits/activation, host lists and ordinary
+preferences. Inspect availability first and use exact revisions/hashes. Adding a device does not start capture,
+configure its proxy or enable scripts. Import-over-active-data is distinct from read-only open.
 Network Trace Start clears the actual selected packet scope and asks only when existing data would be lost.
 
 Script edits disable old execution; compile-only validation does not install code. Filtered source

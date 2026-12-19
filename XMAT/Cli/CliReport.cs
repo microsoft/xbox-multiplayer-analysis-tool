@@ -90,6 +90,8 @@ namespace XMAT.Cli
 
         internal CaptureSelectionSpec Selection { get; set; }
 
+        internal HarTimingPolicy HarTimingPolicy { get; set; }
+
         internal ExportCaptureResult Result { get; set; }
 
         // The block of a run whose command line was valid, before the operation runs.
@@ -99,6 +101,7 @@ namespace XMAT.Cli
             Limits = request.Limits ?? CliLimits.Default,
             DeviceId = request.DeviceId,
             Selection = request.Selection,
+            HarTimingPolicy = request.HarTimingPolicy,
         };
     }
 

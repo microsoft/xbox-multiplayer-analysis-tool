@@ -12,7 +12,9 @@ namespace XMAT.SharedInterfaces
         Guid SourceId, string FileName, string DeviceName, Guid? CaptureId, string Revision, bool ReplacesStoredRows = true);
     public sealed record CaptureImportReceipt(
         Guid SourceId, Guid CaptureId, string DeviceName, int RecordCount, bool AddedContext,
-        bool Published, bool ViewsNotified);
+        bool Published, bool ViewsNotified, bool HarPagesDropped = false,
+        int HarNormalizedEntries = 0, int HarTimingUnavailableEntries = 0,
+        int HarSkippedWebSocketEntries = 0);
 
     public interface ICaptureFileImports : IAsyncDisposable
     {
@@ -24,4 +26,5 @@ namespace XMAT.SharedInterfaces
     }
 
     public interface ICaptureEtlImports : ICaptureFileImports { }
+    public interface ICaptureHarImports : ICaptureFileImports { }
 }

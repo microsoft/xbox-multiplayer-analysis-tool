@@ -160,11 +160,13 @@ namespace XMAT.Cli
             else if (command.Name == CliCommands.Export)
             {
                 yield return string.Empty;
-                yield return "Writes the selected sessions to a new FILE; it never replaces a file or changes INPUT. The format";
-                yield return "follows FILE's extension (.xmatcap or .saz); --format sanitized-saz must be asked for. --process,";
-                yield return "--host, --status and --method select as in the capture list; each is repeatable and exclusions win.";
+                yield return "Writes selected sessions to a new FILE; it never replaces a file or changes INPUT.";
+                yield return "The format follows .xmatcap, .saz or .har; sanitized formats must be asked for.";
+                yield return "--process, --host, --status and --method select as in the capture list;";
+                yield return "each is repeatable and exclusions win.";
                 yield return "An empty --status=, --method= or (with --host-mode exact) --host= selects sessions without one.";
                 yield return "--match-none selects nothing, so the JSON shows the counts without writing FILE.";
+                yield return "--allow-lossy-har-timings permits marked zero phase placeholders only for HAR output.";
                 yield return "Only your Windows account can open FILE; where that cannot be ensured, nothing is written (exit 6).";
             }
             else if (command.Name == CliCommands.AutoResponder)

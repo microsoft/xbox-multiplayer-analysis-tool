@@ -103,10 +103,12 @@ namespace XMAT.AgentAccess
                     continue;
                 var name = column.Name;
                 var value = values[index];
-                if (http && name == WebProxyCaptureSchema.ResponseTrailers)
+                if (http &&
+                    (name == WebProxyCaptureSchema.ResponseTrailers ||
+                        name == WebProxyCaptureSchema.HarMetadata))
                 {
                     output[index] = value == null ? null : string.Empty;
-                    if (value is string trailers && trailers.Length > 0)
+                    if (value is string omitted && omitted.Length > 0)
                         OmittedValues++;
                     continue;
                 }

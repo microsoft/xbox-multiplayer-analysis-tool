@@ -297,8 +297,13 @@ namespace XMAT.ApplicationServices
             return ValidatePath(directory, destination.FileName, extension, protectedFiles);
         }
 
-        private static string CaptureExtension(CaptureArchiveFormat format) =>
-            format == CaptureArchiveFormat.CaptureDatabase ? ".xmatcap" : ".saz";
+        private static string CaptureExtension(CaptureArchiveFormat format) => format switch
+        {
+            CaptureArchiveFormat.CaptureDatabase => ".xmatcap",
+            CaptureArchiveFormat.FiddlerSaz or CaptureArchiveFormat.SanitizedFiddlerSaz => ".saz",
+            CaptureArchiveFormat.Har or CaptureArchiveFormat.SanitizedHar => ".har",
+            _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath),
+        };
 
         private static string ValidatePath(
             WindowsExportFolder directory, string fileName, string extension, IReadOnlyList<string> protectedFiles)

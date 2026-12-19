@@ -212,7 +212,8 @@ namespace XMAT.Operations.Export
             ProcessFilter process,
             string deviceId,
             bool isLive,
-            CancellationToken cancellationToken)
+            CancellationToken cancellationToken,
+            CaptureExportFormat? format = null)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (sessions.Any(session =>
@@ -290,7 +291,10 @@ namespace XMAT.Operations.Export
                 }
                 overall.Selected++;
                 device.Selected++;
-                if (isLive && !session.IsComplete)
+                bool harUnavailableForSaz =
+                    (format is CaptureExportFormat.Saz or CaptureExportFormat.SanitizedSaz) &&
+                    session.HasHarUnavailableResponseForExport();
+                if (!session.IsComplete && (isLive || harUnavailableForSaz))
                 {
                     overall.SkippedIncomplete++;
                     device.SkippedIncomplete++;

@@ -24,18 +24,26 @@ namespace XMAT.ApplicationServices
         private readonly NetworkTracePacketsCollection _packets;
         internal int Count => _web?.Connections.Count ?? _packets.Count;
         internal XMAT.Operations.Captures.NetworkShapingMetadata Shaping => _web?.Shaping;
+        internal bool HarPagesDropped => _web?.HarPagesDropped == true;
+        internal int HarNormalizedEntries => _web?.HarNormalizedEntries ?? 0;
+        internal int HarTimingUnavailableEntries => _web?.HarTimingUnavailableEntries ?? 0;
+        internal int HarSkippedWebSocketEntries => _web?.HarSkippedWebSocketEntries ?? 0;
         private PreparedCaptureImport(WebServiceDeviceCaptureController.ImportedCaptures web) { _web = web; }
         private PreparedCaptureImport(NetworkTraceEventStage stage, NetworkTracePacketsCollection packets)
         { _stage = stage; _packets = packets; }
 
         internal static Task<PreparedCaptureImport> PrepareAsync(
             string path, CaptureType type, string deviceName, WebServiceDeviceCaptureController controller,
-            long maximumBytes, Func<string, Action<string>, CancellationToken, Task> readEtl, CancellationToken cancellationToken) =>
+            long maximumBytes, Func<string, Action<string>, CancellationToken, Task> readEtl,
+            CancellationToken cancellationToken, bool har = false) =>
             Task.Run(async () =>
             {
                 if (type == CaptureType.WebProxy)
-                    return new PreparedCaptureImport(WebServiceCaptureMethod.PrepareFiddlerImport(
-                        path, controller, maximumBytes, cancellationToken));
+                    return new PreparedCaptureImport(har
+                        ? WebServiceCaptureMethod.PrepareHarImport(
+                            path, controller, maximumBytes, cancellationToken)
+                        : WebServiceCaptureMethod.PrepareFiddlerImport(
+                            path, controller, maximumBytes, cancellationToken));
                 var stage = new NetworkTraceEventStage(maximumBytes, cancellationToken);
                 try
                 {

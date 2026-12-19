@@ -23,24 +23,51 @@ namespace XMAT.Tests.HeadlessParity
                 .Where(capability => capability.Operation == Operation)
                 .ToArray();
             string[] named = export
-                .SelectMany(capability => capability.CliRoute.Split(new[] { ' ', '[', ']' }, StringSplitOptions.RemoveEmptyEntries))
+                .SelectMany(capability => capability.CliRoute.Split(
+                    new[] { ' ', '[', ']' },
+                    StringSplitOptions.RemoveEmptyEntries))
                 .Where(token => token.StartsWith("--", StringComparison.Ordinal))
                 .Distinct(StringComparer.Ordinal)
                 .OrderBy(option => option, StringComparer.Ordinal)
                 .ToArray();
 
             Assert.Equal(
-                new[] { "capture-file.export-saz", "capture-file.export-xmatcap", "capture-file.sanitize" },
+                new[]
+                {
+                    "capture-file.export-har",
+                    "capture-file.export-saz",
+                    "capture-file.export-xmatcap",
+                    "capture-file.sanitize",
+                    "capture-file.sanitize-har",
+                },
                 export.Select(capability => capability.Id));
-            Assert.Equal(CliCommandLine.ExportOptionNames.OrderBy(option => option, StringComparer.Ordinal), named);
-            Assert.Equal("S10", export[1].Slice);
-            Assert.Contains("--format sanitized-saz", export[2].CliRoute, StringComparison.Ordinal);
+            Assert.Equal(
+                CliCommandLine.ExportOptionNames.OrderBy(option => option, StringComparer.Ordinal),
+                named);
+            Assert.Equal("S10", export.Single(item => item.Id == "capture-file.export-xmatcap").Slice);
+            Assert.Equal(
+                new[] { "capture-file.export-har", "capture-file.sanitize-har" },
+                export.Where(item => item.Slice == "S15").Select(item => item.Id));
+            Assert.Contains(
+                "--format sanitized-saz",
+                export.Single(item => item.Id == "capture-file.sanitize").CliRoute,
+                StringComparison.Ordinal);
+            Assert.Contains(
+                "--format sanitized-har",
+                export.Single(item => item.Id == "capture-file.sanitize-har").CliRoute,
+                StringComparison.Ordinal);
             foreach (Capability capability in export)
             {
-                string fileCommand = capability.Id == "capture-file.sanitize" ? "ExportSanitized" : "Export";
+                string fileCommand = capability.Id is "capture-file.sanitize" or "capture-file.sanitize-har"
+                    ? "ExportSanitized"
+                    : "Export";
                 Assert.Contains(CapabilityKeys.Command("XMAT.AppCommands." + fileCommand), capability.GuiEntryPoints);
-                Assert.Contains(CapabilityKeys.Command(ProxyCommands + "ExportSelectedSessions"), capability.GuiEntryPoints);
-                Assert.Contains(CapabilityKeys.Command(ProxyCommands + "ExportVisibleSessions"), capability.GuiEntryPoints);
+                Assert.Contains(
+                    CapabilityKeys.Command(ProxyCommands + "ExportSelectedSessions"),
+                    capability.GuiEntryPoints);
+                Assert.Contains(
+                    CapabilityKeys.Command(ProxyCommands + "ExportVisibleSessions"),
+                    capability.GuiEntryPoints);
             }
         }
 

@@ -739,6 +739,7 @@ namespace XMAT.WebServiceCapture
                             ? model.HasRecordedResponseTimestamp
                             : !string.IsNullOrEmpty(
                                 record.Str(WebServiceCaptureMethod.FieldKey_ResponseTimestamp));
+                        var harReference = new HarCaptureReader.MetadataReference(model.HarMetadata);
                         var session = new CaptureExportSession(
                             key,
                             ordinalDeviceId,
@@ -750,11 +751,12 @@ namespace XMAT.WebServiceCapture
                             responseHeaders,
                             responseTimestamp,
                             version,
-                            model.HeaderProvenance);
+                            model.HeaderProvenance,
+                            HarMetadata: harReference);
                         sessions.Add(session);
                         frozen.Add(
                             key,
-                            new FrozenExportRow(model.RecordRowId, version, process, model));
+                            new FrozenExportRow(model.RecordRowId, version, process, model, harReference));
                     }
                 }
             }
@@ -818,7 +820,12 @@ namespace XMAT.WebServiceCapture
                             break;
                         }
                         consumed.Add(key);
-                        result.Add(new RawExportRow(key, expected.RowId, expected.PayloadVersion, values));
+                        result.Add(new RawExportRow(
+                            key,
+                            expected.RowId,
+                            expected.PayloadVersion,
+                            values,
+                            expected.HarMetadata));
                         batchBytes += rowBytes;
                         index++;
                         if (rowBytes > 8 * 1024 * 1024)
@@ -873,7 +880,8 @@ namespace XMAT.WebServiceCapture
             long RowId,
             long PayloadVersion,
             ClientProcessInfo Process,
-            ProxyConnectionModel Model);
+            ProxyConnectionModel Model,
+            HarCaptureReader.MetadataReference HarMetadata);
 
         private readonly record struct DeleteCandidate(CaptureRowKey Key, long RowId);
 
@@ -1612,13 +1620,23 @@ namespace XMAT.WebServiceCapture
             ProxyConnectionsCollection Connections, ObservableCollection<CheckedListItem> HostFilters,
             ObservableCollection<CheckedListItem> StatusFilters, ObservableCollection<CheckedListItem> MethodFilters,
             int SkippedIncompleteFrames = 0, int SkippedMalformedHeaderLines = 0,
-            ImportedCaptureSource? Source = null, NetworkShapingMetadata Shaping = null);
+            ImportedCaptureSource? Source = null, NetworkShapingMetadata Shaping = null,
+            bool HarPagesDropped = false, int HarNormalizedEntries = 0,
+            int HarTimingUnavailableEntries = 0, int HarSkippedWebSocketEntries = 0);
 
         internal bool LastImportSkippedData { get; private set; }
+        internal bool LastImportHarPagesDropped { get; private set; }
+        internal int LastImportHarNormalizedEntries { get; private set; }
+        internal int LastImportHarTimingUnavailableEntries { get; private set; }
+        internal int LastImportHarSkippedWebSocketEntries { get; private set; }
 
         internal void ApplyImportedCaptures(ImportedCaptures captures, IDataTable table, bool clearMessages = false)
         {
             LastImportSkippedData = captures.SkippedIncompleteFrames > 0 || captures.SkippedMalformedHeaderLines > 0;
+            LastImportHarPagesDropped = captures.HarPagesDropped;
+            LastImportHarNormalizedEntries = captures.HarNormalizedEntries;
+            LastImportHarTimingUnavailableEntries = captures.HarTimingUnavailableEntries;
+            LastImportHarSkippedWebSocketEntries = captures.HarSkippedWebSocketEntries;
             PrepareForActiveCaptureData();
             _dataTable = table;
             ProxyConnections = captures.Connections;

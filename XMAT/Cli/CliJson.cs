@@ -849,6 +849,14 @@ namespace XMAT.Cli
             CaptureSelectionSpec selection = export.Selection;
             writer.WriteStartObject("export");
             writer.WriteString("format", export.Format is { } format ? CliCommandLine.FormatName(format) : null);
+            if (export.Format is { } effective && CaptureExportFormats.IsHar(effective))
+            {
+                writer.WriteString(
+                    "harTimingPolicy",
+                    export.HarTimingPolicy == HarTimingPolicy.ZeroPlaceholder
+                        ? "zeroPlaceholder"
+                        : "preserveOrRefuse");
+            }
             writer.WriteStartObject("input");
             writer.WriteString("kind", result?.InputKind);
             writer.WriteString("sha256", result?.InputSha256);
@@ -867,6 +875,20 @@ namespace XMAT.Cli
             writer.WriteEndObject();
             writer.WritePropertyName("processFilter");
             ProcessScopeJson.Write(writer, selection?.Process, result?.ProcessScope);
+            if (result == null)
+            {
+                writer.WriteNull("syntheticHttpVersionSessions");
+                writer.WriteNull("syntheticHttpVersionReason");
+            }
+            else
+            {
+                writer.WriteNumber(
+                    "syntheticHttpVersionSessions",
+                    result.SyntheticHttpVersionSessions);
+                writer.WriteString(
+                    "syntheticHttpVersionReason",
+                    result.SyntheticHttpVersionSessions == 0 ? null : "sourceHarVersionUnknown");
+            }
             if (result?.Counts == null)
             {
                 writer.WriteNull("counts");
@@ -891,13 +913,32 @@ namespace XMAT.Cli
             }
 
             writer.WriteEndArray();
-            if (export.Format == CaptureExportFormat.SanitizedSaz && result?.Sanitization is { } sanitization)
+            if (export.Format is { } outputFormat &&
+                CaptureExportFormats.IsSanitized(outputFormat) &&
+                result?.Sanitization is { } sanitization)
             {
                 writer.WriteStartObject("sanitization");
                 writer.WriteNumber("redactedValues", sanitization.RedactedValues);
                 writer.WriteNumber("omittedBodies", sanitization.OmittedBodies);
                 writer.WriteNumber("omittedHeaders", sanitization.OmittedHeaders);
                 writer.WriteNumber("unknownHeaderProvenanceSessions", sanitization.UnknownHeaderProvenanceSessions);
+                writer.WriteEndObject();
+            }
+            if (export.Format is { } harFormat && CaptureExportFormats.IsHar(harFormat))
+            {
+                writer.WriteStartObject("har");
+                if (result == null)
+                {
+                    writer.WriteNull("timingCompatibilitySessions");
+                    writer.WriteNull("privateRequestBodies");
+                }
+                else
+                {
+                    writer.WriteNumber(
+                        "timingCompatibilitySessions",
+                        result.HarTimingCompatibilitySessions);
+                    writer.WriteNumber("privateRequestBodies", result.HarPrivateRequestBodies);
+                }
                 writer.WriteEndObject();
             }
 

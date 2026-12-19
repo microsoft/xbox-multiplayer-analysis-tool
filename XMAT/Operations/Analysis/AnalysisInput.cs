@@ -12,6 +12,7 @@ namespace XMAT.Operations.Analysis
     internal enum AnalysisInputKind
     {
         Saz,
+        Har,
         XmatCapture,
         Records,
     }

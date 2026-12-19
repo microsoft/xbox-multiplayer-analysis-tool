@@ -124,6 +124,28 @@ namespace XMAT.Tests.Operations.Export
             Assert.True(analysis.Value.Summary.TotalCalls > 0);
         }
 
+        [Fact]
+        public async Task Execute_OlderCaptureWithoutHarMetadataOpensAndExportsWithEmptyMetadata()
+        {
+            using var directory = new ExportTestDirectory();
+            string source = SyntheticCaptures.WriteXmatcap(
+                directory.Root,
+                "older.xmatcap",
+                new SyntheticXmatcapOptions(RequestsPerDevice: 1));
+            string output = directory.PathOf("older-copy.xmatcap");
+
+            OperationResult<ExportCaptureResult> export = await ExportFileAsync(
+                source,
+                CaptureExportFormat.Xmatcap,
+                output);
+
+            Assert.Equal(OperationOutcome.Succeeded, export.Outcome);
+            using var capture = new SqLtReadonlyDatabase(output);
+            IDataRecord row = Assert.Single(
+                capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+            Assert.Equal(string.Empty, WebProxyCaptureSchema.ReadHarMetadata(row));
+        }
+
         // xmat export reads XMAT's SAZ flags for a streamed response's trailers and truncated capture, and keeps both in the
         // optional columns of an XMATCAP.
         [Fact]

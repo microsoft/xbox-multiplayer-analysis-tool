@@ -133,6 +133,28 @@ namespace XMAT.Tests
         }
 
         [Fact]
+        public void MissingImportFileIsUnavailableRatherThanMalformed()
+        {
+            application.Run(_ =>
+            {
+                using var setup = new CaptureDeviceTestData();
+                using var directory = new CaptureFileExportTests.DirectoryFixture();
+                string path = Path.Join(directory.Path, "missing.saz");
+                try
+                {
+                    CaptureFileException error = Assert.Throws<CaptureFileException>(() =>
+                        Complete(setup.Model.CaptureSazImports.ImportDesktopAsync(path)));
+
+                    Assert.Equal(CaptureFileFailure.Unavailable, error.Failure);
+                }
+                finally
+                {
+                    Finish(setup.Model.CaptureSazImports.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
         public void CancellationAfterTheLastRowStillRollsBackTheWholeTransaction()
         {
             using var database = CaptureInvestigationTestData.WebDatabase();

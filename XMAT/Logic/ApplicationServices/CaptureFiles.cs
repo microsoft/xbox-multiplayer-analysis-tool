@@ -8,6 +8,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.Operations.Export;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -17,9 +18,18 @@ namespace XMAT.ApplicationServices
     internal sealed class CaptureFiles(CaptureQueries sources) : ICaptureFiles
     {
         public async Task SaveDesktopAsync(
-            Guid sourceId, CaptureArchiveFormat format, string path, CancellationToken cancellationToken = default)
+            Guid sourceId,
+            CaptureArchiveFormat format,
+            string path,
+            bool allowLossyHarTimings = false,
+            CancellationToken cancellationToken = default)
         {
-            await using var archive = await CreateArchiveAsync(sourceId, format, long.MaxValue, cancellationToken);
+            await using var archive = await CreateArchiveAsync(
+                sourceId,
+                format,
+                long.MaxValue,
+                allowLossyHarTimings,
+                cancellationToken);
             var temporary = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path)), $".xmat-{Guid.NewGuid():N}.tmp");
             try
             {
@@ -46,7 +56,10 @@ namespace XMAT.ApplicationServices
 
         public Task<ICaptureArchive> CreateArchiveAsync(
             Guid sourceId, CaptureArchiveFormat format, long maximumBytes,
-            CancellationToken cancellationToken = default) => format == CaptureArchiveFormat.CaptureDatabase
+            bool allowLossyHarTimings = false, CancellationToken cancellationToken = default)
+        {
+            DemandHarTimingPolicy(format, allowLossyHarTimings);
+            return format == CaptureArchiveFormat.CaptureDatabase
                 ? sources.ReadSourceAsync<ICaptureArchive>(sourceId, database =>
                     StageAsync(sourceId, format, null, maximumBytes, path =>
                     {
@@ -58,16 +71,30 @@ namespace XMAT.ApplicationServices
                         {
                             throw new QueryException(QueryError.ResultLimit, "The capture archive exceeds the approved output limit.");
                         }
-                        return null;
+                        return new ArchiveWriteSummary();
                     }, cancellationToken), cancellationToken)
-                : CreateSazArchiveAsync(sourceId, format, null, maximumBytes, cancellationToken);
+                : CreateWebArchiveAsync(
+                    sourceId,
+                    format,
+                    null,
+                    maximumBytes,
+                    allowLossyHarTimings,
+                    cancellationToken);
+        }
 
-        public Task<ICaptureArchive> CreateSazArchiveAsync(
+        public Task<ICaptureArchive> CreateWebArchiveAsync(
             Guid sourceId, CaptureArchiveFormat format, string deviceName, long maximumBytes,
-            CancellationToken cancellationToken = default) =>
-            sources.ReadSourceAsync<ICaptureArchive>(sourceId, database =>
+            bool allowLossyHarTimings = false,
+            CancellationToken cancellationToken = default)
+        {
+            DemandHarTimingPolicy(format, allowLossyHarTimings);
+            return sources.ReadSourceAsync<ICaptureArchive>(sourceId, database =>
             {
-                if (format is not (CaptureArchiveFormat.FiddlerSaz or CaptureArchiveFormat.SanitizedFiddlerSaz) ||
+                if (format is not (
+                        CaptureArchiveFormat.FiddlerSaz or
+                        CaptureArchiveFormat.SanitizedFiddlerSaz or
+                        CaptureArchiveFormat.Har or
+                        CaptureArchiveFormat.SanitizedHar) ||
                     deviceName != null && (string.IsNullOrWhiteSpace(deviceName) || deviceName.Length > 255))
                     throw new CaptureFileException(CaptureFileFailure.InvalidPath);
                 var dataset = database switch
@@ -76,7 +103,8 @@ namespace XMAT.ApplicationServices
                     IReadonlyDatabase loaded => loaded.TableByName(WebServiceCaptureMethod.TableName)?.Dataset,
                     _ => null
                 } ?? throw new CaptureFileException(CaptureFileFailure.Unavailable);
-                var sanitized = format == CaptureArchiveFormat.SanitizedFiddlerSaz;
+                bool sanitized =
+                    format is CaptureArchiveFormat.SanitizedFiddlerSaz or CaptureArchiveFormat.SanitizedHar;
                 if (sanitized && CaptureTextSource.Of(dataset).Semantics != CaptureTextSemantics.Literal)
                     throw new CaptureFileException(CaptureFileFailure.InvalidCapture);
                 if (dataset is not IRawCaptureDataset rawDataset)
@@ -98,34 +126,106 @@ namespace XMAT.ApplicationServices
                     : [];
                 return StageAsync(sourceId, format, deviceName, maximumBytes, path =>
                 {
-                    using var writer = ExportCaptureSessionsOperation.CreateSazWriter(path, sanitized, expectedRows: 1, deviceRows);
+                    CaptureExportFormat exportFormat = format switch
+                    {
+                        CaptureArchiveFormat.FiddlerSaz => CaptureExportFormat.Saz,
+                        CaptureArchiveFormat.SanitizedFiddlerSaz => CaptureExportFormat.SanitizedSaz,
+                        CaptureArchiveFormat.Har => CaptureExportFormat.Har,
+                        CaptureArchiveFormat.SanitizedHar => CaptureExportFormat.SanitizedHar,
+                        _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath),
+                    };
+                    using ICaptureExportWriter writer = CaptureExportFormats.IsHar(exportFormat)
+                        ? ExportCaptureSessionsOperation.CreateHarWriter(
+                            path,
+                            exportFormat,
+                            allowLossyHarTimings
+                                ? HarTimingPolicy.ZeroPlaceholder
+                                : HarTimingPolicy.PreserveOrRefuse)
+                        : ExportCaptureSessionsOperation.CreateSazWriter(
+                            path,
+                            sanitized,
+                            expectedRows: 1,
+                            deviceRows);
                     var records = deviceName == null ? dataset.DataRecords : dataset.DataRecordsWhen(
                         new FieldValue<string>(WebServiceCaptureMethod.FieldKey_DeviceName, deviceName));
                     foreach (var record in records)
                     {
                         cancellationToken.ThrowIfCancellationRequested();
+                        HarCaptureReader.MetadataFacts harFacts;
+                        var harReference = new HarCaptureReader.MetadataReference(
+                            WebProxyCaptureSchema.ReadHarMetadata(record));
+                        try
+                        {
+                            harFacts = harReference.GetFacts();
+                        }
+                        catch (HarCaptureException exception)
+                        {
+                            if (exception.Failure == HarCaptureFailure.Limit)
+                            {
+                                throw new QueryException(
+                                    QueryError.ResultLimit,
+                                    "Stored HAR metadata exceeds the approved data limit.");
+                            }
+                            throw new CaptureFileException(CaptureFileFailure.InvalidCapture);
+                        }
+                        if (exportFormat is CaptureExportFormat.Saz or CaptureExportFormat.SanitizedSaz &&
+                            harFacts.HasUnavailableResponse)
+                        {
+                            continue;
+                        }
                         writer.Write(new RawExportRow(default, record.RowId, 0,
-                            CaptureRawValues.Read(record, rawDataset.Columns)), cancellationToken);
+                            CaptureRawValues.Read(record, rawDataset.Columns), harReference), cancellationToken);
                     }
-                    var summary = writer.Complete(cancellationToken).Sanitization;
-                    return summary == null ? null : new CaptureSanitization(summary.Sessions, summary.RedactedValues,
-                        summary.OmittedBodies, summary.OmittedHeaders, summary.WorkBudgetOmissions);
+                    ExportWriteSummary written = writer.Complete(cancellationToken);
+                    SanitizedExportSummary summary = written.Sanitization;
+                    CaptureSanitization sanitization = summary == null
+                        ? null
+                        : new CaptureSanitization(
+                            summary.Sessions,
+                            summary.RedactedValues,
+                            summary.OmittedBodies,
+                            summary.OmittedHeaders,
+                            summary.WorkBudgetOmissions);
+                    return new ArchiveWriteSummary(
+                        sanitization,
+                        written.HarTimingCompatibilitySessions,
+                        written.HarPrivateRequestBodies,
+                        written.SyntheticHttpVersionSessions);
                 }, cancellationToken);
             }, cancellationToken);
+        }
+
+        public Task<ICaptureArchive> CreateSazArchiveAsync(
+            Guid sourceId, CaptureArchiveFormat format, string deviceName, long maximumBytes,
+            CancellationToken cancellationToken = default) =>
+            CreateWebArchiveAsync(
+                sourceId,
+                format,
+                deviceName,
+                maximumBytes,
+                allowLossyHarTimings: false,
+                cancellationToken: cancellationToken);
 
         private static async Task<ICaptureArchive> StageAsync(
             Guid sourceId, CaptureArchiveFormat format, string deviceName, long maximumBytes,
-            Func<string, CaptureSanitization> serialize, CancellationToken cancellationToken)
+            Func<string, ArchiveWriteSummary> serialize, CancellationToken cancellationToken)
         {
             if (!Enum.IsDefined(format) || maximumBytes <= 0)
                 throw new CaptureFileException(CaptureFileFailure.InvalidPath);
             var directory = Path.Combine(Path.GetTempPath(), $"XMAT.CaptureExport.{Guid.NewGuid():N}");
-            var path = Path.Combine(directory, format == CaptureArchiveFormat.CaptureDatabase ? "capture.xmatcap" : "capture.saz");
+            string extension = format switch
+            {
+                CaptureArchiveFormat.CaptureDatabase => ".xmatcap",
+                CaptureArchiveFormat.FiddlerSaz or CaptureArchiveFormat.SanitizedFiddlerSaz => ".saz",
+                CaptureArchiveFormat.Har or CaptureArchiveFormat.SanitizedHar => ".har",
+                _ => throw new CaptureFileException(CaptureFileFailure.InvalidPath),
+            };
+            var path = Path.Join(directory, "capture" + extension);
             var published = false;
             try
             {
                 var capturedAt = DateTimeOffset.UtcNow;
-                var summary = await Task.Run(() =>
+                ArchiveWriteSummary summary = await Task.Run(() =>
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     Directory.CreateDirectory(directory);
@@ -136,7 +236,16 @@ namespace XMAT.ApplicationServices
                 var length = new FileInfo(path).Length;
                 if (length > maximumBytes)
                     throw new QueryException(QueryError.ResultLimit, "The capture archive exceeds the approved output limit.");
-                var archive = new Archive(directory, path, new(sourceId, format, capturedAt, length, deviceName, summary));
+                var archive = new Archive(directory, path, new(
+                    sourceId,
+                    format,
+                    capturedAt,
+                    length,
+                    deviceName,
+                    summary.Sanitization,
+                    summary.HarTimingCompatibilitySessions,
+                    summary.HarPrivateRequestBodies,
+                    summary.SyntheticHttpVersionSessions));
                 published = true;
                 return archive;
             }
@@ -148,6 +257,21 @@ namespace XMAT.ApplicationServices
                         if (Directory.Exists(directory))
                             Directory.Delete(directory, recursive: true);
                     }, CancellationToken.None);
+            }
+        }
+
+        private sealed record ArchiveWriteSummary(
+            CaptureSanitization Sanitization = null,
+            int HarTimingCompatibilitySessions = 0,
+            int HarPrivateRequestBodies = 0,
+            int SyntheticHttpVersionSessions = 0);
+
+        private static void DemandHarTimingPolicy(CaptureArchiveFormat format, bool allowLossyHarTimings)
+        {
+            if (allowLossyHarTimings &&
+                format is not (CaptureArchiveFormat.Har or CaptureArchiveFormat.SanitizedHar))
+            {
+                throw new CaptureFileException(CaptureFileFailure.InvalidPath);
             }
         }
 

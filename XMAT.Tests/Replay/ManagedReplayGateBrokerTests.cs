@@ -329,6 +329,7 @@ namespace XMAT.Tests.Replay
             foreach (IDataRecord row in rows)
             {
                 Dictionary<string, object> stored = SazArchive.Values(new ProxyConnectionModel(row));
+                stored.TryAdd(WebProxyCaptureSchema.HarMetadata, string.Empty);
                 object[] values = WebProxyCaptureSchema.Fields.Select(field => stored[field.Name]).ToArray();
                 foreach (object value in projection.Project(table, values, CancellationToken.None))
                 {

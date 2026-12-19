@@ -152,6 +152,7 @@ namespace XMAT.Tests.Operations.Export
                 ["HeadersUninspectable"] = 0L,
                 [WebProxyCaptureSchema.ManagedReplay] = string.Empty,
                 [WebProxyCaptureSchema.Egress] = string.Empty,
+                [WebProxyCaptureSchema.HarMetadata] = string.Empty,
             };
         }
 

@@ -726,6 +726,7 @@ namespace XMAT.Operations.Analysis
             return kind switch
             {
                 AnalysisInputKind.Saz => "saz",
+                AnalysisInputKind.Har => "har",
                 AnalysisInputKind.XmatCapture => "xmatcap",
                 AnalysisInputKind.Records => "records",
                 _ => throw new InvalidOperationException(),
@@ -1058,6 +1059,7 @@ namespace XMAT.Operations.Analysis
                     [WebProxyCaptureSchema.HeadersUninspectable] = (long)model.HeaderProvenance,
                     [WebProxyCaptureSchema.ManagedReplay] = model.ManagedReplay?.ToStoredValue() ?? string.Empty,
                     [WebProxyCaptureSchema.Egress] = model.Egress.ToStoredValue(),
+                    [WebProxyCaptureSchema.HarMetadata] = model.HarMetadata,
                 };
                 foreach (IFieldValue field in ClientProcessRecordCodec.ToFields(model.ClientProcess))
                 {

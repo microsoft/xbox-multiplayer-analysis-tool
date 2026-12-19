@@ -193,6 +193,7 @@ namespace XMAT.Tests
         [InlineData("ResponseIntervention INTEGER")]
         [InlineData("HeadersUninspectable TEXT")]
         [InlineData("HeadersUninspectable")]
+        [InlineData("HarMetadata INTEGER")]
         public void Preflight_RejectsMistypedKnownOptionalResponseAndHeaderColumns(string wrongDeclaration)
         {
             using var directory = new TestDirectory();

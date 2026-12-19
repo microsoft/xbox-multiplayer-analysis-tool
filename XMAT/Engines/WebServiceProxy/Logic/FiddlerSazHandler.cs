@@ -85,6 +85,8 @@ namespace XMAT.WebServiceCapture
         // Invalid or conflicting values mean no hop.
         private const string ManagedReplayFlag = "x-xmat-managed-replay";
         private const string EgressFlag = "x-xmat-egress";
+        private const string HarRequestVersionUnknownFlag = "x-xmat-har-request-version-unknown";
+        private const string HarResponseVersionUnknownFlag = "x-xmat-har-response-version-unknown";
 
         // "utf-8" when the export wrote that message's start line and headers as UTF-8 because Latin-1 can't hold one of
         // their characters; without the flag they are Latin-1. The flags describe the archive's bytes, which an XMAT import
@@ -372,6 +374,8 @@ namespace XMAT.WebServiceCapture
             var egressFlags = new List<string>();
             string exactHost = null;
             string exactPort = null;
+            var harRequestVersionUnknown = false;
+            var harResponseVersionUnknown = false;
             if (metadataText != null)
             {
                 // Metadata that couldn't be read as XML above fails the frame here.
@@ -498,6 +502,10 @@ namespace XMAT.WebServiceCapture
                 call = string.IsNullOrEmpty(exactPath) ? call : exactPath;
                 string exactClientIp = xmatFlags.GetValueOrDefault(ClientIpFlag);
                 clientIP = string.IsNullOrEmpty(exactClientIp) ? clientIP : exactClientIp;
+                harRequestVersionUnknown =
+                    xmatFlags.GetValueOrDefault(HarRequestVersionUnknownFlag) == "1";
+                harResponseVersionUnknown =
+                    xmatFlags.GetValueOrDefault(HarResponseVersionUnknownFlag) == "1";
                 if (TryReadPositive(xmatFlags.GetValueOrDefault(ResponseBodyTruncatedAtFlag), out long truncatedAt))
                 {
                     responseBodyTruncatedAt = truncatedAt;
@@ -544,6 +552,12 @@ namespace XMAT.WebServiceCapture
                 ReadHeaderProvenance(provenanceFlags)));
             model.SetManagedReplay(ReadManagedReplay(managedReplayFlags));
             model.SetEgress(ReadEgress(egressFlags));
+            if (harRequestVersionUnknown || harResponseVersionUnknown)
+            {
+                model.SetHarMetadata(HarCaptureReader.CreateVersionAvailabilityMetadata(
+                    harRequestVersionUnknown,
+                    harResponseVersionUnknown));
+            }
 
             return model;
         }
@@ -1462,6 +1476,7 @@ namespace XMAT.WebServiceCapture
             private readonly string _frameFormat;
             private SazSanitizer _sanitizer;
             private long _rows;
+            private int _syntheticHttpVersionSessions;
             private readonly Func<RawExportRow, NetworkShapingMetadata> _shaping;
             private readonly HashSet<NetworkShapingMetadata> _recordedShaping = new();
 
@@ -1498,6 +1513,8 @@ namespace XMAT.WebServiceCapture
                 bool started = TryReadTimestamp(requested, out DateTime start);
                 bool ended = TryReadTimestamp(responded, out DateTime end);
                 string scheme = Text(values, WebServiceCaptureMethod.FieldKey_RequestScheme);
+                HarCaptureReader.MetadataFacts harFacts = row.HarMetadata?.GetFacts() ??
+                    HarCaptureReader.ReadMetadataFacts(Text(values, WebProxyCaptureSchema.HarMetadata));
 
                 var metadata = new FiddlerMetaData(row.RowId)
                 {
@@ -1526,6 +1543,18 @@ namespace XMAT.WebServiceCapture
                 // Managed replay provenance contains no route secret.
                 metadata.SetExact(ManagedReplayFlag, WebProxyCaptureSchema.ManagedReplayOf(values)?.ToStoredValue());
                 metadata.SetExact(EgressFlag, WebProxyCaptureSchema.EgressOf(values).ToStoredValue());
+                if (harFacts.HasUnknownRequestVersion)
+                {
+                    metadata.SessionFlags[HarRequestVersionUnknownFlag] = "1";
+                }
+                if (harFacts.HasUnknownResponseVersion)
+                {
+                    metadata.SessionFlags[HarResponseVersionUnknownFlag] = "1";
+                }
+                if (harFacts.HasUnknownRequestVersion || harFacts.HasUnknownResponseVersion)
+                {
+                    _syntheticHttpVersionSessions++;
+                }
                 NetworkShapingMetadata shaping = _shaping?.Invoke(row);
                 if (shaping != null)
                 {
@@ -1647,7 +1676,8 @@ namespace XMAT.WebServiceCapture
                 Writing(_archive.Dispose);
                 return new ExportWriteSummary(
                     _rows,
-                    _sanitized ? _sanitizer?.Summary ?? new SanitizedExportSummary() : null);
+                    _sanitized ? _sanitizer?.Summary ?? new SanitizedExportSummary() : null,
+                    SyntheticHttpVersionSessions: _syntheticHttpVersionSessions);
             }
 
             public void Dispose() => _archive.Dispose();

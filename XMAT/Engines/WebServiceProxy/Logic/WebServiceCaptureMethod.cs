@@ -10,6 +10,8 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Analysis;
+using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -153,6 +155,64 @@ namespace XMAT.WebServiceCapture
                 result.SkippedIncompleteFrames, result.SkippedMalformedHeaderLines, result.Source, result.Shaping);
         }
 
+        internal static WebServiceDeviceCaptureController.ImportedCaptures PrepareHarImport(
+            string path,
+            WebServiceDeviceCaptureController controller,
+            long maximumBytes,
+            CancellationToken cancellationToken)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(path);
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maximumBytes);
+            AnalysisLimits defaults = AnalysisLimits.Default;
+            var limits = new AnalysisLimits(
+                Math.Min(maximumBytes, defaults.MaxInputBytes),
+                Math.Min(maximumBytes, defaults.MaxEntryBytes),
+                Math.Min(maximumBytes, defaults.MaxTotalRetainedBytes),
+                defaults.MaxRecords);
+            try
+            {
+                using var input = new FileStream(
+                    path,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    64 * 1024,
+                    FileOptions.SequentialScan);
+                if (input.Length > limits.MaxInputBytes)
+                {
+                    throw new QueryException(
+                        QueryError.ResultLimit,
+                        "The HAR input exceeds the approved data limit.");
+                }
+                HarCaptureReadResult result = HarCaptureReader.Read(input, limits, cancellationToken);
+                ProxyConnectionsCollection connections = result.Records;
+                return new(
+                    connections,
+                    controller?.UpdateFilter(connections.Select(connection => connection.Host).Distinct().ToList()),
+                    controller?.UpdateFilter(connections.Select(connection => connection.Status).Distinct().ToList()),
+                    controller?.UpdateFilter(connections.Select(connection => connection.Method).Distinct().ToList()),
+                    Source: new ImportedCaptureSource(Path.GetFullPath(path), SqLtFileIdentity.FromPath(path)),
+                    HarPagesDropped: result.PagesDropped,
+                    HarNormalizedEntries: result.NormalizedEntries,
+                    HarTimingUnavailableEntries: result.TimingUnavailableEntries,
+                    HarSkippedWebSocketEntries: result.SkippedWebSocketEntries);
+            }
+            catch (HarCaptureException exception) when (exception.Failure == HarCaptureFailure.Limit)
+            {
+                throw new QueryException(
+                    QueryError.ResultLimit,
+                    "The HAR input exceeds the approved data limit.");
+            }
+            catch (HarCaptureException exception) when (exception.Failure == HarCaptureFailure.Unsupported)
+            {
+                throw new CaptureFileException(CaptureFileFailure.UnsupportedVersion);
+            }
+            catch (HarCaptureException exception)
+            {
+                throw new InvalidDataException("The HAR input is malformed.", exception);
+            }
+        }
+
         internal static void PersistFiddlerImport(
             WebServiceDeviceCaptureController.ImportedCaptures prepared, IDataTable table, string deviceName,
             long maximumBytes, CancellationToken cancellationToken)
@@ -192,8 +252,12 @@ namespace XMAT.WebServiceCapture
         internal static bool NotifyFiddlerImport(WebServiceDeviceCaptureController controller, Action<string> logError = null)
         {
             var notified = true;
-            notified &= TryNotifyCaptureReplacement(() => controller.SetImportNotice(
-                controller.LastImportSkippedData ? Localization.GetLocalizedString("WEBCAP_IMPORT_SKIPPED_DATA_NOTICE") : null), logError);
+            notified &= TryNotifyCaptureReplacement(() => controller.SetImportNotice(HarImportNotice(
+                controller.LastImportHarPagesDropped,
+                controller.LastImportHarNormalizedEntries,
+                controller.LastImportHarTimingUnavailableEntries,
+                controller.LastImportHarSkippedWebSocketEntries,
+                controller.LastImportSkippedData)), logError);
             foreach (var property in new[]
             {
                 nameof(WebServiceDeviceCaptureController.HostFilterList),
@@ -206,6 +270,33 @@ namespace XMAT.WebServiceCapture
             })
                 notified &= TryNotifyCaptureReplacement(() => controller.RaisePropertyChange(property), logError);
             return notified;
+        }
+
+        internal static string HarImportNotice(
+            bool pagesDropped,
+            int normalizedEntries,
+            int timingUnavailableEntries,
+            int skippedWebSocketEntries,
+            bool skippedData)
+        {
+            var notices = new List<string>();
+            if (normalizedEntries != 0 || timingUnavailableEntries != 0 || skippedWebSocketEntries != 0)
+            {
+                notices.Add(Localization.GetLocalizedString(
+                    "HAR_IMPORT_NORMALIZATION_NOTICE",
+                    normalizedEntries,
+                    timingUnavailableEntries,
+                    skippedWebSocketEntries));
+            }
+            if (pagesDropped)
+            {
+                notices.Add(Localization.GetLocalizedString("HAR_IMPORT_PAGES_DROPPED"));
+            }
+            if (notices.Count == 0 && skippedData)
+            {
+                notices.Add(Localization.GetLocalizedString("WEBCAP_IMPORT_SKIPPED_DATA_NOTICE"));
+            }
+            return notices.Count == 0 ? null : string.Join(Environment.NewLine, notices);
         }
 
         private static bool TryNotifyCaptureReplacement(Action notification, Action<string> logError)

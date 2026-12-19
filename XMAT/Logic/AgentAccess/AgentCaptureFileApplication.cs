@@ -16,7 +16,8 @@ namespace XMAT.AgentAccess
         AgentRuntime runtime, ICaptureQueries sources, ICaptureFiles files,
         ICaptureFileExports exports, Func<bool> accepting,
         ICaptureFileInputs inputs = null, ICaptureFileLoads loads = null, ICaptureSazImports imports = null,
-        ICaptureEtlImports etlImports = null, ICaptureReadonlySources readonlySources = null)
+        ICaptureHarImports harImports = null, ICaptureEtlImports etlImports = null,
+        ICaptureReadonlySources readonlySources = null)
     {
         private readonly object _gate = new();
         private readonly Dictionary<AgentSession, int> _running = new();
@@ -96,34 +97,71 @@ namespace XMAT.AgentAccess
         }
 
         internal async Task<Guid> ImportPathAsync(
-            AgentSession session, string path, Guid sourceId, string idempotencyKey, bool etl, CancellationToken cancellationToken)
+            AgentSession session,
+            string path,
+            Guid sourceId,
+            string idempotencyKey,
+            CaptureInputKind kind,
+            CancellationToken cancellationToken)
         {
             DemandAccepting();
             runtime.Demand(session, new AgentPermission(AgentCapability.CaptureImport, AgentScope.Source(sourceId)));
-            var action = etl ? "capture.import_etl" : "capture.import_saz";
+            string action = ImportAction(kind);
             var hash = AgentOperationDescriptor.Hash(new { path, sourceId });
             var replay = runtime.FindReplay(session, idempotencyKey, action, hash);
             if (replay.HasValue)
                 return replay.Value;
-            var input = await AgentLocalFileRequests.InputAsync(runtime, session, inputs, path,
-                etl ? CaptureInputKind.NetworkTraceEtl : CaptureInputKind.FiddlerSaz, cancellationToken);
-            return await ImportAsync(session, input.Id, sourceId, idempotencyKey, etl, cancellationToken, hash);
+            var input = await AgentLocalFileRequests.InputAsync(
+                runtime,
+                session,
+                inputs,
+                path,
+                kind,
+                cancellationToken);
+            return await ImportAsync(session, input.Id, sourceId, idempotencyKey, kind, cancellationToken, hash);
         }
 
         internal Task<Guid> ImportSazAsync(
             AgentSession session, Guid inputId, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken) =>
-            ImportAsync(session, inputId, sourceId, idempotencyKey, false, cancellationToken);
+            ImportAsync(
+                session,
+                inputId,
+                sourceId,
+                idempotencyKey,
+                CaptureInputKind.FiddlerSaz,
+                cancellationToken);
+
+        internal Task<Guid> ImportHarAsync(
+            AgentSession session,
+            Guid inputId,
+            Guid sourceId,
+            string idempotencyKey,
+            CancellationToken cancellationToken) =>
+            ImportAsync(session, inputId, sourceId, idempotencyKey, CaptureInputKind.Har, cancellationToken);
 
         internal Task<Guid> ImportEtlAsync(
             AgentSession session, Guid inputId, Guid sourceId, string idempotencyKey, CancellationToken cancellationToken) =>
-            ImportAsync(session, inputId, sourceId, idempotencyKey, true, cancellationToken);
+            ImportAsync(
+                session,
+                inputId,
+                sourceId,
+                idempotencyKey,
+                CaptureInputKind.NetworkTraceEtl,
+                cancellationToken);
 
         private async Task<Guid> ImportAsync(
-            AgentSession session, Guid inputId, Guid sourceId, string idempotencyKey, bool etl, CancellationToken cancellationToken,
+            AgentSession session, Guid inputId, Guid sourceId, string idempotencyKey, CaptureInputKind kind,
+            CancellationToken cancellationToken,
             string requestHash = null)
         {
-            ICaptureFileImports service = etl ? etlImports : imports;
-            var action = etl ? "capture.import_etl" : "capture.import_saz";
+            ICaptureFileImports service = kind switch
+            {
+                CaptureInputKind.FiddlerSaz => imports,
+                CaptureInputKind.Har => harImports,
+                CaptureInputKind.NetworkTraceEtl => etlImports,
+                _ => null,
+            };
+            string action = ImportAction(kind);
             DemandAccepting();
             var requirements = new[]
             {
@@ -138,7 +176,7 @@ namespace XMAT.AgentAccess
             if (service == null || inputs == null)
                 throw new AgentAccessException(AgentAccessError.UnsupportedOperation);
             var input = inputs.GetInputs().SingleOrDefault(item => item.Id == inputId);
-            if (input?.Kind != (etl ? CaptureInputKind.NetworkTraceEtl : CaptureInputKind.FiddlerSaz))
+            if (input?.Kind != kind)
                 throw new AgentAccessException(AgentAccessError.InvalidPath);
             await ValidateInputAsync(session, inputId, cancellationToken);
             CaptureImportTarget target;
@@ -151,8 +189,20 @@ namespace XMAT.AgentAccess
             var descriptor = new AgentOperationDescriptor(action, requirements,
                 AgentOperationEffects.StateChange | AgentOperationEffects.HumanOwnedResource |
                     (runtime.Policy == null || target.ReplacesStoredRows ? AgentOperationEffects.DataDeletion : AgentOperationEffects.None),
-                hash, Localization.GetLocalizedString(etl ? "ETL_IMPORT_APPROVAL" : "AGENT_SAZ_IMPORT_APPROVAL", input.FileName, input.Length,
-                    input.Sha256, sourceId, target.DeviceName, target.CaptureId?.ToString() ?? "-"));
+                hash,
+                Localization.GetLocalizedString(
+                    kind switch
+                    {
+                        CaptureInputKind.NetworkTraceEtl => "ETL_IMPORT_APPROVAL",
+                        CaptureInputKind.Har => "AGENT_HAR_IMPORT_APPROVAL",
+                        _ => "AGENT_SAZ_IMPORT_APPROVAL",
+                    },
+                    input.FileName,
+                    input.Length,
+                    input.Sha256,
+                    sourceId,
+                    target.DeviceName,
+                    target.CaptureId?.ToString() ?? "-"));
             DemandAccepting();
             runtime.Demand(session, requirements);
             cancellationToken.ThrowIfCancellationRequested();
@@ -183,11 +233,16 @@ namespace XMAT.AgentAccess
                         receipt.AddedContext,
                         receipt.Published,
                         receipt.ViewsNotified,
+                        receipt.HarPagesDropped,
+                        receipt.HarNormalizedEntries,
+                        receipt.HarTimingUnavailableEntries,
+                        receipt.HarSkippedWebSocketEntries,
                         sourceGrantsAdded = false,
                         existingSourceGrantsCoverImportedData = true,
                         selectedTabChanged = false
                     });
                 }
+
                 catch (CaptureFileException exception) { throw FileError(exception); }
                 catch (QueryException exception) { throw QueryFailure(exception); }
                 catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
@@ -206,6 +261,14 @@ namespace XMAT.AgentAccess
                 { return false; }
             });
         }
+
+        private static string ImportAction(CaptureInputKind kind) => kind switch
+        {
+            CaptureInputKind.FiddlerSaz => "capture.import_saz",
+            CaptureInputKind.Har => "capture.import_har",
+            CaptureInputKind.NetworkTraceEtl => "capture.import_etl",
+            _ => throw new AgentAccessException(AgentAccessError.InvalidRequest),
+        };
 
         private static AgentAccessException QueryFailure(QueryException exception) => new(exception.Error switch
         {
@@ -316,26 +379,31 @@ namespace XMAT.AgentAccess
 
         internal async Task<Guid> SavePathAsync(
             AgentSession session, Guid sourceId, CaptureArchiveFormat format, string path,
-            string idempotencyKey, string deviceName, bool overwrite, CancellationToken cancellationToken)
+            string idempotencyKey, string deviceName, bool overwrite, bool allowLossyHarTimings,
+            CancellationToken cancellationToken)
         {
             DemandAccepting();
             runtime.Demand(session, new AgentPermission(AgentCapability.CaptureExport, AgentScope.Source(sourceId)));
-            var hash = AgentOperationDescriptor.Hash(new { sourceId, format, path, deviceName, overwrite });
+            var hash = AgentOperationDescriptor.Hash(
+                new { sourceId, format, path, deviceName, overwrite, allowLossyHarTimings });
             var replay = runtime.FindReplay(session, idempotencyKey, "capture.export_file", hash);
             if (replay.HasValue)
                 return replay.Value;
             if (!Enum.IsDefined(format))
                 throw new AgentAccessException(AgentAccessError.InvalidRequest);
+            DemandHarTimingPolicy(format, allowLossyHarTimings);
             var destination = await AgentLocalFileRequests.OutputAsync(runtime, session, exports, path,
-                format == CaptureArchiveFormat.CaptureDatabase ? ".xmatcap" : ".saz", overwrite, cancellationToken);
+                CaptureExtension(format), overwrite, cancellationToken);
             return await SaveAsync(session, sourceId, format, destination.FolderId, destination.FileName, idempotencyKey,
-                runtime.DataPolicy.Resolve("device", deviceName), cancellationToken, destination.Overwrite, hash);
+                runtime.DataPolicy.Resolve("device", deviceName), allowLossyHarTimings, cancellationToken,
+                destination.Overwrite, hash);
         }
 
         internal async Task<Guid> SaveAsync(
             AgentSession session, Guid sourceId, CaptureArchiveFormat format,
             Guid folderId, string fileName, string idempotencyKey, string deviceName,
-            CancellationToken cancellationToken, FileOverwriteState overwrite = null, string requestHash = null)
+            bool allowLossyHarTimings, CancellationToken cancellationToken,
+            FileOverwriteState overwrite = null, string requestHash = null)
         {
             DemandAccepting();
             var requirements = new[]
@@ -345,9 +413,11 @@ namespace XMAT.AgentAccess
                 new AgentPermission(AgentCapability.FileWrite, AgentScope.ExportFolder(folderId))
             };
             runtime.Demand(session, requirements);
+            DemandHarTimingPolicy(format, allowLossyHarTimings);
             if (format == CaptureArchiveFormat.CaptureDatabase && deviceName != null)
                 throw new AgentAccessException(AgentAccessError.InvalidRequest);
-            var hash = requestHash ?? AgentOperationDescriptor.Hash(new { sourceId, format, folderId, fileName, deviceName });
+            var hash = requestHash ?? AgentOperationDescriptor.Hash(
+                new { sourceId, format, folderId, fileName, deviceName, allowLossyHarTimings });
             var replay = runtime.FindReplay(session, idempotencyKey, "capture.export_file", hash);
             if (replay.HasValue)
                 return replay.Value;
@@ -361,10 +431,14 @@ namespace XMAT.AgentAccess
                 AgentOperationEffects.SensitiveDataExport | AgentOperationEffects.StateChange |
                     (overwrite == null ? AgentOperationEffects.None : AgentOperationEffects.FileOverwrite), hash,
                 Localization.GetLocalizedString("AGENT_CAPTURE_FILE_SCOPE_APPROVAL", sourceId, source.Kind, format,
-                    folder.Path, fileName, deviceName ?? "*", format == CaptureArchiveFormat.SanitizedFiddlerSaz) +
+                    folder.Path, fileName, deviceName ?? "*", IsSanitized(format)) +
+                    (allowLossyHarTimings
+                        ? Environment.NewLine + Environment.NewLine +
+                            Localization.GetLocalizedString("AGENT_HAR_LOSSY_TIMING_APPROVAL")
+                        : string.Empty) +
                     AgentLocalFileRequests.Warning(overwrite),
-                confirmationRequired: overwrite != null,
-                rawLocalOutput: format != CaptureArchiveFormat.SanitizedFiddlerSaz);
+                confirmationRequired: overwrite != null || allowLossyHarTimings,
+                rawLocalOutput: !IsSanitized(format));
             DemandAccepting();
             cancellationToken.ThrowIfCancellationRequested();
             return runtime.Submit(session, descriptor, idempotencyKey, async context =>
@@ -383,8 +457,19 @@ namespace XMAT.AgentAccess
                 try
                 {
                     await using var archive = deviceName == null
-                        ? await files.CreateArchiveAsync(sourceId, format, limits.MaximumQueryResultBytes, deadline.Token)
-                        : await files.CreateSazArchiveAsync(sourceId, format, deviceName, limits.MaximumQueryResultBytes, deadline.Token);
+                        ? await files.CreateArchiveAsync(
+                            sourceId,
+                            format,
+                            limits.MaximumQueryResultBytes,
+                            allowLossyHarTimings,
+                            deadline.Token)
+                        : await files.CreateWebArchiveAsync(
+                            sourceId,
+                            format,
+                            deviceName,
+                            limits.MaximumQueryResultBytes,
+                            allowLossyHarTimings,
+                            deadline.Token);
                     var receipt = archive.Receipt;
                     var length = await exports.SaveCaptureAsync(archive, destination, limits.MaximumQueryResultBytes, token =>
                     {
@@ -402,12 +487,20 @@ namespace XMAT.AgentAccess
                         length,
                         receipt.CapturedAt,
                         published = true,
-                        sanitized = format == CaptureArchiveFormat.SanitizedFiddlerSaz,
+                        sanitized = IsSanitized(format),
+                        allowLossyHarTimings,
+                        receipt.HarTimingCompatibilitySessions,
+                        receipt.HarPrivateRequestBodies,
+                        receipt.SyntheticHttpVersionSessions,
+                        syntheticHttpVersionReason = receipt.SyntheticHttpVersionSessions == 0
+                            ? null
+                            : "sourceHarVersionUnknown",
                         deviceName = receipt.DeviceName,
                         sanitization = receipt.Sanitization,
                         scope = receipt.DeviceName == null ? "all-source-records" : "exact-device-in-source"
                     });
                 }
+
                 catch (CaptureFileException exception) { throw FileError(exception); }
                 catch (QueryException exception)
                 {
@@ -441,6 +534,26 @@ namespace XMAT.AgentAccess
                 catch (CaptureFileException) { return false; }
             });
         }
+
+        private static void DemandHarTimingPolicy(CaptureArchiveFormat format, bool allowLossyHarTimings)
+        {
+            if (allowLossyHarTimings &&
+                format is not (CaptureArchiveFormat.Har or CaptureArchiveFormat.SanitizedHar))
+            {
+                throw new AgentAccessException(AgentAccessError.InvalidRequest);
+            }
+        }
+
+        private static bool IsSanitized(CaptureArchiveFormat format) =>
+            format is CaptureArchiveFormat.SanitizedFiddlerSaz or CaptureArchiveFormat.SanitizedHar;
+
+        private static string CaptureExtension(CaptureArchiveFormat format) => format switch
+        {
+            CaptureArchiveFormat.CaptureDatabase => ".xmatcap",
+            CaptureArchiveFormat.FiddlerSaz or CaptureArchiveFormat.SanitizedFiddlerSaz => ".saz",
+            CaptureArchiveFormat.Har or CaptureArchiveFormat.SanitizedHar => ".har",
+            _ => throw new AgentAccessException(AgentAccessError.InvalidRequest),
+        };
 
         private async Task ValidateAsync(CaptureFileDestination destination, CancellationToken cancellationToken)
         {

@@ -39,6 +39,8 @@ namespace XMAT
         // header history is unknown, which the question warns about when there are any.
         Task<bool> ConfirmSanitizedAsync(long unknownHeaderProvenanceSessions);
 
+        Task<bool> ConfirmLossyHarTimingsAsync(long affectedSessions);
+
         // Asks, for this export only, whether to publish where Windows cannot restrict access to the file.
         Task<bool> ConfirmUnprotectedAsync(string path);
 
@@ -120,11 +122,24 @@ namespace XMAT
                 }
 
                 if (destination == null ||
-                    (destination.Format == CaptureExportFormat.SanitizedSaz &&
+                    (CaptureExportFormats.IsSanitized(destination.Format) &&
                         !await _dialogs.ConfirmSanitizedAsync(
                             UnknownHeaderProvenanceSessions(snapshot.Sessions, preflight.Value.Keys))))
                 {
                     return;
+                }
+
+                HarTimingPolicy timingPolicy = HarTimingPolicy.PreserveOrRefuse;
+                long lossyTimingSessions = CaptureExportFormats.IsHar(destination.Format)
+                    ? UnavailableHarTimingSessions(snapshot.Sessions, preflight.Value.Keys)
+                    : 0;
+                if (lossyTimingSessions != 0)
+                {
+                    if (!await _dialogs.ConfirmLossyHarTimingsAsync(lossyTimingSessions))
+                    {
+                        return;
+                    }
+                    timingPolicy = HarTimingPolicy.ZeroPlaceholder;
                 }
 
                 var request = new ExportCaptureRequest(
@@ -136,7 +151,8 @@ namespace XMAT
                     destination.Path,
                     destination.ReplaceExisting,
                     AnalysisLimits.Default,
-                    AllowUnprotectedOutput: false);
+                    AllowUnprotectedOutput: false,
+                    HarTimingPolicy: timingPolicy);
                 Task<OperationResult<ExportCaptureResult>> Run(ExportCaptureRequest export) =>
                     _dialogs.RunWithProgressAsync((progress, cancellationToken) =>
                         _operation.ExecuteAsync(export, new OperationContext(progress: progress), cancellationToken));
@@ -153,6 +169,14 @@ namespace XMAT
                 }
 
                 await _dialogs.ShowResultAsync(result);
+            }
+            catch (HarCaptureException exception)
+            {
+                await ShowFailureAsync(
+                    OperationOutcome.InvalidInput,
+                    exception.Failure == HarCaptureFailure.Limit
+                        ? CaptureExportErrorCodes.InputLimit
+                        : CaptureExportErrorCodes.InvalidBody);
             }
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
@@ -184,6 +208,15 @@ namespace XMAT
             var keys = new HashSet<CaptureRowKey>(eligible);
             return sessions.LongCount(session =>
                 keys.Contains(session.Key) && session.HeaderProvenance == HeaderProvenance.Unknown);
+        }
+
+        private static long UnavailableHarTimingSessions(
+            IReadOnlyList<CaptureExportSession> sessions,
+            IReadOnlyList<CaptureRowKey> eligible)
+        {
+            var keys = new HashSet<CaptureRowKey>(eligible);
+            return sessions.LongCount(
+                session => keys.Contains(session.Key) && !session.HasValidHarTimingsForExport());
         }
 
         // File > Export and Export Sanitized: every session of the selected tab, never another tab's.

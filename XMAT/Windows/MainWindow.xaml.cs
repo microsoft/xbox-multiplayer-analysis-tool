@@ -28,9 +28,11 @@ namespace XMAT
     {
         private const string XMATCaptureFileExtension = "xmatcap";
         private const string FiddlerFileExtension = "saz";
+        private const string HarFileExtension = "har";
         private const string NetTraceFileExtension = "etl";
         private readonly string XMATFilter = $"{PublicUtilities.AppName} files (*.{XMATCaptureFileExtension})|*.{XMATCaptureFileExtension}";
         private readonly string FiddlerFilter = $"Fiddler SAZ files (*.{FiddlerFileExtension})|*.{FiddlerFileExtension}";
+        private readonly string HarFilter = $"HTTP Archive files (*.{HarFileExtension})|*.{HarFileExtension}";
         private readonly string NetTraceFilter = $"Network trace files (*.{NetTraceFileExtension})|*.{NetTraceFileExtension}";
         private readonly AnalysisReportExportWorkflow
             _analysisReportExportWorkflow;
@@ -590,7 +592,8 @@ namespace XMAT
             {
                 var openFileDialog = new OpenFileDialog
                 {
-                    Filter = $"{FiddlerFilter}|{NetTraceFilter}"
+                    Filter = "Capture files (*.saz;*.har;*.etl)|*.saz;*.har;*.etl|" +
+                        $"{FiddlerFilter}|{HarFilter}|{NetTraceFilter}"
                 };
 
                 if (openFileDialog.ShowDialog() == true)
@@ -602,10 +605,15 @@ namespace XMAT
             if (!string.IsNullOrEmpty(filename))
             {
                 var etl = filename.EndsWith($".{NetTraceFileExtension}", StringComparison.OrdinalIgnoreCase);
+                var har = filename.EndsWith($".{HarFileExtension}", StringComparison.OrdinalIgnoreCase);
                 try
                 {
                     var model = CaptureAppModel.AppModel;
-                    ICaptureFileImports imports = etl ? model.CaptureEtlImports : model.CaptureSazImports;
+                    ICaptureFileImports imports = etl
+                        ? model.CaptureEtlImports
+                        : har
+                            ? model.CaptureHarImports
+                            : model.CaptureSazImports;
                     var receipt = await imports.ImportDesktopAsync(filename);
                     await model.CaptureCatalog.WithTargetAsync(receipt.CaptureId, null, (target, _) =>
                     {
@@ -613,7 +621,8 @@ namespace XMAT
                         return Task.FromResult(true);
                     });
                     if (!receipt.ViewsNotified)
-                        MessageWindow.Show(Localization.GetLocalizedString("SAZ_IMPORT_VIEW_WARNING"),
+                        MessageWindow.Show(Localization.GetLocalizedString(
+                            har ? "HAR_IMPORT_VIEW_WARNING" : "SAZ_IMPORT_VIEW_WARNING"),
                             Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Warning);
                     else if (etl && receipt.RecordCount == 0)
                         MessageWindow.Show(Localization.GetLocalizedString("NETCAP_IMPORT_NO_PACKETS"),
@@ -622,11 +631,24 @@ namespace XMAT
                 catch (Exception exception) when (!ExceptionUtilities.IsFatal(exception))
                 {
                     PublicUtilities.AppLog(LogLevel.ERROR, $"Capture import failed: {exception.GetType().Name}");
-                    MessageWindow.Show(Localization.GetLocalizedString(etl ? "ETL_IMPORT_FAILED" : "SAZ_IMPORT_FAILED"),
+                    string key = etl
+                        ? "ETL_IMPORT_FAILED"
+                        : har
+                            ? HarImportFailureMessageKey(exception)
+                            : "SAZ_IMPORT_FAILED";
+                    MessageWindow.Show(Localization.GetLocalizedString(key),
                         Localization.GetLocalizedString("WEBCAP_IMPORT_ERROR_TITLE"), MessageBoxButton.OK, MessageBoxImage.Error);
                 }
             }
         }
+
+        internal static string HarImportFailureMessageKey(Exception exception) => exception switch
+        {
+            QueryException { Error: QueryError.ResultLimit } => "HAR_IMPORT_LIMIT",
+            CaptureFileException { Failure: CaptureFileFailure.InvalidCapture } => "HAR_IMPORT_MALFORMED",
+            CaptureFileException { Failure: CaptureFileFailure.UnsupportedVersion } => "HAR_IMPORT_UNSUPPORTED",
+            _ => "HAR_IMPORT_FAILED",
+        };
 
         private static async Task SaveCaptureFileAsync(string path, CaptureArchiveFormat format)
         {
@@ -847,6 +869,7 @@ namespace XMAT
                     foreach (string file in files)
                     {
                         if (file.EndsWith($".{FiddlerFileExtension}", StringComparison.OrdinalIgnoreCase) ||
+                            file.EndsWith($".{HarFileExtension}", StringComparison.OrdinalIgnoreCase) ||
                             file.EndsWith($".{NetTraceFileExtension}", StringComparison.OrdinalIgnoreCase))
                             AppCommands.Import.Execute(file, this);
                         else if (file.EndsWith($".{XMATCaptureFileExtension}"))
