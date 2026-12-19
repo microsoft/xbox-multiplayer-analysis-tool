@@ -3,13 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 using System;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
-using System.Windows.Media;
 using System.Windows.Threading;
 using XMAT.SharedInterfaces;
 
@@ -83,7 +80,7 @@ namespace XMAT
             Loaded += (_, _) => ThisPcCard.Focus();
             SourceInitialized += (_, _) =>
             {
-                Rect workArea = WorkArea();
+                Rect workArea = ScreenWorkArea.Of(this);
                 if (!workArea.IsEmpty)
                 {
                     MaxHeight = workArea.Height;
@@ -127,13 +124,11 @@ namespace XMAT
         // past the bottom moves up, and one that starts above the top moves down, so its title bar stays in view. A
         // window off the screen, above or below it, stays where it is.
         internal static double TopWithin(Rect workArea, double top, double height) =>
-            top < workArea.Bottom && top + height > workArea.Top
-                ? Math.Max(workArea.Top, Math.Min(top, workArea.Bottom - height))
-                : top;
+            ScreenWorkArea.Within(workArea.Top, workArea.Bottom, top, height);
 
         private void KeepOnScreen()
         {
-            Rect workArea = WorkArea();
+            Rect workArea = ScreenWorkArea.Of(this);
             if (!workArea.IsEmpty && !double.IsNaN(Top))
             {
                 double top = TopWithin(workArea, Top, ActualHeight);
@@ -142,28 +137,6 @@ namespace XMAT
                     Top = top;
                 }
             }
-        }
-
-        // The work area of the screen the window is on, without the taskbar, in the units of the window's position;
-        // empty until the window has a handle.
-        private Rect WorkArea()
-        {
-            if (PresentationSource.FromVisual(this) is not HwndSource { CompositionTarget: { } target } source)
-            {
-                return Rect.Empty;
-            }
-
-            var monitor = new NativeMethods.MonitorInfo { Size = Marshal.SizeOf<NativeMethods.MonitorInfo>() };
-            IntPtr screen = NativeMethods.MonitorFromWindow(source.Handle, NativeMethods.MonitorDefaultToNearest);
-            if (!NativeMethods.GetMonitorInfo(screen, ref monitor))
-            {
-                return Rect.Empty;
-            }
-
-            Matrix fromDevice = target.TransformFromDevice;
-            return new Rect(
-                fromDevice.Transform(new Point(monitor.Work.Left, monitor.Work.Top)),
-                fromDevice.Transform(new Point(monitor.Work.Right, monitor.Work.Bottom)));
         }
 
         private static void Describe(ChoiceCard card, string key)
@@ -316,38 +289,6 @@ namespace XMAT
 
             SelectedCaptureType = NetworkTraceCard.IsChecked == true ? CaptureType.NetworkTrace : CaptureType.WebProxy;
             DialogResult = Result == AddDeviceWindow.AddDeviceResult.Success;
-        }
-
-        private static class NativeMethods
-        {
-            internal const uint MonitorDefaultToNearest = 2;
-
-            [StructLayout(LayoutKind.Sequential)]
-            internal struct ScreenRect
-            {
-                internal int Left;
-                internal int Top;
-                internal int Right;
-                internal int Bottom;
-            }
-
-            [StructLayout(LayoutKind.Sequential)]
-            internal struct MonitorInfo
-            {
-                internal int Size;
-                internal ScreenRect Monitor;
-                internal ScreenRect Work;
-                internal uint Flags;
-            }
-
-            [DllImport("user32.dll")]
-            [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-            internal static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
-
-            [DllImport("user32.dll")]
-            [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
-            [return: MarshalAs(UnmanagedType.Bool)]
-            internal static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         }
     }
 

@@ -530,7 +530,8 @@ namespace XMAT.Tests.Replay
             }
         });
 
-        // Fiddler's <@INCLUDE@> tokens are not supported: the text is sent as typed, and the file it names is not read.
+        // Until Resolve include tokens resolves them, Fiddler's <@INCLUDE@> tokens are text: the text is sent as typed,
+        // and the file it names is not read.
         [Fact]
         public Task IncludeTokens_AreSentAsTyped_WithoutReadingTheFile() => _application.RunAsync(async () =>
         {

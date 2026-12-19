@@ -353,6 +353,13 @@ namespace XMAT.Cli
             return stream.ToArray();
         }
 
+        // Whether --expand-includes was given and how many files --allow-include allowed, never their paths.
+        private static void WriteIncludes(Utf8JsonWriter writer, CliReplay options)
+        {
+            writer.WriteBoolean("expandIncludes", options.ExpandIncludes);
+            writer.WriteNumber("allowIncludes", options.AllowIncludes?.Count ?? 0);
+        }
+
         // Only kinds, hashes, numbers, ordinal ids, profiles, omitted kinds and counts: never a URL, method, header name or
         // value, or body, which are in the request files.
         private static void WriteSaveRequest(Utf8JsonWriter writer, CliSaveRequestReport save, bool includeFiles)
@@ -383,6 +390,7 @@ namespace XMAT.Cli
             writer.WriteBoolean("unconditional", options.Unconditional);
             writer.WriteString(
                 "httpVersion", options.HttpVersionSet ? ReplayTransportOptions.VersionName(options.HttpVersion) : null);
+            WriteIncludes(writer, options);
             writer.WriteEndObject();
 
             writer.WriteStartArray("requests");
@@ -463,6 +471,7 @@ namespace XMAT.Cli
             writer.WriteBoolean("unconditional", options.Unconditional);
             writer.WriteString(
                 "httpVersion", options.HttpVersionSet ? ReplayTransportOptions.VersionName(options.HttpVersion) : null);
+            WriteIncludes(writer, options);
             writer.WriteEndObject();
 
             writer.WriteStartArray("scripts");
@@ -562,6 +571,7 @@ namespace XMAT.Cli
             writer.WriteBoolean("raw", options.RawFile != null);
             writer.WriteBoolean("allowRaw", options.AllowRaw);
             writer.WriteBoolean("fixContentLength", options.FixContentLength);
+            WriteIncludes(writer, options);
             writer.WriteEndObject();
 
             if (replay.ManagedProxyRoute != null)

@@ -287,7 +287,8 @@ New Capture.
   sessions?**, and its button says the action again. When the action can't be undone, the button is red
   (`DangerButtonStyle`) and Cancel is the default answer, so Enter and Esc both cancel. `XMAT/Controls/ConfirmPanel.xaml`
   lays a confirmation out and `XMAT/Windows/ConfirmWindow.cs` shows it. The original look keeps the Windows message
-  box.
+  box, except for the question of **Resolve include tokens**, whose list of every file it reads scrolls, so
+  `IncludeReviewWindow` shows it in a `ConfirmPanel` in both looks (the **Include review** page).
 - **DIALOG-2** A message or a question goes through `MessageWindow.Show` (`XMAT/Windows/MessageWindow.cs`), which takes
   `MessageBox.Show`'s parameters and returns its answers. The new look shows it in a `ConfirmPanel`, with an icon for its
   severity, text people can select and copy, technical text such as an exception's under Details (`MessageDetails`), and

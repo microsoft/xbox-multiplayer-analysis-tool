@@ -97,7 +97,9 @@ namespace XMAT.Cli
     // starts and sent as its exact bytes to RawTarget (--target) once AllowRaw (--allow-raw) consents; FixContentLength
     // (--fix-content-length) makes its one Content-Length equal to its body first. AcceptStoredText (--accept-stored-text,
     // replay, save-request and curl) accepts the stored text of an INPUT capture without XMAT's text-format marker as
-    // stored, for this run; it changes nothing for any other input.
+    // stored, for this run; it changes nothing for any other input. ExpandIncludes (--expand-includes) makes BodyFile
+    // an <@INCLUDE@> template whose tokens become the bytes of the files in AllowIncludes (--allow-include, null
+    // without it), read when the run starts (CliRequestBody).
     internal sealed record CliReplay(
         string Selection = null,
         int Repeat = 1,
@@ -139,7 +141,9 @@ namespace XMAT.Cli
         bool FixContentLength = false,
         bool AcceptStoredText = false,
         Guid? ManagedProxyCaptureId = null,
-        bool AllowManagedProxy = false)
+        bool AllowManagedProxy = false,
+        bool ExpandIncludes = false,
+        IReadOnlyList<string> AllowIncludes = null)
     {
         internal static CliReplay Default { get; } = new();
     }
@@ -226,6 +230,8 @@ namespace XMAT.Cli
         internal const string AllowRawSwitch = "--allow-raw";
         internal const string FixContentLengthSwitch = "--fix-content-length";
         internal const string AcceptStoredTextSwitch = "--accept-stored-text";
+        internal const string ExpandIncludesSwitch = "--expand-includes";
+        internal const string AllowIncludeOption = "--allow-include";
 
         internal const string HttpVersionMessage = "--http-version takes auto, 1.1 or 2.";
 
@@ -285,8 +291,8 @@ namespace XMAT.Cli
             "With --raw, the file is the whole request, sent over HTTP/1.1 directly or through --connect-to, without " +
                 "following redirects: --method, --header, --remove-header, --clear-headers, --body-file, --empty-body, " +
                 "--form, --form-string, --form-type, --request-file, --sequence, --proxy, --allow-proxy, --managed-proxy, " +
-                "--allow-managed-proxy, --client-cert, --allow-client-cert, --windows-auth, --allow-windows-auth and " +
-                "--allow-origin-change do not apply, nor " +
+                "--allow-managed-proxy, --client-cert, --allow-client-cert, --windows-auth, --allow-windows-auth, " +
+                "--allow-origin-change, --expand-includes and --allow-include do not apply, nor " +
                 "--http-version other than 1.1 or --follow-redirects other than 0.";
 
         internal const string ManagedProxyConsentMessage =
@@ -399,6 +405,7 @@ namespace XMAT.Cli
             FormOption,
             FormStringOption,
             FormTypeOption,
+            AllowIncludeOption,
         };
 
         private static readonly HashSet<string> ComposeCommandOptions = new(
@@ -422,14 +429,15 @@ namespace XMAT.Cli
 
         private static readonly HashSet<string> RepeatableOptions = new(StringComparer.Ordinal)
         {
-            HeaderOption, RemoveHeaderOption, FormOption, FormStringOption, FormTypeOption,
+            HeaderOption, RemoveHeaderOption, FormOption, FormStringOption, FormTypeOption, AllowIncludeOption,
         };
 
         // compose has no captured origin to change, and replay never follows a redirect to another origin, so only replay
         // takes --allow-origin-change, and compose only with --request-file, whose URL is the origin. Both take
         // --allow-connect-to and --allow-proxy, the permissions that --connect-to and --proxy need, --windows-auth, which
-        // --allow-windows-auth permits for one origin, and --save-saz, which also saves the sends as a Fiddler archive. Only
-        // replay has captured responses to verify against (--verify, --verify-diff).
+        // --allow-windows-auth permits for one origin, --save-saz, which also saves the sends as a Fiddler archive, and
+        // --expand-includes, which expands the --body-file's <@INCLUDE@> tokens. Only replay has captured responses to
+        // verify against (--verify, --verify-diff).
         private static readonly HashSet<string> ComposeSwitches = new(StringComparer.Ordinal)
         {
             AllowUnsafeMethodsSwitch,
@@ -438,6 +446,7 @@ namespace XMAT.Cli
             AllowManagedProxySwitch,
             WindowsAuthSwitch,
             SaveSazSwitch,
+            ExpandIncludesSwitch,
         };
 
         // What compose takes only with --request-file: the completions of what a file left out, and consent for changing
@@ -479,6 +488,8 @@ namespace XMAT.Cli
             AllowOriginChangeSwitch,
             ManagedProxyOption,
             AllowManagedProxySwitch,
+            ExpandIncludesSwitch,
+            AllowIncludeOption,
         };
 
         // replay also takes --accept-stored-text, which save-request and curl take too: the acceptance of an unmarked XMAT
@@ -507,6 +518,7 @@ namespace XMAT.Cli
             FormOption,
             FormStringOption,
             FormTypeOption,
+            AllowIncludeOption,
             CliLimits.InputOption,
             CliLimits.DataOption,
             CliLimits.RecordOption,
@@ -521,6 +533,7 @@ namespace XMAT.Cli
             IncludeSensitiveSwitch,
             AllowOriginChangeSwitch,
             AcceptStoredTextSwitch,
+            ExpandIncludesSwitch,
         };
 
         // curl takes what save-request takes. It reads the options that only a send uses so that it can refuse them with
@@ -1171,6 +1184,12 @@ namespace XMAT.Cli
                 return error;
             }
 
+            error = ReadIncludes(command, arguments, out bool expandIncludes, out IReadOnlyList<string> allowIncludes);
+            if (error != null)
+            {
+                return error;
+            }
+
             return CliParseResult.Success(new CliRequest(
                 command,
                 Input: arguments.Positionals[0],
@@ -1189,6 +1208,8 @@ namespace XMAT.Cli
                     Verify = arguments.Options.ContainsKey(VerifySwitch) || arguments.Options.ContainsKey(VerifyDiffSwitch),
                     VerifyDiff = arguments.Options.ContainsKey(VerifyDiffSwitch),
                     AcceptStoredText = arguments.Options.ContainsKey(AcceptStoredTextSwitch),
+                    ExpandIncludes = expandIncludes,
+                    AllowIncludes = allowIncludes,
                 }));
         }
 
@@ -1252,6 +1273,12 @@ namespace XMAT.Cli
                 return error;
             }
 
+            error = ReadIncludes(command, arguments, out bool expandIncludes, out IReadOnlyList<string> allowIncludes);
+            if (error != null)
+            {
+                return error;
+            }
+
             if (!arguments.Options.TryGetValue(OutOption, out string output))
             {
                 return CliParseResult.UsageError(command, "cli.usage.missing-option", "compose needs --out DIR.");
@@ -1280,6 +1307,8 @@ namespace XMAT.Cli
                     ClearHeaders = arguments.Options.ContainsKey(ClearHeadersSwitch),
                     EmptyBody = arguments.Options.ContainsKey(EmptyBodySwitch),
                     Form = form,
+                    ExpandIncludes = expandIncludes,
+                    AllowIncludes = allowIncludes,
                 }));
         }
 
@@ -1420,6 +1449,17 @@ namespace XMAT.Cli
                 return error;
             }
 
+            error = ReadIncludes(command, arguments, out bool expandIncludes, out IReadOnlyList<string> allowIncludes);
+            if (error != null)
+            {
+                return error;
+            }
+
+            if (!curl && expandIncludes && !Has(arguments, IncludeSensitiveSwitch))
+            {
+                return CliParseResult.UsageError(command, "cli.usage.missing-option", SaveRequestIncludesMessage);
+            }
+
             if (!arguments.Options.TryGetValue(OutOption, out string output))
             {
                 return CliParseResult.UsageError(command, "cli.usage.missing-option", command + " needs --out DIR.");
@@ -1528,7 +1568,9 @@ namespace XMAT.Cli
                     HttpVersionSet: arguments.Options.ContainsKey(HttpVersionOption),
                     IncludeSensitive: Has(arguments, IncludeSensitiveSwitch),
                     Form: form,
-                    AcceptStoredText: Has(arguments, AcceptStoredTextSwitch))));
+                    AcceptStoredText: Has(arguments, AcceptStoredTextSwitch),
+                    ExpandIncludes: expandIncludes,
+                    AllowIncludes: allowIncludes)));
         }
 
         // Whether the command line gave an option, a repeated option or a switch.
@@ -1553,6 +1595,51 @@ namespace XMAT.Cli
         internal const string FormTypeMessage =
             "--form-type takes N=TYPE: a part number from 1 to the number of --form and --form-string parts, given once, " +
                 "and a media type such as text/plain.";
+
+        internal const string IncludesMessage =
+            "--expand-includes needs --body-file FILE, whose <@INCLUDE@> tokens it expands, and at least one " +
+                "--allow-include FILE; --allow-include needs --expand-includes.";
+
+        internal const string AllowIncludeMessage =
+            "--allow-include takes the full path of a local file, as an <@INCLUDE@> token names it, such as " +
+                "C:\\data\\part.bin: at most 260 characters, each file once in any case, and at most 16 files.";
+
+        internal const string SaveRequestIncludesMessage =
+            "save-request takes --expand-includes only with --include-sensitive: a template keeps no body.";
+
+        // --expand-includes makes the --body-file a template whose <@INCLUDE@> tokens become the bytes of the files
+        // that --allow-include allows, each a path that a token can name (IncludeTemplate.IsValidPath), given once in
+        // any case. Only the paths are checked here, and nothing is read: CliRequestBody reads the template and the
+        // files.
+        private static CliParseResult ReadIncludes(
+            string command, CliArguments arguments, out bool expand, out IReadOnlyList<string> allowed)
+        {
+            expand = Has(arguments, ExpandIncludesSwitch);
+            allowed = null;
+            IReadOnlyList<string> paths = arguments.ValuesOf(AllowIncludeOption);
+            if (!expand && paths.Count == 0)
+            {
+                return null;
+            }
+
+            if (!expand || paths.Count == 0 || !Has(arguments, BodyFileOption))
+            {
+                return CliParseResult.UsageError(command, "cli.usage.missing-option", IncludesMessage);
+            }
+
+            var distinct = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string path in paths)
+            {
+                if (distinct.Count == IncludeTemplate.MaxFiles || !IncludeTemplate.IsValidPath(path) ||
+                    !distinct.Add(path))
+                {
+                    return CliParseResult.UsageError(command, "cli.usage.invalid-value", AllowIncludeMessage);
+                }
+            }
+
+            allowed = paths.ToArray();
+            return null;
+        }
 
         // The multipart form of --form, --form-string and --form-type, in command-line order; null when there is none. Only
         // the syntax, names, file names and types are checked here, and nothing is read: the files and the size are the

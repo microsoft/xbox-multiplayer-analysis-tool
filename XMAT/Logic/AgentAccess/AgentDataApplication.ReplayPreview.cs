@@ -8,6 +8,7 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.Operations;
@@ -32,6 +33,7 @@ namespace XMAT.AgentAccess
         private const string PreviewDeferred = "deferred";
         private const string OptionsInvalidCode = "replay.options.invalid";
         private const string PlanTooLargeCode = "replay.plan.too-large";
+        private const string IncludeTemplateEncoding = "includeTemplate";
 
         private static readonly string[] ProjectedUndetermined = ["requestValidity", "unsafeMethod", "originChange", "transport"];
 
@@ -63,6 +65,7 @@ namespace XMAT.AgentAccess
             RawCodes.Host, RawCodes.Connection, RawCodes.Expect, RawCodes.Upgrade, RawCodes.Trailer, RawCodes.Framing,
             RawCodes.BodyNotAllowed, RawCodes.FixContentLength, RawCodes.Changed, RawCodes.TargetDenied, RawCodes.Proxy,
             RawCodes.ClientCert, RawCodes.WindowsAuth, RawCodes.HttpVersion, RawCodes.Redirects, RawCodes.UnsupportedOption,
+            IncludeCodes.Malformed, IncludeCodes.NoTokens, IncludeCodes.TooMany, IncludeCodes.Unauthorized,
         };
 
         // Recheck required source permissions around awaits; caller cancellation wins within the bounded deadline.
@@ -80,6 +83,7 @@ namespace XMAT.AgentAccess
             {
                 previewing.Token.ThrowIfCancellationRequested();
                 var admitted = new PreviewReader(previewing.Token).Read(request);
+                admitted = await ResolveIncludesAsync(admitted, previewing.Token);
                 return await PreviewAsync(session, admitted, application, previewing.Token);
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
@@ -117,6 +121,44 @@ namespace XMAT.AgentAccess
             RevalidatePreview(session, required, request.Projected);
             return reply;
         }
+
+        // An includeTemplate body is resolved as the composer and xmat resolve one (RequestIncludeOperation), from its
+        // supplied entries only: each token takes the entry that its path names, in any case, and nothing is read from
+        // a disk. A template that cannot be resolved is invalid with its code, and one or a resolved body over the
+        // bound is refused.
+        private static async Task<PreviewRequest> ResolveIncludesAsync(
+            PreviewRequest request, CancellationToken cancellationToken)
+        {
+            if (request.Parsed?.Template is not PreviewIncludeTemplate template)
+                return request;
+            if (!template.Parse.Succeeded)
+                return Unresolved(request, template.Parse.Code);
+            var contents = template.Contents;
+            var resolved = await new RequestIncludeOperation().ExecuteAsync(
+                new RequestIncludeRequest(
+                    template.Parse.Template,
+                    template.Paths,
+                    (path, maxBytes, _) => Task.FromResult(contents[path].LongLength > maxBytes
+                        ? ReplayBodyRead.Failed(IncludeCodes.TooLarge)
+                        : new ReplayBodyRead(contents[path], null)),
+                    MaximumPreviewBodyBytes),
+                OperationContext.None,
+                cancellationToken);
+            if (resolved.Outcome == OperationOutcome.Cancelled)
+                throw new OperationCanceledException(cancellationToken);
+            if (!resolved.Succeeded)
+                return Unresolved(request, resolved.Diagnostics[0].Code);
+            var body = resolved.Value;
+            var parsed = request.Parsed;
+            parsed.Draft.SetBodyBytes(body.TakeBody());
+            var includes = new PreviewIncludes(body.Tokens, body.Files.Length);
+            return request with { Parsed = parsed with { BodyBytes = body.Length, Includes = includes } };
+        }
+
+        // A template that is too large is over the request's bounds; any other is invalid with its code.
+        private static PreviewRequest Unresolved(PreviewRequest request, string code) => code == IncludeCodes.TooLarge
+            ? throw new AgentAccessException(AgentAccessError.LimitExceeded)
+            : request with { Parsed = request.Parsed with { Code = code } };
 
         private void RevalidatePreview(AgentSession session, AgentPermission[] permissions, PreviewProjected projected)
         {
@@ -198,6 +240,12 @@ namespace XMAT.AgentAccess
                     code = admitted.Code;
                 }
             }
+            else if (request.Parsed.Code is { } refused)
+            {
+                // An include template that could not be resolved has no body to check.
+                bodyEncoding = request.Parsed.Encoding;
+                code = refused;
+            }
             else
             {
                 var parsed = request.Parsed;
@@ -232,7 +280,7 @@ namespace XMAT.AgentAccess
                 TimeoutSeconds: described ? (int)options.EffectiveTimeout.TotalSeconds : null,
                 ResponseLimitBytes: described ? options.MaxResponseBytes : null,
                 Verification: new PreviewVerification(options.Verify, projected != null ? PreviewUnknown : PreviewNotApplicable),
-                Body: new PreviewBody(bodyEncoding, bodyBytes, projected == null),
+                Body: new PreviewBody(bodyEncoding, bodyBytes, projected == null, request.Parsed?.Includes),
                 Route: new PreviewRouteReply(route.Kind, observed == null ? null : new PreviewObservation(
                     observed.CaptureId, observed.CaptureRevision, observed.CaptureEpoch, observed.ObservedRunId,
                     AvailabilityName(observed.Availability))),
@@ -338,36 +386,73 @@ namespace XMAT.AgentAccess
                 var method = ReadText(Required(members, "method"));
                 var url = ReadText(Required(members, "url"));
                 var headers = Required(members, "headers");
-                var body = Members(Required(members, "body"), "encoding", "value");
+                var body = Members(Required(members, "body"), "encoding", "value", "includes");
                 var encoding = ReadText(Required(body, "encoding"));
                 var content = Required(body, "value");
+                var includes = Optional(body, "includes");
                 ReplaySequence sequence = null;
                 if (Optional(members, "sequence") is JsonElement numbers && !ReplaySequence.TryParse(ReadText(numbers), out sequence))
                     throw Invalid();
-                if (headers.ValueKind != JsonValueKind.Array || encoding is not ("utf8" or "base64") ||
-                    content.ValueKind != JsonValueKind.String)
+                if (headers.ValueKind != JsonValueKind.Array ||
+                    encoding is not ("utf8" or "base64" or IncludeTemplateEncoding) ||
+                    content.ValueKind != JsonValueKind.String ||
+                    includes.HasValue != (encoding == IncludeTemplateEncoding))
                     throw Invalid();
                 if (method.Length > RequestFileLimits.MaxMethodChars || url.Length > RequestFileLimits.MaxUrlChars ||
                     headers.GetArrayLength() > RequestFileLimits.MaxHeaders)
                     throw Limit();
                 var draft = new RequestReplayDraft { Method = method, Url = url, HeadersText = HeaderText(headers) };
                 long bytes;
-                if (encoding == "utf8")
+                PreviewIncludeTemplate template = null;
+                if (encoding == "base64")
+                {
+                    var decoded = Base64(ReadText(content), MaximumPreviewBodyBytes);
+                    bytes = decoded.Length;
+                    draft.SetBodyBytes(decoded);
+                }
+                else
                 {
                     // Count decoded UTF-8 from the token before materializing text.
                     bytes = RequestFileReader.DecodedUtf8Length(JsonMarshal.GetRawUtf8Value(content)[1..^1]);
                     if (bytes > MaximumPreviewBodyBytes)
                         throw Limit();
                     cancellationToken.ThrowIfCancellationRequested();
-                    draft.BodyText = ReadText(content);
+                    if (includes is JsonElement entries)
+                        template = Template(ReadText(content), entries);
+                    else
+                        draft.BodyText = ReadText(content);
                 }
-                else
+                return new PreviewParsed(draft, sequence, encoding, bytes, template);
+            }
+
+            // An includeTemplate body: its text, parsed as the composer and xmat parse a template, and its entries,
+            // every one of which counts against the bound, used or not. An entry's path is a key that tokens are
+            // matched to, in any case, never opened or looked up, whatever it names.
+            private PreviewIncludeTemplate Template(string text, JsonElement value)
+            {
+                if (value.ValueKind != JsonValueKind.Array)
+                    throw Invalid();
+                if (value.GetArrayLength() > IncludeTemplate.MaxFiles)
+                    throw Limit();
+                var contents = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                var paths = new List<string>();
+                long remaining = MaximumPreviewBodyBytes;
+                foreach (var entry in value.EnumerateArray())
                 {
-                    var decoded = Base64(ReadText(content), MaximumPreviewBodyBytes);
-                    bytes = decoded.Length;
-                    draft.SetBodyBytes(decoded);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var fields = Members(entry, "path", "contentBase64");
+                    var path = ReadText(Required(fields, "path"));
+                    var encoded = ReadText(Required(fields, "contentBase64"));
+                    if (!IncludeTemplate.IsValidPath(path))
+                        throw Invalid();
+                    var decoded = Base64(encoded, (int)remaining);
+                    if (!contents.TryAdd(path, decoded))
+                        throw Invalid();
+                    remaining -= decoded.Length;
+                    paths.Add(path);
                 }
-                return new PreviewParsed(draft, sequence, encoding, bytes);
+                var parse = IncludeTemplate.Parse(text, cancellationToken);
+                return new PreviewIncludeTemplate(parse, paths, contents);
             }
 
             // Bound ordered repeated headers as decoded UTF-8 before joining them.
@@ -552,7 +637,14 @@ namespace XMAT.AgentAccess
             PreviewParsed Parsed, PreviewRaw Raw, PreviewProjected Projected, ReplayOptions Options, bool Unconditional,
             ReplayHttpVersion HttpVersion, PreviewRoute Route);
 
-        private sealed record PreviewParsed(RequestReplayDraft Draft, ReplaySequence Sequence, string Encoding, long BodyBytes);
+        private sealed record PreviewParsed(
+            RequestReplayDraft Draft, ReplaySequence Sequence, string Encoding, long BodyBytes,
+            PreviewIncludeTemplate Template = null, PreviewIncludes Includes = null, string Code = null);
+
+        // An includeTemplate body as read: the template, or why it is not one, and its entries' paths, in the order
+        // given, with their contents by path, in any case.
+        private sealed record PreviewIncludeTemplate(
+            IncludeTemplateParse Parse, IReadOnlyList<string> Paths, IReadOnlyDictionary<string, byte[]> Contents);
 
         private sealed record PreviewRaw(ReplayRawTarget Target, byte[] Request, bool FixContentLength);
 
@@ -572,7 +664,16 @@ namespace XMAT.AgentAccess
 
         private sealed record PreviewVerification(bool Requested, string Baseline);
 
-        private sealed record PreviewBody(string Encoding, long? Bytes, bool Complete);
+        // Includes only for an includeTemplate body that was resolved: how many tokens and files resolved it.
+        private sealed record PreviewBody(
+            string Encoding,
+            long? Bytes,
+            bool Complete,
+            [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] PreviewIncludes Includes = null);
+
+        // Uses counts the tokens: the reply's projection zeroes a number whose field name suggests a secret, as tokens
+        // does.
+        private sealed record PreviewIncludes(int Uses, int Files);
 
         private sealed record PreviewRouteReply(string Kind, PreviewObservation Observation);
 
