@@ -50,6 +50,54 @@
                AutomationProperties.LabeledBy="{Binding ElementName=UrlLabel}"
                Margin="{app:Look NewToken=HeadingDescriptionGap, Original='0,0,0,4'}"/>
       <TextBlock x:Name="UrlHint" TextWrapping="Wrap" Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+      <StackPanel x:Name="PlanPanel"
+                  IsEnabled="{Binding Presenter.CanEditPlan, ElementName=Control, FallbackValue=False}"
+                  Visibility="{Binding Presenter.DraftPlan, ElementName=Control,
+                               Converter={StaticResource visibleWhen}, FallbackValue=Collapsed}">
+        <TextBlock x:Name="MatchModeLabel"/>
+        <ComboBox x:Name="MatchModeBox"
+                  SelectedIndex="{Binding Presenter.DraftMatchModeIndex, ElementName=Control, Mode=TwoWay}"
+                  AutomationProperties.LabeledBy="{Binding ElementName=MatchModeLabel}"
+                  Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+        <TextBlock x:Name="ComparisonLabel"/>
+        <ComboBox x:Name="MatchComparisonBox"
+                  SelectedIndex="{Binding Presenter.DraftComparisonIndex, ElementName=Control, Mode=TwoWay}"
+                  AutomationProperties.LabeledBy="{Binding ElementName=ComparisonLabel}"
+                  Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+        <TextBlock x:Name="MethodLabel"/>
+        <TextBox x:Name="MethodBox"
+                 Text="{Binding Presenter.DraftMethod, ElementName=Control,
+                        Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                 AutomationProperties.LabeledBy="{Binding ElementName=MethodLabel}"
+                 Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+        <TextBlock x:Name="PlanStagesLabel"/>
+        <WrapPanel Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}">
+          <CheckBox x:Name="RequestStageBox"
+                    IsChecked="{Binding Presenter.DraftRequestStage, ElementName=Control, Mode=TwoWay}"
+                    Margin="{app:Look NewToken='0,0,SpaceS,SpaceXS', Original='0,0,8,4'}"/>
+          <CheckBox x:Name="MockStageBox"
+                    IsChecked="{Binding Presenter.DraftMockStage, ElementName=Control, Mode=TwoWay}"
+                    Margin="{app:Look NewToken='0,0,SpaceS,SpaceXS', Original='0,0,8,4'}"/>
+          <CheckBox x:Name="ForwardedStageBox"
+                    IsChecked="{Binding Presenter.DraftForwardedStage, ElementName=Control, Mode=TwoWay}"
+                    Margin="{app:Look NewToken='0,0,SpaceS,SpaceXS', Original='0,0,8,4'}"/>
+        </WrapPanel>
+        <TextBlock x:Name="StatusCodesLabel"/>
+        <TextBox x:Name="StatusFilterBox"
+                 Text="{Binding Presenter.DraftStatusCodes, ElementName=Control,
+                        Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                 AutomationProperties.LabeledBy="{Binding ElementName=StatusCodesLabel}"
+                 Margin="{app:Look NewToken=HeadingDescriptionGap, Original='0,0,0,4'}"/>
+        <TextBlock x:Name="StatusCodesHint" TextWrapping="Wrap"
+                   Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+        <CheckBox x:Name="AnyHttpOriginBox"
+                  IsChecked="{Binding Presenter.DraftAnyHttpOrigin, ElementName=Control, Mode=TwoWay}"
+                  Margin="{app:Look NewToken=HeadingDescriptionGap, Original='0,0,0,4'}">
+          <TextBlock x:Name="AnyHttpOriginLabel" TextWrapping="Wrap"/>
+        </CheckBox>
+        <TextBlock x:Name="ScopeHint" TextWrapping="Wrap"
+                   Margin="{app:Look NewToken=HeadingContentGap, Original='0,0,0,6'}"/>
+      </StackPanel>
       <WrapPanel>
         <Button x:Name="ApplyButton" Click="Apply_Click"
                 IsEnabled="{Binding Presenter.CanApply, ElementName=Control, FallbackValue=False}"
@@ -98,6 +146,16 @@
                 Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
         <Button x:Name="AbortButton" Click="Abort_Click" ToolTipService.ShowOnDisabled="True"
                 Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="ResumeAllButton" Click="ResumeAll_Click" ToolTipService.ShowOnDisabled="True"
+                Content="{Binding Presenter.ResumeAllText, ElementName=Control}"
+                IsEnabled="{Binding Presenter.CanDecideAll, ElementName=Control, FallbackValue=False}"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}"
+                Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="AbortAllButton" Click="AbortAll_Click" ToolTipService.ShowOnDisabled="True"
+                Content="{Binding Presenter.AbortAllText, ElementName=Control}"
+                IsEnabled="{Binding Presenter.CanDecideAll, ElementName=Control, FallbackValue=False}"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}"
+                Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
         <Button x:Name="ShowRequestButton" Click="ShowRequest_Click" ToolTipService.ShowOnDisabled="True"
                 Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
       </WrapPanel>

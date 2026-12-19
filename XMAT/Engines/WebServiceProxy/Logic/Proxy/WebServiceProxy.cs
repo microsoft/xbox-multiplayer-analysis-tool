@@ -1736,8 +1736,15 @@ namespace XMAT.WebServiceCapture.Proxy
         }
 
         internal async Task<BreakpointWaitStatus> EvaluateBufferedOriginAsync(
-            BreakpointCoordinator matched, int connectionId, ClientRequest request, Uri target,
-            ServerResponse response, ClientProcessContext processContext, CancellationToken cancellation)
+            BreakpointCoordinator coordinator,
+            BreakpointFlight matched,
+            int connectionId,
+            ClientRequest request,
+            Uri target,
+            ServerResponse response,
+            ClientProcessContext processContext,
+            EgressProvenance provenance,
+            CancellationToken cancellation)
         {
             if (!await RaiseReceivedWebResponseAsync(connectionId, request, response, cancellation, processContext,
                     deferCaptureUntilWrite: matched != null).ConfigureAwait(false))
@@ -1746,7 +1753,14 @@ namespace XMAT.WebServiceCapture.Proxy
                 return BreakpointWaitStatus.AbortedByPolicy;
             }
             if (matched == null) return BreakpointWaitStatus.Resumed;
-            var decision = await matched.PauseAsync(request, target, cancellation, response).ConfigureAwait(false);
+            var decision = await coordinator.PauseAsync(
+                matched,
+                BreakpointStage.OriginResponse,
+                request,
+                target,
+                cancellation,
+                response,
+                provenance).ConfigureAwait(false);
             cancellation.ThrowIfCancellationRequested();
             return decision;
         }

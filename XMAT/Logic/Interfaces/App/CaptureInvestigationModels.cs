@@ -148,20 +148,37 @@ namespace XMAT.SharedInterfaces
     // Read-only state; Revoked fails closed and cannot undo an already-sent origin request.
     public enum CaptureBreakpointAvailability { Unsupported, NotConfigured, Configured, Armed, Revoked }
 
-    // NoOperator: this host shows no pauses, so none can be decided here.
-    public enum CaptureBreakpointUnsupportedReason { UnsupportedCapture, ReadOnlyCapture, UnsupportedDevice, NoOperator }
+    // NoOperator: this host shows no pauses, so none can be decided here. GatewayRequiresAuthorizedPlan: the applied
+    // setup pauses, but a capture through an upstream gateway pauses only under an AnyHttpOrigin plan.
+    public enum CaptureBreakpointUnsupportedReason
+    {
+        UnsupportedCapture, ReadOnlyCapture, UnsupportedDevice, NoOperator, GatewayRequiresAuthorizedPlan,
+    }
 
+    // OriginResponse is any forwarded response; the pause's egress says which route it took.
     public enum CaptureBreakpointStage { Request, MockResponse, OriginResponse }
 
+    // How a paused message's request left the proxy; Unknown is never read as NotForwarded.
+    public enum CaptureBreakpointEgress { Unknown, NotForwarded, Direct, Upstream }
+
     // A pending pause without the ID that decides it, its URL, method, headers or body.
-    public sealed record CaptureBreakpointPause(long RequestNumber, int BodyBytes, int ExpiresInSeconds);
+    public sealed record CaptureBreakpointPause(long RequestNumber, int BodyBytes, int ExpiresInSeconds)
+    {
+        public CaptureBreakpointStage? Stage { get; init; }
+
+        public CaptureBreakpointEgress Egress { get; init; }
+    }
 
     // Limits and admission-ordered pending rows come from one snapshot.
     public sealed record CaptureBreakpointState(
         Guid SourceId, Guid CaptureId, long CaptureEpoch, CaptureBreakpointAvailability Availability,
         CaptureBreakpointUnsupportedReason? Reason, bool LocalTestCapture, CaptureBreakpointStage? Stage,
         string ListeningEndpoint, int? Capacity, long? ByteLimit, int? MaximumPauseSeconds,
-        IReadOnlyList<CaptureBreakpointPause> Pending);
+        IReadOnlyList<CaptureBreakpointPause> Pending)
+    {
+        // Every configured stage in pipeline order; Stage names one only when it is the only one.
+        public IReadOnlyList<CaptureBreakpointStage> Stages { get; init; }
+    }
 
     public sealed record CaptureReportDocumentDescriptor(long Id, string Type, string Console, long Length);
 

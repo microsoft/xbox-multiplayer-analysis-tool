@@ -361,21 +361,37 @@ new key can ask again.
 
 `xmat_get_breakpoints` reads one capture's breakpoints with exact-source SummaryRead: whether it is a
 local test capture that listens on 127.0.0.1 only, whether pausing is `NotConfigured`, `Configured`,
-`Armed` or `Revoked`, the queue limits and the pending pauses as request number, body bytes and seconds
-until they expire. Request numbers count from 1 in each start of the capture. It never returns pause IDs,
-URLs, methods, headers or bodies, and no tool resumes or aborts a pause: the person at the desktop decides.
+`Armed` or `Revoked`, the stages it pauses at, the queue limits and the pending pauses. `stages` lists the
+stages in pipeline order: `Request`, `MockResponse` for an AutoResponder mock response, and `OriginResponse`
+for the response to a forwarded request. While a run is armed or revoked they are the run's own, otherwise
+those of the applied setup, and `stages` is `null` when the capture is `NotConfigured` or `Unsupported`.
+`stage` is that stage when there is exactly one, and otherwise `null`. Each pending pause gives its request
+number, body bytes, seconds until it expires, its `stage` and its `egress`: `NotForwarded` for a request or
+mock-response pause, whose request has not left XMAT; `Direct` or `Upstream` for a forwarded response, after
+its request went to the origin directly or to the upstream gateway; and `Unknown` when XMAT did not record
+the route, which never claims that the request stayed in XMAT. Request numbers count from 1 in each start of
+the capture. It never returns pause IDs, URLs, methods, headers, bodies or what the setup matches, such as
+patterns, methods, scope or status codes, and no tool resumes or aborts a pause: the person at the desktop
+decides.
+
 Agent Access observes breakpoints but never arms them: `xmat_set_capture_running` starts a capture without
 breakpoints even when its applied setup pauses traffic, and only the toolbar Start at the desktop arms it.
 A capture that cannot pause reports `Unsupported` with a reason: `UnsupportedCapture` for a capture that is
 not a Web Proxy capture, `ReadOnlyCapture` for an imported one, `UnsupportedDevice` for a device other
-than a generic device, and `NoOperator` on a headless host, which shows no pauses. `count` is the full number
-of pending pauses, and `truncated` says the response row or byte limit cut the list. `Revoked` means the
-desktop could no longer show the pauses: until the capture stops, paused requests and later matches at the
-paused stage are closed without a response, and each of their records reports `BreakpointRevoked`. A stop
-or a client that disconnects also closes a paused request without a response but records no intervention.
-Request and mock-response pauses never reach the origin, but at the `OriginResponse` stage the origin has
-already received each matching request, and revocation does not undo its effects. For a local test capture,
-`xmat_get_proxy_options` reports `localTestCapture` and offers only `127.0.0.1` as its source address.
+than a generic device, `NoOperator` on a headless host, which shows no pauses, and
+`GatewayRequiresAuthorizedPlan` for a capture through an upstream gateway whose applied setup pauses traffic
+but is not a Match rule that allows any HTTP origin (`AnyHttpOrigin`), such as a URL kept from before
+the gateway was chosen; a start does not arm that setup. A run that is already armed is reported with the
+stages it was armed with. `count` is the full number of pending pauses, and `truncated` says the response
+row or byte limit cut the list: the complete JSON-RPC reply, sized as if its text block repeated the whole
+reply, fits the session's response limit and never exceeds 1 MiB. `Revoked` means the desktop could no
+longer show the pauses: until the capture stops, paused requests and later matches at its stages are closed
+without a response, and each of their records reports `BreakpointRevoked`. A stop or a client that
+disconnects also closes a paused request without a response but records no intervention. Request and
+mock-response pauses never reach the origin, but at the `OriginResponse` stage each matching request was
+already sent to the origin or the upstream gateway, and revocation does not undo its effects. For a local
+test capture, `xmat_get_proxy_options` reports `localTestCapture` and offers only `127.0.0.1` as its source
+address.
 
 ### Upstream gateway configuration
 

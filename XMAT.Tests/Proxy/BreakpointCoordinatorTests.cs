@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -199,6 +200,71 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public async Task LegacyOriginPauseUsesUnknownRatherThanNotForwardedProvenance()
+        {
+            await using var coordinator = new BreakpointCoordinator(Url, stage: BreakpointStage.OriginResponse);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var response = new ServerResponse { Status = "200" };
+            Task<BreakpointWaitStatus> waiting =
+                coordinator.PauseAsync(new ClientRequest(), Target, limit.Token, response);
+            BreakpointPause pause = await coordinator.ReadNextAsync(limit.Token);
+
+            Assert.Equal(BreakpointStage.OriginResponse, pause.Stage);
+            Assert.Equal(EgressProvenance.Unknown, pause.Provenance);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, coordinator.Decide(pause.Id, resume: true));
+            Assert.Equal(BreakpointWaitStatus.Resumed, await waiting);
+        }
+
+        [Fact]
+        public async Task ResponsePauseWithNoBodyDoesNotReportTheRequestBodySize()
+        {
+            await using var coordinator = new BreakpointCoordinator(Url, stage: BreakpointStage.OriginResponse);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var request = new ClientRequest
+            {
+                Method = "POST",
+                BodyBytes = [1, 2, 3, 4, 5],
+            };
+            var response = new ServerResponse { Status = "204", BodyBytes = null };
+            Task<BreakpointWaitStatus> waiting = coordinator.PauseAsync(request, Target, limit.Token, response);
+
+            BreakpointPauseSummary summary = Assert.Single(coordinator.SnapshotPending());
+            Assert.Equal(0, summary.BodyBytes);
+            BreakpointPause pause = await coordinator.ReadNextAsync(limit.Token);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, coordinator.Decide(pause.Id, resume: true));
+            Assert.Equal(BreakpointWaitStatus.Resumed, await waiting);
+        }
+
+        [Fact]
+        public async Task BatchAdmittedBeforeCaptureEndingKeepsTruthfulPerItemOutcomes()
+        {
+            using var ending = new CancellationTokenSource();
+            await using var coordinator = new BreakpointCoordinator(Url, capacity: 2);
+            coordinator.ClaimForRun(System.Net.IPAddress.Loopback, ending.Token);
+            Task<BreakpointWaitStatus>[] waiting =
+            [
+                coordinator.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, CancellationToken.None),
+                coordinator.PauseAsync(new ClientRequest { RequestNumber = 2 }, Target, CancellationToken.None),
+            ];
+            Guid[] ids = coordinator.SnapshotForOperator().Pending.Select(pause => pause.Id).ToArray();
+            var endingIds = new EndingIds(ids, ending);
+
+            bool admitted = coordinator.TryDecide(
+                endingIds,
+                resume: true,
+                out IReadOnlyList<BreakpointBatchDecisionItem> items);
+
+            Assert.True(admitted);
+            Assert.Equal(
+                [BreakpointDecisionStatus.Accepted, BreakpointDecisionStatus.RunEnded],
+                items.Select(item => item.Status));
+            await endingIds.Cancellation;
+            Assert.Equal(BreakpointWaitStatus.Resumed, await waiting[0]);
+            await coordinator.StopAcceptingAndDrainAsync();
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting[1]);
+        }
+
+        [Fact]
         public async Task PauseCanBeResumedExactlyOnce()
         {
             await using var coordinator = new BreakpointCoordinator(Url, capacity: 1);
@@ -261,6 +327,32 @@ namespace XMAT.Tests.Proxy
                 await coordinator.PauseAsync(new ClientRequest(), Target, timeout.Token));
             Assert.Null(await coordinator.ReadNextAsync(timeout.Token));
             await coordinator.DisposeAsync();
+        }
+
+        private sealed class EndingIds(Guid[] ids, CancellationTokenSource ending) : IReadOnlyList<Guid>
+        {
+            private Task _cancellation = Task.CompletedTask;
+
+            public int Count => ids.Length;
+
+            public Guid this[int index]
+            {
+                get
+                {
+                    if (index == 1)
+                    {
+                        _cancellation = Task.Run(ending.Cancel);
+                        Assert.True(SpinWait.SpinUntil(() => ending.IsCancellationRequested, TimeSpan.FromSeconds(5)));
+                    }
+                    return ids[index];
+                }
+            }
+
+            internal Task Cancellation => _cancellation;
+
+            public IEnumerator<Guid> GetEnumerator() => ((IEnumerable<Guid>)ids).GetEnumerator();
+
+            System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => ids.GetEnumerator();
         }
 
         [Fact]

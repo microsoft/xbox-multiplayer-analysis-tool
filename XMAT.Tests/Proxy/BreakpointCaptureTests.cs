@@ -9,8 +9,11 @@ using System.Net.Sockets;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -110,6 +113,236 @@ namespace XMAT.Tests.Proxy
             BreakpointOperator next = controller.Breakpoints.Operator;
             Assert.NotEqual(run.Generation, next.Generation);
             Assert.Equal(BreakpointDecisionStatus.RunEnded, Decide(next, view.Generation, pause.Id));
+        }
+
+        [Theory]
+        [InlineData("http11", false)]
+        [InlineData("https11", false)]
+        [InlineData("https2", false)]
+        [InlineData("http11", true)]
+        [InlineData("https11", true)]
+        [InlineData("https2", true)]
+        public async Task V2RequestAndActualResponsePauseOnceEachWithFreshIds(string route, bool mockResponse)
+        {
+            (Version version, bool tls) = Route(route);
+            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync(useTls: tls);
+            string url = origin.Url("/chained?mode=full");
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
+            WebServiceDeviceCaptureController controller = capture.Controller;
+            BreakpointStage responseStage =
+                mockResponse ? BreakpointStage.MockResponse : BreakpointStage.OriginResponse;
+            int status = mockResponse ? 201 : 200;
+            var spec = new BreakpointPlanSpec(
+                1,
+                BreakpointTargetScope.LoopbackOnly,
+                new(
+                    new(url, "POST", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.Request |
+                        (mockResponse
+                            ? BreakpointCheckpointFlags.MockResponse
+                            : BreakpointCheckpointFlags.ForwardedResponse),
+                    new HashSet<int> { status }));
+            OperationResult<BreakpointPlan> compiled = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                spec,
+                OperationContext.None,
+                CancellationToken.None);
+            Assert.True(compiled.Succeeded);
+            controller.ApplyBreakpointConfiguration(new(
+                LocalTestCapture: true,
+                PauseEnabled: true,
+                Target: null,
+                Plan: compiled.Value));
+            if (mockResponse)
+            {
+                controller.AutoResponder.Add(new AutoResponderRule(url, "POST", status, "", "mock", 0));
+            }
+            await controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            using HttpClient client = capture.CreateClient();
+            using var limit = new CancellationTokenSource(Budget);
+
+            using HttpRequestMessage message = NewRequest(HttpMethod.Post, url, version);
+            message.Content = DroppedRequests.EmptyBody();
+            Task<HttpResponseMessage> sending = client.SendAsync(message, limit.Token);
+            BreakpointOperator run = controller.Breakpoints.Operator;
+            BreakpointOperatorView requestView = await ViewAsync(
+                controller,
+                view => view.Pending.Count == 1 && view.Pending[0].Stage == BreakpointStage.Request);
+            BreakpointPause requestPause = requestView.Pending[0];
+            Assert.Equal(EgressProvenance.NotForwarded, requestPause.Provenance);
+            Assert.Empty(origin.Requests);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, Decide(run, requestView.Generation, requestPause.Id));
+
+            BreakpointOperatorView responseView = await ViewAsync(
+                controller,
+                view => view.Pending.Count == 1 && view.Pending[0].Stage == responseStage);
+            BreakpointPause responsePause = responseView.Pending[0];
+            Assert.NotEqual(requestPause.Id, responsePause.Id);
+            Assert.Equal(
+                mockResponse ? EgressProvenance.NotForwarded : EgressProvenance.Direct,
+                responsePause.Provenance);
+            Assert.False(sending.IsCompleted);
+            Assert.Equal(mockResponse ? 0 : 1, origin.Requests.Count);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, Decide(run, responseView.Generation, responsePause.Id));
+
+            using HttpResponseMessage response = await sending;
+            Assert.Equal(status, (int)response.StatusCode);
+            Assert.Empty(run.Snapshot().Pending);
+            Assert.Equal(mockResponse ? 0 : 1, origin.Requests.Count);
+            await controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+        }
+
+        [Theory]
+        [InlineData("http11", "HEAD", 200)]
+        [InlineData("http11", "GET", 204)]
+        [InlineData("http11", "GET", 304)]
+        [InlineData("https2", "HEAD", 200)]
+        [InlineData("https2", "GET", 204)]
+        [InlineData("https2", "GET", 304)]
+        public async Task MatchedBodylessResponseScriptSeesTheOriginalEmptyBody(
+            string route,
+            string methodName,
+            int status)
+        {
+            (Version version, bool tls) = Route(route);
+            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync(context =>
+            {
+                context.Response.StatusCode = status;
+                return Task.CompletedTask;
+            }, useTls: tls);
+            string url = origin.Url("/bodyless-script");
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
+            capture.Controller.ApplyBreakpointConfiguration(Pausing(url, BreakpointStage.OriginResponse));
+            await capture.EnableResponseScriptAsync(
+                "if (Params.Request.Method != \"CONNECT\") { " +
+                "Params.Response.Headers[\"X-Script-Body-Length\"] = " +
+                "Params.Response.BodyBytes.Length.ToString(); " +
+                "Params.Response.BodyBytes = System.Text.Encoding.UTF8.GetBytes(\"scripted\"); }");
+            await capture.Controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            using HttpClient client = capture.CreateClient();
+            using var limit = new CancellationTokenSource(Budget);
+            using var request = NewRequest(new HttpMethod(methodName), url, version);
+            Task<HttpResponseMessage> sending = client.SendAsync(request, limit.Token);
+            BreakpointOperator run = capture.Controller.Breakpoints.Operator;
+            BreakpointOperatorView view = await ViewAsync(
+                capture.Controller,
+                current => current.Pending.Count == 1 && current.Pending[0].Stage == BreakpointStage.OriginResponse);
+
+            Assert.Equal(BreakpointDecisionStatus.Accepted, Decide(run, view.Generation, view.Pending[0].Id));
+            using HttpResponseMessage response = await sending;
+            Assert.Equal(status, (int)response.StatusCode);
+            Assert.Equal("0", Assert.Single(response.Headers.GetValues("X-Script-Body-Length")));
+            Assert.Empty(await response.Content.ReadAsByteArrayAsync(limit.Token));
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+            var row = new ProxyConnectionModel(capture.RowFor("/bodyless-script"));
+            Assert.Empty(row.ResponseBody ?? Array.Empty<byte>());
+        }
+
+        [Theory]
+        [InlineData("http11")]
+        [InlineData("https11")]
+        [InlineData("https2")]
+        public async Task V2FilteredOutResponseStillFinalizesTheCapture(string route)
+        {
+            (Version version, bool tls) = Route(route);
+            await using LoopbackOrigin origin = await LoopbackOrigin.StartAsync(useTls: tls);
+            string url = origin.Url("/status-filter");
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
+            var spec = new BreakpointPlanSpec(
+                1,
+                BreakpointTargetScope.LoopbackOnly,
+                new(
+                    new(url, "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.ForwardedResponse,
+                    new HashSet<int> { 201 }));
+            OperationResult<BreakpointPlan> compiled = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                spec,
+                OperationContext.None,
+                CancellationToken.None);
+            Assert.True(compiled.Succeeded);
+            capture.Controller.ApplyBreakpointConfiguration(new(
+                LocalTestCapture: true,
+                PauseEnabled: true,
+                Target: null,
+                Plan: compiled.Value));
+            await capture.Controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            BreakpointOperator run = capture.Controller.Breakpoints.Operator;
+            using HttpClient client = capture.CreateClient();
+            using var limit = new CancellationTokenSource(Budget);
+            using var request = NewRequest(HttpMethod.Get, url, version);
+            using HttpResponseMessage response = await client.SendAsync(request, limit.Token);
+
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Empty(run.Snapshot().Pending);
+            Assert.Single(origin.Requests);
+            var row = new ProxyConnectionModel(capture.RowFor("/status-filter"));
+            Assert.Equal("200", row.Status);
+            Assert.True(row.HasRecordedResponseTimestamp);
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
+        }
+
+        [Fact]
+        public async Task AnyHttpOriginPlanMatchesRequestedOriginThroughGateway()
+        {
+            const string Url = "http://origin.invalid/chained?mode=full";
+            await using var gateway = new LoopbackProxy(_ =>
+                new ProxyAnswer.Respond(new(Status: 202, Reason: "Gateway", Body: "gateway"u8.ToArray())));
+            using X509Certificate2 certificate = ProxyTestHarness.CreateCertificate();
+            await using LiveProxyCapture capture = LiveProxyCapture.Create(certificate);
+            Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                gateway.Url,
+                GatewayAuthenticationKind.None,
+                null,
+                UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                out UpstreamGatewayConfiguration upstream,
+                out _));
+            capture.Controller.SetGatewayConfiguration(upstream);
+            var spec = new BreakpointPlanSpec(
+                1,
+                BreakpointTargetScope.AnyHttpOrigin,
+                new(
+                    new(Url, "POST", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                    new HashSet<int> { 202 }));
+            OperationResult<BreakpointPlan> compiled = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                spec,
+                OperationContext.None,
+                CancellationToken.None);
+            Assert.True(compiled.Succeeded);
+            capture.Controller.ApplyBreakpointConfiguration(new(
+                LocalTestCapture: true,
+                PauseEnabled: true,
+                Target: null,
+                Plan: compiled.Value));
+            await capture.Controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            BreakpointOperator run = capture.Controller.Breakpoints.Operator;
+            using HttpClient client = capture.CreateClient();
+            using var limit = new CancellationTokenSource(Budget);
+            Task<HttpResponseMessage> sending = client.PostAsync(Url, DroppedRequests.EmptyBody(), limit.Token);
+
+            BreakpointOperatorView requestView = await ViewAsync(
+                capture.Controller,
+                view => view.Pending.Count == 1 && view.Pending[0].Stage == BreakpointStage.Request);
+            BreakpointPause requestPause = requestView.Pending[0];
+            Assert.Equal(EgressProvenance.NotForwarded, requestPause.Provenance);
+            Assert.Empty(gateway.Requests);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, Decide(run, requestView.Generation, requestPause.Id));
+
+            BreakpointOperatorView responseView = await ViewAsync(
+                capture.Controller,
+                view => view.Pending.Count == 1 && view.Pending[0].Stage == BreakpointStage.OriginResponse);
+            BreakpointPause responsePause = responseView.Pending[0];
+            Assert.NotEqual(requestPause.Id, responsePause.Id);
+            Assert.Equal(EgressProvenance.Upstream, responsePause.Provenance);
+            Assert.Equal(Url, Assert.Single(gateway.Requests).Target);
+            Assert.Equal(BreakpointDecisionStatus.Accepted, Decide(run, responseView.Generation, responsePause.Id));
+
+            using HttpResponseMessage response = await sending;
+            Assert.Equal((HttpStatusCode)202, response.StatusCode);
+            Assert.Equal("gateway", await response.Content.ReadAsStringAsync(limit.Token));
+            await capture.Controller.StopProxyAsync().WaitAsync(LiveProxyCapture.StopBudget);
         }
 
         [Fact]

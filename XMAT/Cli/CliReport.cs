@@ -37,6 +37,13 @@ namespace XMAT.Cli
 
     internal sealed record CliCheck(string Id, bool Passed, string Code = null);
 
+    internal sealed record CliBreakpointPhaseReport(string Stage, int Paused, int Resumed, int Aborted);
+
+    internal sealed record CliBreakpointReport(
+        string Scope,
+        IReadOnlyList<CliBreakpointPhaseReport> Phases,
+        int Skipped);
+
     // The storedText that a replay, save-request or curl summary reports for an input without stored text to classify: a
     // request file or a --url request (Q).
     internal static class CliStoredText
@@ -293,6 +300,7 @@ namespace XMAT.Cli
         internal CliExportReport Export { get; set; }
         internal CaptureProxyResult Capture { get; set; }
         internal CaptureGatewaySettings CaptureGateway { get; set; }
+        internal CliBreakpointReport Breakpoints { get; set; }
 
         internal CliReplayReport Replay { get; set; }
 

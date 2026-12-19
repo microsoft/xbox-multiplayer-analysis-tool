@@ -4,6 +4,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.WebServiceCapture.Proxy;
@@ -21,12 +22,18 @@ namespace XMAT.Operations.Captures
         private static long s_lastGeneration;
 
         private readonly BreakpointCoordinator _queue;
+        private readonly object _decisionGate = new();
         private readonly CancellationTokenSource _ending = new();
         private Task _updates = Task.CompletedTask;
         private Action<Exception> _lost;
         private int _updatesStarted;
         private int _applyWaiting;
         private int _isLost;
+        private bool _decisionAdmissionEnded;
+        private bool _disposing;
+
+        [TestSeam]
+        internal Action SingleDecisionAdmitted { get; set; }
 
         internal BreakpointOperator(BreakpointCoordinator queue)
         {
@@ -38,8 +45,12 @@ namespace XMAT.Operations.Captures
 
         // Unique in this process, so a decision or view from another run never applies to this one.
         internal long Generation { get; }
+        internal BreakpointPlan Plan => _queue.Plan;
         internal BreakpointTarget Target => _queue.Target;
-        internal BreakpointStage Stage => Target.Stage;
+        internal BreakpointStage Stage => Target?.Stage ??
+            throw new InvalidOperationException("A Match rule does not expose the Exact loopback URL stage property.");
+        internal BreakpointCheckpointFlags Stages => Plan.Stages;
+        internal IReadOnlySet<int> StatusCodes => Plan.StatusCodes;
         internal int Capacity => _queue.Capacity;
         internal long ByteLimit => _queue.ByteLimit;
         internal TimeSpan MaximumPause => _queue.MaximumPause;
@@ -61,11 +72,33 @@ namespace XMAT.Operations.Captures
 
         internal BreakpointDecisionStatus TryDecide(long generation, Guid pauseId, bool resume)
         {
-            if (generation != Generation || _ending.IsCancellationRequested || IsLost)
+            lock (_decisionGate)
             {
-                return BreakpointDecisionStatus.RunEnded;
+                if (generation != Generation || _decisionAdmissionEnded || IsLost)
+                {
+                    return BreakpointDecisionStatus.RunEnded;
+                }
+                SingleDecisionAdmitted?.Invoke();
+                return _queue.Decide(pauseId, resume);
             }
-            return _queue.Decide(pauseId, resume);
+        }
+
+        internal bool TryDecide(
+            long generation,
+            IReadOnlyList<Guid> pauseIds,
+            bool resume,
+            out IReadOnlyList<BreakpointBatchDecisionItem> items)
+        {
+            ArgumentNullException.ThrowIfNull(pauseIds);
+            lock (_decisionGate)
+            {
+                if (generation != Generation || _decisionAdmissionEnded || IsLost)
+                {
+                    items = RunEnded(pauseIds);
+                    return false;
+                }
+                return _queue.TryDecide(pauseIds, resume, out items);
+            }
         }
 
         internal ValueTask<BreakpointPause> ReadNextAsync(CancellationToken cancellation) => _queue.ReadNextAsync(cancellation);
@@ -150,13 +183,24 @@ namespace XMAT.Operations.Captures
             {
                 return;
             }
+            lock (_decisionGate)
+            {
+                _decisionAdmissionEnded = true;
+            }
             _lost(reason);
         }
 
         // Stop updates without ending pauses; call outside locks used by posting/apply.
         public async ValueTask DisposeAsync()
         {
-            if (!_ending.IsCancellationRequested)
+            bool cancel;
+            lock (_decisionGate)
+            {
+                cancel = !_disposing;
+                _disposing = true;
+                _decisionAdmissionEnded = true;
+            }
+            if (cancel)
             {
                 await _ending.CancelAsync().ConfigureAwait(false);
             }
@@ -165,5 +209,10 @@ namespace XMAT.Operations.Captures
                 await _updates.ConfigureAwait(false);
             }
         }
+
+        private static IReadOnlyList<BreakpointBatchDecisionItem> RunEnded(IReadOnlyList<Guid> pauseIds) =>
+            Array.AsReadOnly(pauseIds
+                .Select(id => new BreakpointBatchDecisionItem(id, BreakpointDecisionStatus.RunEnded))
+                .ToArray());
     }
 }

@@ -38,8 +38,31 @@ namespace XMAT.WebServiceCapture
             StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_REQUEST"));
             StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_ORIGIN"));
             StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_MOCK"));
+            StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_REQUEST_MOCK"));
+            StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_REQUEST_ORIGIN"));
+            StageBox.Items.Add(Text("BREAKPOINTS_STAGE_OPTION_ALL"));
             UrlLabel.Text = Text("BREAKPOINTS_URL_LABEL");
             UrlHint.Text = Text("BREAKPOINTS_URL_HINT");
+            MatchModeLabel.Text = Text("BREAKPOINTS_MATCH_MODE_LABEL");
+            MatchModeBox.Items.Add(Text("BREAKPOINTS_MATCH_GLOB"));
+            MatchModeBox.Items.Add(Text("BREAKPOINTS_MATCH_EXACT"));
+            MatchModeBox.Items.Add(Text("BREAKPOINTS_MATCH_CONTAINS"));
+            MatchModeBox.Items.Add(Text("BREAKPOINTS_MATCH_NOT"));
+            MatchModeBox.Items.Add(Text("BREAKPOINTS_MATCH_REGEX"));
+            ComparisonLabel.Text = Text("BREAKPOINTS_COMPARISON_LABEL");
+            MatchComparisonBox.Items.Add(Text("BREAKPOINTS_COMPARISON_NATIVE"));
+            MatchComparisonBox.Items.Add(Text("BREAKPOINTS_COMPARISON_ORDINAL"));
+            MatchComparisonBox.Items.Add(Text("BREAKPOINTS_COMPARISON_IGNORE_CASE"));
+            MethodLabel.Text = Text("BREAKPOINTS_METHOD_LABEL");
+            PlanStagesLabel.Text = Text("BREAKPOINTS_PLAN_STAGES_LABEL");
+            RequestStageBox.Content = Text("BREAKPOINTS_STAGE_REQUEST");
+            MockStageBox.Content = Text("BREAKPOINTS_STAGE_MOCK");
+            ForwardedStageBox.Content = Text("BREAKPOINTS_STAGE_ORIGIN");
+            StatusCodesLabel.Text = Text("BREAKPOINTS_STATUS_CODES_LABEL");
+            StatusCodesHint.Text = Text("BREAKPOINTS_STATUS_CODES_HINT");
+            AnyHttpOriginLabel.Text = Text("BREAKPOINTS_SCOPE_ANY");
+            AnyHttpOriginBox.ToolTip = Text("BREAKPOINTS_SCOPE_HINT");
+            ScopeHint.Text = Text("BREAKPOINTS_SCOPE_HINT");
             ApplyButton.Content = Text("BREAKPOINTS_APPLY");
             ApplyButton.ToolTip = Text("BREAKPOINTS_APPLY_TIP");
             RevertButton.Content = Text("BREAKPOINTS_REVERT");
@@ -53,6 +76,8 @@ namespace XMAT.WebServiceCapture
             AutomationProperties.SetName(PauseGrid, Text("BREAKPOINTS_GRID_NAME"));
             ResumeButton.Content = Text("BREAKPOINTS_RESUME");
             AbortButton.Content = Text("BREAKPOINTS_ABORT");
+            ResumeAllButton.ToolTip = Text("BREAKPOINTS_RESUME_ALL_TIP");
+            AbortAllButton.ToolTip = Text("BREAKPOINTS_ABORT_ALL_TIP");
             ShowRequestButton.Content = Text("BREAKPOINTS_SHOW_REQUEST");
             _ticks = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = TimeSpan.FromSeconds(1) };
             _ticks.Tick += Ticks_Tick;
@@ -224,7 +249,18 @@ namespace XMAT.WebServiceCapture
             {
                 return;
             }
-            foreach (Control control in new Control[] { PauseBox, LocalTestBox, StageBox, UrlBox })
+            foreach (Control control in new Control[]
+            {
+                PauseBox,
+                LocalTestBox,
+                StageBox,
+                UrlBox,
+                MatchModeBox,
+                MatchComparisonBox,
+                MethodBox,
+                StatusFilterBox,
+                AnyHttpOriginBox,
+            })
             {
                 if (control.IsEnabled && control.Focus())
                 {
@@ -237,11 +273,23 @@ namespace XMAT.WebServiceCapture
 
         private void Abort_Click(object sender, RoutedEventArgs e) => Decide(resume: false);
 
+        private void ResumeAll_Click(object sender, RoutedEventArgs e) => DecideAll(resume: true);
+
+        private void AbortAll_Click(object sender, RoutedEventArgs e) => DecideAll(resume: false);
+
         private void Decide(bool resume)
         {
             if (_attached != null && PauseGrid.SelectedItem is BreakpointPauseRow row)
             {
                 Notice(_attached.Decide(row, resume));
+            }
+        }
+
+        private void DecideAll(bool resume)
+        {
+            if (_attached != null)
+            {
+                Notice(_attached.DecideAll(resume));
             }
         }
 

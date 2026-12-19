@@ -67,6 +67,7 @@ namespace XMAT.Cli
         AutoResponderFarxRequest AutoResponderFarx = null,
         string BreakpointUrl = null,
         BreakpointStage BreakpointStage = BreakpointStage.Request,
+        string BreakpointPlanPath = null,
         Guid? ReplayRouteInstanceId = null,
         CliGatewayRequest Gateway = null);
 

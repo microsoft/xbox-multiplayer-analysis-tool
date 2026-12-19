@@ -7,12 +7,17 @@ using System.Text.Json;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using XMAT.ApplicationServices;
+using XMAT.DataAbstractionLayer;
 using XMAT.NetworkTrace;
 using XMAT.NetworkTrace.Models;
 using XMAT.NetworkTraceCaptureAnalysis;
 using XMAT.NetworkTraceCaptureAnalysis.Models;
 using XMAT.Models;
+using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
+using XMAT.WebServiceCapture;
+using XMAT.WebServiceCapture.Models;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests
 {
@@ -297,6 +302,250 @@ namespace XMAT.Tests
                 queries.Continue();
                 Assert.Equal(CaptureDataError.DetailNotFound, Assert.Throws<CaptureDataException>(() => Complete(read)).Error);
             });
+        }
+
+        [Fact]
+        public void GatewayCaptureDoesNotProjectStaleLegacyBreakpointConfiguration()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("gateway breakpoint device");
+                var noPlan = new ScriptCaptureContext("gateway without breakpoints");
+                model.CaptureDeviceContexts.Add(context);
+                model.CaptureDeviceContexts.Add(noPlan);
+                context.Controller.ApplyBreakpointConfiguration(new(
+                    true,
+                    true,
+                    BreakpointTarget.Create("http://127.0.0.1:8080/legacy", BreakpointStage.Request, "url")));
+                Assert.True(UpstreamGatewayConfiguration.TryCreate(
+                    "http://gateway.test:8080",
+                    GatewayAuthenticationKind.None,
+                    null,
+                    UpstreamGatewayConfiguration.DefaultConnectTimeoutSeconds,
+                    out UpstreamGatewayConfiguration gateway,
+                    out GatewayConfigurationFailure failure),
+                    failure.ToString());
+                context.Controller.SetGatewayConfiguration(gateway);
+                noPlan.Controller.SetGatewayConfiguration(gateway);
+                Guid source = Complete(model.CaptureQueries.GetSourcesAsync()).Single().Id;
+                Guid capture = model.CaptureCatalog.DescribeTarget(context).Id;
+                Guid noPlanCapture = model.CaptureCatalog.DescribeTarget(noPlan).Id;
+
+                CaptureBreakpointState state =
+                    Complete(model.CaptureInvestigation.GetBreakpointsAsync(source, capture));
+
+                Assert.Equal(CaptureBreakpointAvailability.Unsupported, state.Availability);
+                Assert.Equal(CaptureBreakpointUnsupportedReason.GatewayRequiresAuthorizedPlan, state.Reason);
+                Assert.True(state.LocalTestCapture);
+                Assert.Null(state.Stage);
+                Assert.Null(state.Stages);
+                Assert.Null(state.Capacity);
+                Assert.Empty(state.Pending);
+                // The start gate refuses to arm it for the same reason, before the capture listens.
+                Assert.Equal(CaptureOperationFailure.BreakpointsUnavailable, Complete(
+                    model.CaptureOperations.SetRunningAsync(context, CaptureStartIntent.ArmBreakpoints)).Failure);
+                Assert.False(context.Controller.IsRunning);
+                CaptureBreakpointState unconfigured =
+                    Complete(model.CaptureInvestigation.GetBreakpointsAsync(source, noPlanCapture));
+                Assert.Equal(CaptureBreakpointAvailability.NotConfigured, unconfigured.Availability);
+                Assert.Null(unconfigured.Reason);
+                Assert.Null(unconfigured.Stages);
+            });
+        }
+
+        [Fact]
+        public void GatewayCapturePausesOnlyUnderAnAppliedAnyHttpOriginPlan()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var loopback = new ScriptCaptureContext("gateway loopback plan");
+                var authorized = new ScriptCaptureContext("gateway any-origin plan");
+                model.CaptureDeviceContexts.Add(loopback);
+                model.CaptureDeviceContexts.Add(authorized);
+                UpstreamGatewayConfiguration gateway = BreakpointObserverTestData.Gateway();
+                loopback.Controller.ApplyBreakpointConfiguration(BreakpointObserverTestData.Pausing(
+                    BreakpointCheckpointFlags.Request));
+                loopback.Controller.SetGatewayConfiguration(gateway);
+                authorized.Controller.SetGatewayConfiguration(gateway);
+                authorized.Controller.ApplyBreakpointConfiguration(BreakpointObserverTestData.Pausing(
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                    BreakpointTargetScope.AnyHttpOrigin));
+
+                CaptureBreakpointState stale = Breakpoints(model, loopback);
+                Assert.Equal(CaptureBreakpointAvailability.Unsupported, stale.Availability);
+                Assert.Equal(CaptureBreakpointUnsupportedReason.GatewayRequiresAuthorizedPlan, stale.Reason);
+                Assert.Null(stale.Stage);
+                Assert.Null(stale.Stages);
+                CaptureBreakpointState eligible = Breakpoints(model, authorized);
+                Assert.Equal(CaptureBreakpointAvailability.Configured, eligible.Availability);
+                Assert.Null(eligible.Reason);
+                Assert.Null(eligible.Stage);
+                Assert.Equal([CaptureBreakpointStage.Request, CaptureBreakpointStage.OriginResponse], eligible.Stages);
+                Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, eligible.Capacity);
+            });
+        }
+
+        [Fact]
+        public void ConfiguredStagesAreExplicitAndTheLegacyStageNamesOnlyASingleStage()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("staged device");
+                model.CaptureDeviceContexts.Add(context);
+                CaptureBreakpointState Apply(BreakpointConfiguration configuration)
+                {
+                    context.Controller.ApplyBreakpointConfiguration(configuration);
+                    return Breakpoints(model, context);
+                }
+
+                CaptureBreakpointState legacy = Apply(new(true, true, BreakpointTarget.Create(
+                    "http://127.0.0.1:9/legacy", BreakpointStage.OriginResponse, "url")));
+                Assert.Equal(CaptureBreakpointAvailability.Configured, legacy.Availability);
+                Assert.Equal(CaptureBreakpointStage.OriginResponse, legacy.Stage);
+                Assert.Equal([CaptureBreakpointStage.OriginResponse], legacy.Stages);
+
+                CaptureBreakpointState single =
+                    Apply(BreakpointObserverTestData.Pausing(BreakpointCheckpointFlags.MockResponse));
+                Assert.Equal(CaptureBreakpointStage.MockResponse, single.Stage);
+                Assert.Equal([CaptureBreakpointStage.MockResponse], single.Stages);
+
+                CaptureBreakpointState every =
+                    Apply(BreakpointObserverTestData.Pausing(BreakpointObserverTestData.EveryCheckpoint));
+                Assert.Equal(CaptureBreakpointAvailability.Configured, every.Availability);
+                Assert.Null(every.Stage);
+                Assert.Equal(BreakpointObserverTestData.EveryStage, every.Stages);
+                Assert.Equal(BreakpointCoordinator.MaximumQueueCapacity, every.Capacity);
+                Assert.Equal(BreakpointCoordinator.MaximumRetainedBytes, every.ByteLimit);
+                Assert.Equal(30, every.MaximumPauseSeconds);
+
+                CaptureBreakpointState off = Apply(BreakpointConfiguration.None);
+                Assert.Equal(CaptureBreakpointAvailability.NotConfigured, off.Availability);
+                Assert.Null(off.Stage);
+                Assert.Null(off.Stages);
+            });
+        }
+
+        [Fact]
+        public void EachPauseShowsItsStageAndEgressFromTheRunThatAdmittedIt()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("gateway breakpoint run");
+                model.CaptureDeviceContexts.Add(context);
+                context.Controller.SetGatewayConfiguration(BreakpointObserverTestData.Gateway());
+                BreakpointConfiguration pausing = BreakpointObserverTestData.Pausing(
+                    BreakpointObserverTestData.EveryCheckpoint, BreakpointTargetScope.AnyHttpOrigin);
+                context.Controller.ApplyBreakpointConfiguration(pausing);
+                var queue = new BreakpointCoordinator(pausing.Plan);
+                var run = new BreakpointOperator(queue);
+                var pauses = new List<Task<BreakpointWaitStatus>>();
+                using var ending = new CancellationTokenSource();
+                try
+                {
+                    context.Controller.Breakpoints.BeginRun(run, "127.0.0.1:8123");
+                    var uri = new Uri(BreakpointObserverTestData.OriginUrl);
+                    void Pause(BreakpointStage stage, int number, EgressProvenance provenance)
+                    {
+                        ServerResponse response = stage == BreakpointStage.Request
+                            ? null
+                            : new() { Status = "200", BodyBytes = new byte[7] };
+                        pauses.Add(queue.PauseAsync(queue.BeginFlight("GET", uri), stage,
+                            new ClientRequest { RequestNumber = number, Method = "GET", BodyBytes = new byte[2] }, uri,
+                            ending.Token, response, provenance));
+                    }
+                    Pause(BreakpointStage.Request, 4, EgressProvenance.NotForwarded);
+                    Pause(BreakpointStage.OriginResponse, 5, EgressProvenance.Upstream);
+                    Pause(BreakpointStage.MockResponse, 6, EgressProvenance.NotForwarded);
+                    // Provenance that the forwarding path did not supply stays Unknown, never NotForwarded.
+                    Pause(BreakpointStage.OriginResponse, 8, EgressProvenance.Unknown);
+
+                    CaptureBreakpointState armed = Breakpoints(model, context);
+                    Assert.Equal(CaptureBreakpointAvailability.Armed, armed.Availability);
+                    Assert.Null(armed.Stage);
+                    Assert.Equal(BreakpointObserverTestData.EveryStage, armed.Stages);
+                    Assert.Equal([4L, 5L, 6L, 8L], armed.Pending.Select(pause => pause.RequestNumber));
+                    Assert.Equal<CaptureBreakpointStage?>(
+                        [CaptureBreakpointStage.Request, CaptureBreakpointStage.OriginResponse,
+                            CaptureBreakpointStage.MockResponse, CaptureBreakpointStage.OriginResponse],
+                        armed.Pending.Select(pause => pause.Stage));
+                    Assert.Equal(
+                        [CaptureBreakpointEgress.NotForwarded, CaptureBreakpointEgress.Upstream,
+                            CaptureBreakpointEgress.NotForwarded, CaptureBreakpointEgress.Unknown],
+                        armed.Pending.Select(pause => pause.Egress));
+                    Assert.Equal([2, 7, 7, 7], armed.Pending.Select(pause => pause.BodyBytes));
+
+                    context.Controller.Breakpoints.MarkRevoked(run.Generation);
+                    CaptureBreakpointState revoked = Breakpoints(model, context);
+                    Assert.Equal(CaptureBreakpointAvailability.Revoked, revoked.Availability);
+                    Assert.Null(revoked.Stage);
+                    Assert.Equal(BreakpointObserverTestData.EveryStage, revoked.Stages);
+                    Assert.Empty(revoked.Pending);
+                }
+                finally
+                {
+                    context.Controller.Breakpoints.EndRun(run.Generation);
+                    ending.Cancel();
+                    CaptureDeviceTestData.Finish(Task.WhenAll(pauses));
+                    CaptureDeviceTestData.Finish(run.DisposeAsync().AsTask());
+                    CaptureDeviceTestData.Finish(queue.DisposeAsync().AsTask());
+                }
+            });
+        }
+
+        [Fact]
+        public void AnAdmittedRunIsDescribedByItsOwnFrozenStagesRatherThanTheAppliedSetup()
+        {
+            application.Run(_ =>
+            {
+                using var database = CaptureInvestigationTestData.WebDatabase();
+                var model = new CaptureAppModel { ActiveDatabase = database };
+                var context = new ScriptCaptureContext("stale gateway with a run");
+                model.CaptureDeviceContexts.Add(context);
+                context.Controller.ApplyBreakpointConfiguration(new(true, true, BreakpointTarget.Create(
+                    "http://127.0.0.1:9/legacy", BreakpointStage.Request, "url")));
+                context.Controller.SetGatewayConfiguration(BreakpointObserverTestData.Gateway());
+                // A standalone run stands in for one admitted earlier; the applied setup no longer qualifies.
+                BreakpointConfiguration admitted = BreakpointObserverTestData.Pausing(
+                    BreakpointCheckpointFlags.MockResponse | BreakpointCheckpointFlags.ForwardedResponse,
+                    BreakpointTargetScope.AnyHttpOrigin);
+                var queue = new BreakpointCoordinator(admitted.Plan);
+                var run = new BreakpointOperator(queue);
+                try
+                {
+                    context.Controller.Breakpoints.BeginRun(run, "127.0.0.1:8124");
+                    CaptureBreakpointState armed = Breakpoints(model, context);
+                    Assert.Equal(CaptureBreakpointAvailability.Armed, armed.Availability);
+                    Assert.Null(armed.Reason);
+                    Assert.Null(armed.Stage);
+                    Assert.Equal(
+                        [CaptureBreakpointStage.MockResponse, CaptureBreakpointStage.OriginResponse], armed.Stages);
+                    Assert.Equal("127.0.0.1:8124", armed.ListeningEndpoint);
+                }
+                finally
+                {
+                    context.Controller.Breakpoints.EndRun(run.Generation);
+                    CaptureDeviceTestData.Finish(run.DisposeAsync().AsTask());
+                    CaptureDeviceTestData.Finish(queue.DisposeAsync().AsTask());
+                }
+                CaptureBreakpointState ended = Breakpoints(model, context);
+                Assert.Equal(CaptureBreakpointAvailability.Unsupported, ended.Availability);
+                Assert.Equal(CaptureBreakpointUnsupportedReason.GatewayRequiresAuthorizedPlan, ended.Reason);
+            });
+        }
+
+        private static CaptureBreakpointState Breakpoints(CaptureAppModel model, ICaptureDeviceContext context)
+        {
+            Guid source = Complete(model.CaptureQueries.GetSourcesAsync()).Single().Id;
+            Guid capture = model.CaptureCatalog.DescribeTarget(context).Id;
+            return Complete(model.CaptureInvestigation.GetBreakpointsAsync(source, capture));
         }
 
         private sealed class DelayedQueries : ICaptureQueries

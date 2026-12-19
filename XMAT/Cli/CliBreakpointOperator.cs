@@ -3,7 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +17,11 @@ namespace XMAT.Cli
 {
     internal static class CliBreakpointOperator
     {
-        internal static async Task RunAsync(BreakpointOperator target, CliConsole console, CancellationTokenSource lifetime)
+        internal static async Task RunAsync(
+            BreakpointOperator target,
+            CliConsole console,
+            CancellationTokenSource lifetime,
+            CliBreakpointSummary summary = null)
         {
             CancellationToken token = lifetime.Token;
             Task notices = ShowPausesAsync();
@@ -25,16 +31,58 @@ namespace XMAT.Cli
                 {
                     string command = await console.ReadOperatorCommand(token).ConfigureAwait(false);
                     if (command == null) break;
+                    if (command is "resume-all" or "abort-all")
+                    {
+                        bool resumeAll = command == "resume-all";
+                        BreakpointOperatorView snapshot = target.Snapshot();
+                        summary?.Record(snapshot);
+                        OperationResult<BreakpointBatchDecisionResult> batch =
+                            await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                                new(target, snapshot, resumeAll),
+                                OperationContext.None,
+                                token).ConfigureAwait(false);
+                        summary?.Record(snapshot, batch.Value.Items, resumeAll);
+                        if (batch.Outcome == OperationOutcome.PrerequisiteMissing)
+                        {
+                            console.Error.WriteLine("xmat: breakpoint run ended; no decisions were applied.");
+                        }
+                        else
+                        {
+                            int accepted = batch.Value.Items.Count(
+                                item => item.Status == BreakpointDecisionStatus.Accepted);
+                            int skipped = batch.Value.Items.Count - accepted;
+                            console.Error.WriteLine($"xmat: {command}: {accepted} accepted; {skipped} skipped.");
+                            foreach (BreakpointBatchDecisionItem item in batch.Value.Items)
+                            {
+                                string outcome = item.Status switch
+                                {
+                                    BreakpointDecisionStatus.Accepted => "accepted",
+                                    BreakpointDecisionStatus.NotPending => "not pending",
+                                    BreakpointDecisionStatus.RunEnded => "run ended",
+                                    _ => "not made",
+                                };
+                                console.Error.WriteLine($"xmat: {item.PauseId:N}: {outcome}.");
+                            }
+                        }
+                        console.Error.Flush();
+                        continue;
+                    }
                     int space = command.IndexOf(' ');
                     bool resume = command.StartsWith("resume ", StringComparison.Ordinal);
                     if ((resume || command.StartsWith("abort ", StringComparison.Ordinal)) &&
                         Guid.TryParseExact(command.AsSpan(space + 1), "N", out var id))
                     {
-                        OperationResult<BreakpointDecisionStatus> decision = await new BreakpointDecisionOperation().ExecuteAsync(
-                            new(target, target.Generation, id, resume), OperationContext.None, token).ConfigureAwait(false);
-                        console.Error.WriteLine(decision.Succeeded ? "xmat: decision accepted." : "xmat: no such pending pause.");
+                        OperationResult<BreakpointDecisionStatus> decision =
+                            await new BreakpointDecisionOperation().ExecuteAsync(
+                                new(target, target.Generation, id, resume),
+                                OperationContext.None,
+                                token).ConfigureAwait(false);
+                        summary?.Record(id, decision.Value, resume);
+                        console.Error.WriteLine(decision.Succeeded
+                            ? "xmat: decision accepted."
+                            : "xmat: no such pending pause.");
                     }
-                    else console.Error.WriteLine("xmat: type resume ID or abort ID.");
+                    else console.Error.WriteLine("xmat: type resume ID, abort ID, resume-all or abort-all.");
                     console.Error.Flush();
                 }
             }
@@ -55,13 +103,17 @@ namespace XMAT.Cli
                 {
                     while (await target.ReadNextAsync(token).ConfigureAwait(false) is { } pause)
                     {
-                        string stage = target.Stage switch
+                        summary?.Record(pause);
+                        string stage = pause.Stage switch
                         {
-                            BreakpointStage.MockResponse => "mock response to request",
-                            BreakpointStage.OriginResponse => "origin response to already forwarded request",
-                            _ => "request",
+                            BreakpointStage.MockResponse => "Mock response to request",
+                            BreakpointStage.OriginResponse => "Forwarded response to already sent request",
+                            _ => "Request",
                         };
-                        console.Error.WriteLine($"xmat: paused {pause.Id:N} ({stage} {pause.RequestNumber}, {pause.BodyBytes} body bytes); type resume ID or abort ID.");
+                        console.Error.WriteLine(
+                            $"xmat: paused {pause.Id:N} " +
+                            $"({stage} {pause.RequestNumber}, {pause.BodyBytes} body bytes); " +
+                            "type resume ID, abort ID, resume-all or abort-all.");
                         console.Error.Flush();
                     }
                 }
@@ -101,6 +153,135 @@ namespace XMAT.Cli
                 else if (line.Length == 48) overflow = true;
                 else if (key.KeyChar != '\0') line.Append(key.KeyChar);
             }
+        }
+    }
+
+    internal sealed class CliBreakpointSummary
+    {
+        private readonly object _gate = new();
+        private readonly BreakpointTargetScope _scope;
+        private readonly BreakpointCheckpointFlags _stages;
+        private readonly Dictionary<Guid, BreakpointStage> _pauseStages = new();
+        private readonly Dictionary<BreakpointStage, PhaseCounts> _counts = new();
+        private int _skipped;
+
+        internal CliBreakpointSummary(BreakpointOperator target)
+        {
+            ArgumentNullException.ThrowIfNull(target);
+            _scope = target.Plan.Scope;
+            _stages = target.Stages;
+        }
+
+        internal void Record(BreakpointPause pause)
+        {
+            lock (_gate)
+            {
+                RecordPause(pause);
+            }
+        }
+
+        internal void Record(BreakpointOperatorView snapshot)
+        {
+            lock (_gate)
+            {
+                foreach (BreakpointPause pause in snapshot.Pending)
+                {
+                    RecordPause(pause);
+                }
+            }
+        }
+
+        internal void Record(Guid pauseId, BreakpointDecisionStatus status, bool resume)
+        {
+            lock (_gate)
+            {
+                RecordDecision(pauseId, status, resume);
+            }
+        }
+
+        internal void Record(
+            BreakpointOperatorView snapshot,
+            IReadOnlyList<BreakpointBatchDecisionItem> items,
+            bool resume)
+        {
+            lock (_gate)
+            {
+                foreach (BreakpointPause pause in snapshot.Pending)
+                {
+                    RecordPause(pause);
+                }
+                foreach (BreakpointBatchDecisionItem item in items)
+                {
+                    RecordDecision(item.PauseId, item.Status, resume);
+                }
+            }
+        }
+
+        internal CliBreakpointReport Snapshot()
+        {
+            lock (_gate)
+            {
+                var phases = new List<CliBreakpointPhaseReport>(3);
+                Add(BreakpointCheckpointFlags.Request, BreakpointStage.Request, "Request");
+                Add(BreakpointCheckpointFlags.MockResponse, BreakpointStage.MockResponse, "MockResponse");
+                Add(BreakpointCheckpointFlags.ForwardedResponse, BreakpointStage.OriginResponse, "OriginResponse");
+                return new(_scope.ToString(), phases.AsReadOnly(), _skipped);
+
+                void Add(BreakpointCheckpointFlags flag, BreakpointStage stage, string name)
+                {
+                    if ((_stages & flag) == 0)
+                    {
+                        return;
+                    }
+                    PhaseCounts counts = Counts(stage);
+                    phases.Add(new(name, counts.Paused, counts.Resumed, counts.Aborted));
+                }
+            }
+        }
+
+        private void RecordPause(BreakpointPause pause)
+        {
+            if (_pauseStages.TryAdd(pause.Id, pause.Stage))
+            {
+                Counts(pause.Stage).Paused++;
+            }
+        }
+
+        private void RecordDecision(Guid pauseId, BreakpointDecisionStatus status, bool resume)
+        {
+            if (status != BreakpointDecisionStatus.Accepted)
+            {
+                _skipped++;
+                return;
+            }
+            if (_pauseStages.TryGetValue(pauseId, out BreakpointStage stage))
+            {
+                if (resume)
+                {
+                    Counts(stage).Resumed++;
+                }
+                else
+                {
+                    Counts(stage).Aborted++;
+                }
+            }
+        }
+
+        private PhaseCounts Counts(BreakpointStage stage)
+        {
+            if (!_counts.TryGetValue(stage, out PhaseCounts counts))
+            {
+                counts = new();
+                _counts.Add(stage, counts);
+            }
+            return counts;
+        }
+
+        private sealed class PhaseCounts
+        {
+            internal int Paused { get; set; }
+            internal int Resumed { get; set; }
+            internal int Aborted { get; set; }
         }
     }
 }

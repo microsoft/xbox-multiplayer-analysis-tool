@@ -2434,14 +2434,18 @@ namespace XMAT.WebServiceCapture
                         return;
                     }
 
-                    var result = wsdcc.CanArmBreakpoints
+                    bool armRequested = wsdcc.Breakpoints.Configuration.PauseEnabled;
+                    var result = armRequested
                         ? await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
                             captureDeviceContext, CaptureStartIntent.ArmBreakpoints)
                         : await CaptureAppModel.AppModel.CaptureOperations.SetRunningAsync(
                             captureDeviceContext, true);
                     if (result.Failure == CaptureOperationFailure.BreakpointsUnavailable)
                     {
-                        ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+                        string message = wsdcc.GatewayRequiresAuthorizedBreakpointPlan(wsdcc.Breakpoints.Configuration)
+                            ? "BREAKPOINTS_STATUS_GATEWAY_SCOPE_REQUIRED"
+                            : "BREAKPOINTS_START_UNAVAILABLE";
+                        ShowBreakpointsStartRefusal(Window.GetWindow(this), message, MessageBoxImage.Warning);
                     }
                     else if (result.Failure is CaptureOperationFailure.GatewayConfigurationInvalid or
                         CaptureOperationFailure.GatewayCredentialUnavailable)
@@ -2461,7 +2465,10 @@ namespace XMAT.WebServiceCapture
             }
             catch (CapturePrerequisiteException ex) when (ex.Failure == CaptureOperationFailure.BreakpointsUnavailable)
             {
-                ShowBreakpointsStartRefusal(Window.GetWindow(this), "BREAKPOINTS_START_UNAVAILABLE", MessageBoxImage.Warning);
+                string message = wsdcc.GatewayRequiresAuthorizedBreakpointPlan(wsdcc.Breakpoints.Configuration)
+                    ? "BREAKPOINTS_STATUS_GATEWAY_SCOPE_REQUIRED"
+                    : "BREAKPOINTS_START_UNAVAILABLE";
+                ShowBreakpointsStartRefusal(Window.GetWindow(this), message, MessageBoxImage.Warning);
             }
             catch (CapturePrerequisiteException ex) when (
                 ex.Failure is CaptureOperationFailure.GatewayConfigurationInvalid or

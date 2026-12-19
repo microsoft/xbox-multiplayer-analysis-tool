@@ -14,11 +14,11 @@ using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using System.Text.RegularExpressions;
 using System.Threading;
 using Microsoft.AspNetCore.WebUtilities;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.AutoResponder;
+using XMAT.Operations.Matching;
 using XMAT.Operations.Replay;
 using XMAT.WebServiceCapture.Proxy;
 
@@ -52,12 +52,10 @@ namespace XMAT.WebServiceCapture.Models
 
     internal sealed class AutoResponderMatcher
     {
-        private readonly Regex _pattern;
-        private readonly AutoResponderMatchMode _mode;
-        private readonly AutoResponderMatchComparison _comparison;
+        private readonly HttpRequestMatcher _matcher;
 
-        internal string Pattern { get; }
-        internal string Method { get; }
+        internal string Pattern => _matcher.Pattern;
+        internal string Method => _matcher.Method;
 
         internal AutoResponderMatcher(
             string pattern,
@@ -66,67 +64,10 @@ namespace XMAT.WebServiceCapture.Models
             AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native)
         {
             ValidateArguments(pattern, method, mode, comparison);
-            Pattern = comparison == AutoResponderMatchComparison.Native ? pattern.Trim() : pattern;
-            Method = method;
-            _mode = mode;
-            _comparison = comparison;
-            if (mode == AutoResponderMatchMode.Contains || mode == AutoResponderMatchMode.Not) return;
-            if (mode == AutoResponderMatchMode.Exact)
-            {
-                if (!Uri.TryCreate(Pattern, UriKind.Absolute, out Uri exactUrl) ||
-                    (exactUrl.Scheme != Uri.UriSchemeHttp && exactUrl.Scheme != Uri.UriSchemeHttps) ||
-                    string.IsNullOrEmpty(exactUrl.Host) || !string.IsNullOrEmpty(exactUrl.UserInfo) ||
-                    !string.IsNullOrEmpty(exactUrl.Fragment))
-                    throw new ArgumentException("Enter an absolute HTTP or HTTPS URL without user information or a fragment.", nameof(pattern));
-                if (comparison == AutoResponderMatchComparison.Native) Pattern = exactUrl.AbsoluteUri;
-                return;
-            }
-            if (mode == AutoResponderMatchMode.Regex)
-            {
-                try
-                {
-                    _pattern = new Regex(Pattern, RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
-                }
-                catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
-                {
-                    throw new ArgumentException("The regular expression is invalid or uses unsupported constructs.", nameof(pattern), ex);
-                }
-                return;
-            }
-
-            _pattern = new Regex(CompileLegacyGlobRegex(Pattern),
-                RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+            _matcher = HttpRequestMatcher.Compile(new(pattern, method, MatchMode(mode), MatchComparison(comparison)));
         }
 
-        internal static string CompileLegacyGlobRegex(string pattern)
-        {
-            int authorityEnd = pattern.IndexOfAny(new[] { '/', '?', '#' },
-                pattern.IndexOf("://", StringComparison.Ordinal) + 3);
-            string authority = authorityEnd < 0 ? pattern : pattern[..authorityEnd];
-            string path = authorityEnd < 0 ? string.Empty : pattern[authorityEnd..];
-            if (path.StartsWith('?') || path.StartsWith('#')) path = "/" + path;
-            if (!authority.Contains('*'))
-            {
-                if (!Uri.TryCreate(authority, UriKind.Absolute, out Uri origin) ||
-                    string.IsNullOrEmpty(origin.Host) || !string.IsNullOrEmpty(origin.UserInfo) ||
-                    !string.IsNullOrEmpty(origin.Query) || !string.IsNullOrEmpty(origin.Fragment))
-                    throw new ArgumentException("The URL pattern has an invalid authority.", nameof(pattern));
-                authority = origin.GetLeftPart(UriPartial.Authority);
-            }
-            else
-            {
-                int portSeparator = authority.LastIndexOf(':');
-                int schemeEnd = authority.IndexOf("://", StringComparison.Ordinal);
-                if (portSeparator > schemeEnd + 2 &&
-                    int.TryParse(authority.AsSpan(portSeparator + 1), NumberStyles.None, CultureInfo.InvariantCulture, out int port) &&
-                    (port == 80 && authority.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-                     port == 443 && authority.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
-                    authority = authority[..portSeparator];
-            }
-            if (path.Length == 0) path = "/";
-            return "^(?i:" + Regex.Escape(authority).Replace("\\*", "[^/?#]*") + ")" +
-                Regex.Escape(path).Replace("\\*", ".*") + "$";
-        }
+        internal static string CompileLegacyGlobRegex(string pattern) => HttpRequestMatcher.CompileGlobRegex(pattern);
 
         internal static void ValidateArguments(
             string pattern,
@@ -134,55 +75,33 @@ namespace XMAT.WebServiceCapture.Models
             AutoResponderMatchMode mode = AutoResponderMatchMode.LegacyGlob,
             AutoResponderMatchComparison comparison = AutoResponderMatchComparison.Native)
         {
-            int maximumPatternLength = mode == AutoResponderMatchMode.Regex ? 512 : 2048;
-            if (string.IsNullOrWhiteSpace(pattern) || pattern.Length > maximumPatternLength ||
-                pattern.Contains('\r') || pattern.Contains('\n') ||
-                mode == AutoResponderMatchMode.LegacyGlob &&
-                (!pattern.StartsWith("http://", StringComparison.OrdinalIgnoreCase) &&
-                 !pattern.StartsWith("https://", StringComparison.OrdinalIgnoreCase)))
-                throw new ArgumentException("Enter a non-empty supported URL pattern within the length limit.", nameof(pattern));
-            if (!Enum.IsDefined(mode))
-                throw new ArgumentException("The match mode is not supported.", nameof(mode));
-            if (!Enum.IsDefined(comparison) ||
-                (mode is AutoResponderMatchMode.LegacyGlob or AutoResponderMatchMode.Regex) &&
-                comparison != AutoResponderMatchComparison.Native ||
-                mode == AutoResponderMatchMode.Exact &&
-                comparison == AutoResponderMatchComparison.OrdinalIgnoreCase)
-                throw new ArgumentException("The match comparison is not supported.", nameof(comparison));
-            if (string.IsNullOrWhiteSpace(method))
-                throw new ArgumentException("Enter an HTTP method or *.", nameof(method));
-            if (method != "*")
-            {
-                try { _ = new HttpMethod(method); }
-                catch (FormatException ex) { throw new ArgumentException("Invalid HTTP method.", nameof(method), ex); }
-            }
+            HttpRequestMatcher.ValidateArguments(pattern, method, MatchMode(mode), MatchComparison(comparison));
         }
 
-        internal bool MatchesMethod(string method) =>
-            Method == "*" || string.Equals(Method, method, StringComparison.OrdinalIgnoreCase);
+        internal bool MatchesMethod(string method) => _matcher.MatchesMethod(method);
 
-        internal bool Matches(string method, Uri url, bool effectiveHttpTarget = false)
-        {
-            if (!MatchesMethod(method) ||
-                !url.IsAbsoluteUri || (url.Scheme != Uri.UriSchemeHttp && url.Scheme != Uri.UriSchemeHttps))
-                return false;
-            string absoluteUrl = effectiveHttpTarget
-                ? url.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped)
-                : url.AbsoluteUri;
-            return _mode switch
+        internal bool Matches(string method, Uri url, bool effectiveHttpTarget = false) =>
+            _matcher.Matches(method, url, effectiveHttpTarget);
+
+        private static HttpRequestMatchMode MatchMode(AutoResponderMatchMode mode) =>
+            mode switch
             {
-                AutoResponderMatchMode.Exact => string.Equals(Pattern, absoluteUrl, StringComparison.Ordinal),
-                AutoResponderMatchMode.Contains => absoluteUrl.Contains(Pattern,
-                    _comparison == AutoResponderMatchComparison.OrdinalIgnoreCase
-                        ? StringComparison.OrdinalIgnoreCase
-                        : StringComparison.Ordinal),
-                AutoResponderMatchMode.Not => !absoluteUrl.Contains(Pattern,
-                    _comparison == AutoResponderMatchComparison.OrdinalIgnoreCase
-                        ? StringComparison.OrdinalIgnoreCase
-                        : StringComparison.Ordinal),
-                _ => _pattern.IsMatch(absoluteUrl),
+                AutoResponderMatchMode.LegacyGlob => HttpRequestMatchMode.Glob,
+                AutoResponderMatchMode.Exact => HttpRequestMatchMode.Exact,
+                AutoResponderMatchMode.Contains => HttpRequestMatchMode.Contains,
+                AutoResponderMatchMode.Not => HttpRequestMatchMode.Not,
+                AutoResponderMatchMode.Regex => HttpRequestMatchMode.Regex,
+                _ => (HttpRequestMatchMode)(int)mode,
             };
-        }
+
+        private static HttpRequestMatchComparison MatchComparison(AutoResponderMatchComparison comparison) =>
+            comparison switch
+            {
+                AutoResponderMatchComparison.Native => HttpRequestMatchComparison.Native,
+                AutoResponderMatchComparison.Ordinal => HttpRequestMatchComparison.Ordinal,
+                AutoResponderMatchComparison.OrdinalIgnoreCase => HttpRequestMatchComparison.OrdinalIgnoreCase,
+                _ => (HttpRequestMatchComparison)(int)comparison,
+            };
     }
 
     public sealed class AutoResponderRule

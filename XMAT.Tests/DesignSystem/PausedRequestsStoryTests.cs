@@ -7,6 +7,7 @@ using System.Windows.Controls.Primitives;
 using XMAT.DesignSystem;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
+using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.DesignSystem
 {
@@ -35,6 +36,36 @@ namespace XMAT.Tests.DesignSystem
                 pending.ShowRequestButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
 
                 Assert.Equal(BreakpointsPresenter.Text("BREAKPOINTS_SHOW_NO_ROW", 41), pending.NoticeText.Text);
+            });
+        }
+
+        [Fact]
+        public void BreakpointsV2ExamplesShowPlanControlsChainedStagesAndBulkActions()
+        {
+            _application.Run(window =>
+            {
+                window.Resources = StoryPreview.CreateLook();
+                StoryPreview.Apply(
+                    window.Resources,
+                    "Light",
+                    null,
+                    comfortView: true,
+                    windowsHighContrast: false,
+                    textScale: 1);
+                var story = new PausedRequestsStory();
+                WpfTestHost.Show(window, story);
+
+                Assert.True(story.PlanView.Presenter.DraftPlan);
+                Assert.Equal([81, 80], story.ChainedView.Presenter.Rows.Select(row => row.RequestNumber));
+                Assert.Equal(
+                    [BreakpointStage.Request, BreakpointStage.OriginResponse],
+                    story.ChainedView.Presenter.Rows.Select(row => row.Stage));
+                Assert.Equal(
+                    BreakpointsPresenter.Text("BREAKPOINTS_RESUME_ALL", 2),
+                    story.ChainedView.ResumeAllButton.Content);
+                Assert.Equal(
+                    BreakpointsPresenter.Text("BREAKPOINTS_ABORT_ALL", 2),
+                    story.ChainedView.AbortAllButton.Content);
             });
         }
     }

@@ -4,14 +4,17 @@
 
 using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.Proxy
 {
+    [Collection(IsolatedProxyTests.Name)]
     public sealed class BreakpointOperatorTests
     {
         private const string Url = "http://127.0.0.1/test";
         private static readonly Uri Target = new(Url);
+        private static readonly TimeSpan InterleaveTimeout = TimeSpan.FromSeconds(5);
 
         [Fact]
         public async Task DecisionsReachOnlyTheRunTheyWereMadeFor()
@@ -49,6 +52,154 @@ namespace XMAT.Tests.Proxy
             // A queue that has closed refuses as the end of the run even through an operator of the current generation.
             await using var current = new BreakpointOperator(queue);
             Assert.Equal(BreakpointDecisionStatus.RunEnded, current.TryDecide(current.Generation, next.Id, resume: true));
+        }
+
+        [Fact]
+        public async Task SingleDecisionAdmissionDistinguishesCommittedStaleAndEndedRequests()
+        {
+            await using var queue = new BreakpointCoordinator(Url, capacity: 2);
+            await using var target = new BreakpointOperator(queue);
+            var operation = new BreakpointDecisionOperation();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task<BreakpointWaitStatus> first =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
+            BreakpointPause committedPause = Assert.Single(target.Snapshot().Pending);
+
+            OperationResult<BreakpointDecisionStatus> committed =
+                await operation.ExecuteAsync(
+                    new(target, target.Generation, committedPause.Id, Resume: true),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(
+                (OperationOutcome.Succeeded, BreakpointDecisionStatus.Accepted),
+                (committed.Outcome, committed.Value));
+            Assert.Equal(BreakpointWaitStatus.Resumed, await first);
+
+            OperationResult<BreakpointDecisionStatus> stale =
+                await operation.ExecuteAsync(
+                    new(target, target.Generation, committedPause.Id, Resume: false),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(
+                (OperationOutcome.Conflict, BreakpointDecisionStatus.NotPending),
+                (stale.Outcome, stale.Value));
+
+            Task<BreakpointWaitStatus> second =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 2 }, Target, limit.Token);
+            BreakpointPause endedPause = Assert.Single(target.Snapshot().Pending);
+            await target.DisposeAsync();
+            OperationResult<BreakpointDecisionStatus> ended =
+                await operation.ExecuteAsync(
+                    new(target, target.Generation, endedPause.Id, Resume: false),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(
+                (OperationOutcome.PrerequisiteMissing, BreakpointDecisionStatus.RunEnded),
+                (ended.Outcome, ended.Value));
+            Assert.False(second.IsCompleted);
+
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await second);
+        }
+
+        [Fact]
+        public async Task AdmittedSingleDecisionCommitsBeforeRunEndCanComplete()
+        {
+            await using var queue = new BreakpointCoordinator(Url);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(InterleaveTimeout);
+            using var admitted = new ManualResetEventSlim();
+            using var release = new ManualResetEventSlim();
+            Task<BreakpointWaitStatus> waiting =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
+            BreakpointPause pause = Assert.Single(target.Snapshot().Pending);
+            target.SingleDecisionAdmitted = () =>
+            {
+                admitted.Set();
+                if (!release.Wait(InterleaveTimeout))
+                {
+                    throw new TimeoutException("The admitted single decision was not released.");
+                }
+            };
+
+            Task<BreakpointDecisionStatus> deciding = Task.Run(
+                () => target.TryDecide(target.Generation, pause.Id, resume: true));
+            Assert.True(admitted.Wait(InterleaveTimeout));
+            var endingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Task ending = Task.Run(async () =>
+            {
+                endingStarted.SetResult();
+                await target.DisposeAsync();
+            });
+            await endingStarted.Task.WaitAsync(limit.Token);
+            bool endedBeforeRelease;
+            try
+            {
+                await ending.WaitAsync(TimeSpan.FromSeconds(1));
+                endedBeforeRelease = true;
+            }
+            catch (TimeoutException)
+            {
+                endedBeforeRelease = false;
+            }
+
+            release.Set();
+            Assert.Equal(BreakpointDecisionStatus.Accepted, await deciding.WaitAsync(limit.Token));
+            await ending.WaitAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Resumed, await waiting);
+            Assert.False(endedBeforeRelease);
+        }
+
+        [Fact]
+        public async Task RunEndWinningSingleDecisionAdmissionNeverCommits()
+        {
+            await using var queue = new BreakpointCoordinator(Url);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(InterleaveTimeout);
+            Task<BreakpointWaitStatus> waiting =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
+            BreakpointPause pause = Assert.Single(target.Snapshot().Pending);
+            var admitted = 0;
+            target.SingleDecisionAdmitted = () => Interlocked.Increment(ref admitted);
+
+            await target.DisposeAsync();
+            OperationResult<BreakpointDecisionStatus> result =
+                await new BreakpointDecisionOperation().ExecuteAsync(
+                    new(target, target.Generation, pause.Id, Resume: true),
+                    OperationContext.None,
+                    limit.Token);
+
+            Assert.Equal(
+                (OperationOutcome.PrerequisiteMissing, BreakpointDecisionStatus.RunEnded),
+                (result.Outcome, result.Value));
+            Assert.Equal(0, Volatile.Read(ref admitted));
+            Assert.False(waiting.IsCompleted);
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
+        }
+
+        [Fact]
+        public async Task LegacyStageIsUnavailableForAMultiStagePlan()
+        {
+            var spec = new BreakpointPlanSpec(
+                1,
+                BreakpointTargetScope.LoopbackOnly,
+                new(
+                    new(Url, "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse));
+            OperationResult<BreakpointPlan> compiled = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                spec,
+                OperationContext.None,
+                CancellationToken.None);
+            Assert.True(compiled.Succeeded);
+            await using var queue = new BreakpointCoordinator(compiled.Value);
+            await using var target = new BreakpointOperator(queue);
+
+            Assert.Null(target.Target);
+            Assert.Equal(
+                BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                target.Stages);
+            Assert.Throws<InvalidOperationException>(() => _ = target.Stage);
         }
 
         [Fact]
@@ -93,6 +244,205 @@ namespace XMAT.Tests.Proxy
             Assert.False(second.IsCompleted);
             await queue.StopAcceptingAndDrainAsync(limit.Token);
             Assert.Equal(BreakpointWaitStatus.Cancelled, await second);
+        }
+
+        [Fact]
+        public async Task BatchDecisionUsesOnlySnapshotIdsAndReportsEachOutcome()
+        {
+            await using var queue = new BreakpointCoordinator(Url, capacity: 3);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task<BreakpointWaitStatus> first = queue.PauseAsync(
+                new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
+            Task<BreakpointWaitStatus> second = queue.PauseAsync(
+                new ClientRequest { RequestNumber = 2 }, Target, limit.Token);
+            BreakpointOperatorView snapshot = target.Snapshot();
+            Assert.Equal(2, snapshot.Pending.Count);
+
+            Assert.Equal(
+                BreakpointDecisionStatus.Accepted,
+                target.TryDecide(target.Generation, snapshot.Pending[0].Id, resume: true));
+            Assert.Equal(BreakpointWaitStatus.Resumed, await first);
+            Task<BreakpointWaitStatus> later = queue.PauseAsync(
+                new ClientRequest { RequestNumber = 3 }, Target, limit.Token);
+
+            var result = await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                new(target, snapshot, Resume: false),
+                OperationContext.None,
+                limit.Token);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(snapshot.Generation, result.Value.Generation);
+            Assert.Equal(snapshot.Version, result.Value.SnapshotVersion);
+            Assert.Equal(snapshot.Pending.Select(pause => pause.Id), result.Value.Items.Select(item => item.PauseId));
+            Assert.Equal(
+                [BreakpointDecisionStatus.NotPending, BreakpointDecisionStatus.Accepted],
+                result.Value.Items.Select(item => item.Status));
+            Assert.Equal(BreakpointWaitStatus.Aborted, await second);
+            Assert.False(later.IsCompleted);
+
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await later);
+        }
+
+        [Fact]
+        public async Task BatchDecisionRejectsUnavailableRunsWithoutAcceptingSnapshotItems()
+        {
+            await using var queue = new BreakpointCoordinator(Url);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task<BreakpointWaitStatus> waiting =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
+            BreakpointOperatorView snapshot = target.Snapshot();
+            BreakpointBatchDecisionRequest[] unavailable =
+            [
+                new(null, snapshot, Resume: true),
+                new(target, snapshot with { Generation = snapshot.Generation - 1 }, Resume: true),
+            ];
+
+            foreach (BreakpointBatchDecisionRequest request in unavailable)
+            {
+                OperationResult<BreakpointBatchDecisionResult> result =
+                    await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                        request,
+                        OperationContext.None,
+                        limit.Token);
+                Assert.Equal(OperationOutcome.PrerequisiteMissing, result.Outcome);
+                Assert.Equal(BreakpointDecisionOperation.RunEndedCode, Assert.Single(result.Diagnostics).Code);
+                Assert.All(result.Value.Items, item => Assert.Equal(BreakpointDecisionStatus.RunEnded, item.Status));
+                Assert.False(waiting.IsCompleted);
+            }
+
+            await target.DisposeAsync();
+            OperationResult<BreakpointBatchDecisionResult> ended =
+                await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                    new(target, snapshot, Resume: false),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(OperationOutcome.PrerequisiteMissing, ended.Outcome);
+            Assert.Equal(BreakpointDecisionOperation.RunEndedCode, Assert.Single(ended.Diagnostics).Code);
+            Assert.All(ended.Value.Items, item => Assert.Equal(BreakpointDecisionStatus.RunEnded, item.Status));
+            Assert.False(waiting.IsCompleted);
+
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
+        }
+
+        [Fact]
+        public async Task BatchDecisionDistinguishesAValidEmptySnapshotFromUnavailableEmptyRuns()
+        {
+            await using var queue = new BreakpointCoordinator(Url);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            BreakpointOperatorView empty = target.Snapshot();
+            Assert.Empty(empty.Pending);
+
+            OperationResult<BreakpointBatchDecisionResult> valid =
+                await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                    new(target, empty, Resume: true),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.True(valid.Succeeded);
+            Assert.Empty(valid.Diagnostics);
+            Assert.Empty(valid.Value.Items);
+
+            foreach (BreakpointBatchDecisionRequest request in new BreakpointBatchDecisionRequest[]
+            {
+                new(null, empty, Resume: true),
+                new(target, empty with { Generation = empty.Generation - 1 }, Resume: true),
+            })
+            {
+                OperationResult<BreakpointBatchDecisionResult> unavailable =
+                    await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                        request,
+                        OperationContext.None,
+                        limit.Token);
+                Assert.Equal(OperationOutcome.PrerequisiteMissing, unavailable.Outcome);
+                Assert.Equal(BreakpointDecisionOperation.RunEndedCode, Assert.Single(unavailable.Diagnostics).Code);
+                Assert.Empty(unavailable.Value.Items);
+            }
+
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            OperationResult<BreakpointBatchDecisionResult> unavailableRun =
+                await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                    new(target, empty, Resume: true),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(OperationOutcome.PrerequisiteMissing, unavailableRun.Outcome);
+            Assert.Equal(BreakpointDecisionOperation.RunEndedCode, Assert.Single(unavailableRun.Diagnostics).Code);
+            Assert.Empty(unavailableRun.Value.Items);
+
+            await target.DisposeAsync();
+            OperationResult<BreakpointBatchDecisionResult> ended =
+                await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                    new(target, empty, Resume: false),
+                    OperationContext.None,
+                    limit.Token);
+            Assert.Equal(OperationOutcome.PrerequisiteMissing, ended.Outcome);
+            Assert.Equal(BreakpointDecisionOperation.RunEndedCode, Assert.Single(ended.Diagnostics).Code);
+            Assert.Empty(ended.Value.Items);
+        }
+
+        [Fact]
+        public async Task CancellingBatchBeforeCommitChangesNoneOfItsSnapshot()
+        {
+            await using var queue = new BreakpointCoordinator(Url, capacity: 2);
+            await using var target = new BreakpointOperator(queue);
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task<BreakpointWaitStatus>[] waiting =
+            [
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token),
+                queue.PauseAsync(new ClientRequest { RequestNumber = 2 }, Target, limit.Token),
+            ];
+            BreakpointOperatorView snapshot = target.Snapshot();
+            using var cancelled = new CancellationTokenSource();
+            cancelled.Cancel();
+
+            var result = await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                new(target, snapshot, Resume: true),
+                OperationContext.None,
+                cancelled.Token);
+
+            Assert.Equal(OperationOutcome.Cancelled, result.Outcome);
+            Assert.Equal(snapshot.Generation, result.Value.Generation);
+            Assert.Equal(snapshot.Version, result.Value.SnapshotVersion);
+            Assert.Equal(snapshot.Pending.Select(pause => pause.Id), result.Value.Items.Select(item => item.PauseId));
+            Assert.All(result.Value.Items, item => Assert.Equal(BreakpointDecisionStatus.NotMade, item.Status));
+            Assert.All(waiting, pause => Assert.False(pause.IsCompleted));
+            Assert.Equal(
+                snapshot.Pending.Select(pause => pause.Id),
+                target.Snapshot().Pending.Select(pause => pause.Id));
+
+            await queue.StopAcceptingAndDrainAsync(limit.Token);
+            Assert.Equal([BreakpointWaitStatus.Cancelled, BreakpointWaitStatus.Cancelled], await Task.WhenAll(waiting));
+        }
+
+        [Fact]
+        public async Task BatchDecisionReportsAnExpiredSnapshotItemWithoutDecidingIt()
+        {
+            var clock = new BreakpointCoordinatorTests.ManualClock();
+            await using var queue = new BreakpointCoordinator(Url, clock: clock);
+            await using var target = new BreakpointOperator(queue);
+            using var client = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            Task<BreakpointWaitStatus> waiting =
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, client.Token);
+            BreakpointOperatorView snapshot = target.Snapshot();
+            clock.Advance(BreakpointCoordinator.MaximumPauseDuration);
+
+            var result = await new BreakpointBatchDecisionOperation().ExecuteAsync(
+                new(target, snapshot, Resume: true),
+                OperationContext.None,
+                limit.Token);
+
+            Assert.True(result.Succeeded);
+            BreakpointBatchDecisionItem item = Assert.Single(result.Value.Items);
+            Assert.Equal(snapshot.Pending[0].Id, item.PauseId);
+            Assert.Equal(BreakpointDecisionStatus.NotPending, item.Status);
+            Assert.False(waiting.IsCompleted);
+
+            client.Cancel();
+            Assert.Equal(BreakpointWaitStatus.Cancelled, await waiting);
         }
 
         [Fact]

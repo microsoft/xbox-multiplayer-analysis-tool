@@ -9,14 +9,20 @@ using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.WebServiceCapture.Models
 {
-    // LocalTestCapture binds every start to loopback; pausing additionally requires target and explicit arming.
-    internal sealed record BreakpointConfiguration(bool LocalTestCapture, bool PauseEnabled, BreakpointTarget Target)
+    // LocalTestCapture binds every start to loopback; pausing requires exactly one target or plan and explicit arming.
+    internal sealed record BreakpointConfiguration(
+        bool LocalTestCapture,
+        bool PauseEnabled,
+        BreakpointTarget Target,
+        BreakpointPlan Plan = null)
     {
         internal static BreakpointConfiguration None { get; } = new(false, false, null);
 
         internal bool IsValid => !PauseEnabled || CanArm;
 
-        internal bool CanArm => PauseEnabled && LocalTestCapture && Target != null;
+        internal bool CanArm => PauseEnabled && LocalTestCapture && (Target != null) != (Plan != null);
+
+        internal bool IsV2 => Plan != null;
     }
 
     // Atomic breakpoint configuration and latest armed-run view.
@@ -61,7 +67,9 @@ namespace XMAT.WebServiceCapture.Models
             ArgumentNullException.ThrowIfNull(configuration);
             if (!configuration.IsValid)
             {
-                throw new ArgumentException("Pausing needs the local test listener and a target.", nameof(configuration));
+                throw new ArgumentException(
+                    "Pausing needs the local test listener and exactly one target or plan.",
+                    nameof(configuration));
             }
             lock (_gate)
             {

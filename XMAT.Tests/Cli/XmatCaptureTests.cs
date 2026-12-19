@@ -11,7 +11,9 @@ using System.Text.Json;
 using System.Threading.Channels;
 using XMAT.Cli;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Matching;
 using XMAT.SharedInterfaces;
 using XMAT.Tests.Proxy;
 using XMAT.Tests.Replay;
@@ -24,6 +26,8 @@ namespace XMAT.Tests.Cli
     [Collection(IsolatedProxyTests.Name)]
     public class XmatCaptureTests
     {
+        private const int DocumentedBreakpointPlanMaximumBytes = 262_144;
+        private const int OversizedBreakpointPlanBytes = 262_145;
         // The capture starts at readiness and must outlive two bounded requests plus shutdown margin.
         private const string TrafficCaptureDurationSeconds = "75";
         private static readonly TimeSpan TrafficRequestTimeout = TimeSpan.FromSeconds(30);
@@ -40,6 +44,22 @@ namespace XMAT.Tests.Cli
         [InlineData("--autoresponder rules.json --listen 0.0.0.0 --break-mock-response secret-canary", "cli.usage.invalid-value", "--listen")]
         [InlineData("--listen 0.0.0.0 --break-origin-response secret-canary", "cli.usage.invalid-value", "--listen")]
         [InlineData("--break-origin-response secret-canary --break-request secret-canary", "cli.usage.invalid-value", "--break-origin-response")]
+        [InlineData(
+            "--upstream-proxy http://gateway.test:8080 --break-request secret-canary",
+            "cli.usage.invalid-value",
+            "--break-request")]
+        [InlineData(
+            "--breakpoints plan.json --break-request secret-canary",
+            "cli.usage.invalid-value",
+            "--breakpoints")]
+        [InlineData(
+            "--breakpoints plan.json --break-mock-response secret-canary",
+            "cli.usage.invalid-value",
+            "--breakpoints")]
+        [InlineData(
+            "--breakpoints plan.json --break-origin-response secret-canary",
+            "cli.usage.invalid-value",
+            "--breakpoints")]
         [InlineData("--latency-ms 50 --jitter-ms 60", "cli.usage.invalid-value", "--jitter-ms")]
         [InlineData("--down-kbps 1000001", "cli.usage.invalid-value", "--down-kbps")]
         [InlineData("--gateway-timeout-seconds 10", "cli.usage.invalid-value", "--gateway-timeout-seconds")]
@@ -51,6 +71,219 @@ namespace XMAT.Tests.Cli
             Assert.Equal(code, result.Error.Code);
             Assert.Contains(option, result.Error.Message, StringComparison.Ordinal);
             Assert.DoesNotContain("secret-canary", result.Error.Message);
+        }
+
+        [Fact]
+        public void UpstreamGatewayExactLoopbackUrlRefusalNamesTheMatchRuleAlternative()
+        {
+            CliParseResult result = CliCommandLine.Parse(
+            [
+                "capture",
+                "--port", "8888",
+                "--duration-seconds", "10",
+                "--out", "capture.xmatcap",
+                "--upstream-proxy", "http://gateway.test:8080",
+                "--break-request", "secret-canary",
+            ]);
+
+            Assert.False(result.Succeeded);
+            Assert.Contains("Exact loopback URL", result.Error.Message, StringComparison.Ordinal);
+            Assert.Contains("--breakpoints", result.Error.Message, StringComparison.Ordinal);
+            Assert.Contains("anyHttpOrigin", result.Error.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("secret-canary", result.Error.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void BreakpointPlanFileIsAcceptedWithoutReadingItDuringParsing()
+        {
+            CliParseResult result = CliCommandLine.Parse(
+                "capture --port 8888 --duration-seconds 10 --out capture.xmatcap --breakpoints plan.json".Split(' '));
+
+            Assert.True(result.Succeeded);
+            Assert.NotNull(result.Request);
+            Assert.Equal("plan.json", result.Request.BreakpointPlanPath);
+            Assert.Null(result.Request.BreakpointUrl);
+        }
+
+        [Fact]
+        public void BreakpointPlanFileUsesVersionedStrictJsonAndCompilesOnce()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllText(
+                path,
+                """
+                {
+                  "version": 1,
+                  "scope": "anyHttpOrigin",
+                  "checkpoint": {
+                    "matcher": {
+                      "pattern": "https://api.example.test/items?mode=full",
+                      "method": "POST",
+                      "mode": "exact",
+                      "comparison": "native"
+                    },
+                    "stages": "request, forwardedResponse",
+                    "statusCodes": [200, 201]
+                  }
+                }
+                """);
+
+            OperationResult<BreakpointPlan> result = BreakpointPlanFileReader.Read(path, CancellationToken.None);
+
+            Assert.True(result.Succeeded);
+            Assert.Equal(BreakpointTargetScope.AnyHttpOrigin, result.Value.Scope);
+            Assert.Equal(
+                BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse,
+                result.Value.Stages);
+            Assert.Equal([200, 201], result.Value.StatusCodes.Order());
+            Assert.True(result.Value.MatchesRequest("POST", new("https://api.example.test/items?mode=full")));
+        }
+
+        [Fact]
+        public void BreakpointPlanFileAccepts262144BytesAndRejects262145()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllBytes(path, PaddedBreakpointPlan(DocumentedBreakpointPlanMaximumBytes));
+
+            OperationResult<BreakpointPlan> accepted = BreakpointPlanFileReader.Read(path, CancellationToken.None);
+
+            Assert.True(accepted.Succeeded);
+
+            File.WriteAllBytes(path, PaddedBreakpointPlan(OversizedBreakpointPlanBytes));
+            OperationResult<BreakpointPlan> refused = BreakpointPlanFileReader.Read(path, CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.InvalidInput, refused.Outcome);
+            Assert.Equal(BreakpointPlanFileReader.UnreadableCode, Assert.Single(refused.Diagnostics).Code);
+        }
+
+        [Fact]
+        public void BreakpointPlanFileRejectsUnknownJsonWithoutEchoingItsContent()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllText(
+                path,
+                """
+                {
+                  "version": 1,
+                  "scope": "loopbackOnly",
+                  "secret-canary": true,
+                  "checkpoint": null
+                }
+                """);
+
+            OperationResult<BreakpointPlan> result = BreakpointPlanFileReader.Read(path, CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
+            OperationDiagnostic diagnostic = Assert.Single(result.Diagnostics);
+            Assert.Equal(CompileBreakpointPlanOperation.InvalidCode, diagnostic.Code);
+            Assert.DoesNotContain("secret-canary", diagnostic.Message, StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public void BreakpointPlanFileRejectsDuplicateMembers()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllText(
+                path,
+                """
+                {
+                  "version": 1,
+                  "scope": "loopbackOnly",
+                  "scope": "anyHttpOrigin",
+                  "checkpoint": {
+                    "matcher": {
+                      "pattern": "http://127.0.0.1/items",
+                      "method": "GET",
+                      "mode": "exact",
+                      "comparison": "native"
+                    },
+                    "stages": "request"
+                  }
+                }
+                """);
+
+            OperationResult<BreakpointPlan> result = BreakpointPlanFileReader.Read(path, CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.InvalidInput, result.Outcome);
+            Assert.Equal(CompileBreakpointPlanOperation.InvalidCode, Assert.Single(result.Diagnostics).Code);
+        }
+
+        [Fact]
+        public async Task OversizedBreakpointPlanIsUnreadableBeforeListening()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllBytes(path, PaddedBreakpointPlan(OversizedBreakpointPlanBytes));
+            int port = AvailablePort();
+
+            CliReport report = await RunBreakpointPlanRefusalAsync(directory, path, port);
+
+            Assert.Equal(CliExitCodes.InvalidInput, report.ExitCode);
+            Assert.Equal(BreakpointPlanFileReader.UnreadableCode, Assert.Single(report.Errors).Code);
+            AssertListenerReleased(port);
+        }
+
+        [Fact]
+        public async Task MalformedBreakpointPlanIsInvalidBeforeListening()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllText(path, "{");
+            int port = AvailablePort();
+
+            CliReport report = await RunBreakpointPlanRefusalAsync(directory, path, port);
+
+            Assert.Equal(CliExitCodes.InvalidInput, report.ExitCode);
+            Assert.Equal(CompileBreakpointPlanOperation.InvalidCode, Assert.Single(report.Errors).Code);
+            AssertListenerReleased(port);
+        }
+
+        [Fact]
+        public async Task BreakpointPlanDirectoryIsUnreadableBeforeListening()
+        {
+            using var directory = new CliTestDirectory();
+            int port = AvailablePort();
+
+            CliReport report = await RunBreakpointPlanRefusalAsync(directory, directory.Root, port);
+
+            Assert.Equal(CliExitCodes.InvalidInput, report.ExitCode);
+            Assert.Equal(BreakpointPlanFileReader.UnreadableCode, Assert.Single(report.Errors).Code);
+            AssertListenerReleased(port);
+        }
+
+        [Fact]
+        public async Task GatewayRefusesLoopbackOnlyBreakpointPlanBeforeListening()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "breakpoints.json");
+            File.WriteAllText(
+                path,
+                """
+                {
+                  "version": 1,
+                  "scope": "loopbackOnly",
+                  "checkpoint": {
+                    "matcher": {
+                      "pattern": "http://127.0.0.1/items",
+                      "method": "GET",
+                      "mode": "exact",
+                      "comparison": "native"
+                    },
+                    "stages": "request"
+                  }
+                }
+                """);
+            int port = AvailablePort();
+
+            CliReport report = await RunBreakpointPlanRefusalAsync(directory, path, port, "http://gateway.test:8080");
+
+            Assert.Equal(CliExitCodes.InvalidInput, report.ExitCode);
+            Assert.Equal(CompileBreakpointPlanOperation.InvalidCode, Assert.Single(report.Errors).Code);
+            AssertListenerReleased(port);
         }
 
         [Theory]
@@ -783,10 +1016,68 @@ namespace XMAT.Tests.Cli
 
         private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 
+        private static byte[] PaddedBreakpointPlan(int size)
+        {
+            byte[] json = Encoding.UTF8.GetBytes(
+                """
+                {
+                  "version": 1,
+                  "scope": "loopbackOnly",
+                  "checkpoint": {
+                    "matcher": {
+                      "pattern": "http://127.0.0.1/items",
+                      "method": "GET",
+                      "mode": "exact",
+                      "comparison": "native"
+                    },
+                    "stages": "request"
+                  }
+                }
+                """);
+            Assert.InRange(json.Length, 1, size);
+            var padded = new byte[size];
+            json.CopyTo(padded, 0);
+            padded.AsSpan(json.Length).Fill((byte)' ');
+            return padded;
+        }
+
+        private static async Task<CliReport> RunBreakpointPlanRefusalAsync(
+            CliTestDirectory directory,
+            string planPath,
+            int port,
+            string upstreamProxy = null)
+        {
+            var args = new List<string>
+            {
+                "capture",
+                "--port",
+                port.ToString(),
+                "--duration-seconds",
+                "1",
+                "--out",
+                Path.Join(directory.Root, "capture.xmatcap"),
+                "--breakpoints",
+                planPath,
+            };
+            if (upstreamProxy != null)
+            {
+                args.Add("--upstream-proxy");
+                args.Add(upstreamProxy);
+            }
+            CliParseResult parsed = CliCommandLine.Parse(args);
+            Assert.True(parsed.Succeeded);
+            var commands = Channel.CreateUnbounded<string>();
+            using var error = new StringWriter();
+            var console = new CliConsole(Stream.Null, error, token => commands.Reader.ReadAsync(token));
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            return await CliCaptureCommand.RunAsync(parsed.Request, "breakpoint-plan-refusal", console, limit.Token);
+        }
+
         [Theory]
         [InlineData("--break-request")]
         [InlineData("--break-mock-response")]
         [InlineData("--break-origin-response")]
+        [InlineData("--breakpoints")]
         public async Task RedirectedBreakpointCommandRefusesBeforeListening(string mode)
         {
             using var directory = new CliTestDirectory();
@@ -800,6 +1091,178 @@ namespace XMAT.Tests.Cli
             Assert.DoesNotContain("secret-canary", run.Stdout + run.Stderr);
             Assert.Empty(directory.Entries());
             AssertListenerReleased(port);
+        }
+
+        [Theory]
+        [InlineData("resume-all", nameof(BreakpointWaitStatus.Resumed))]
+        [InlineData("abort-all", nameof(BreakpointWaitStatus.Aborted))]
+        public async Task TerminalBulkDecisionUsesOneSnapshotAndReportsOutcomes(string command, string expectedName)
+        {
+            BreakpointWaitStatus expected = Enum.Parse<BreakpointWaitStatus>(expectedName);
+            var queue = new BreakpointCoordinator("http://127.0.0.1/bulk", capacity: 3);
+            await using var target = new BreakpointOperator(queue);
+            using var lifetime = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            Task<BreakpointWaitStatus>[] waiting =
+            [
+                queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, new("http://127.0.0.1/bulk"), limit.Token),
+                queue.PauseAsync(new ClientRequest { RequestNumber = 2 }, new("http://127.0.0.1/bulk"), limit.Token),
+                queue.PauseAsync(new ClientRequest { RequestNumber = 3 }, new("http://127.0.0.1/bulk"), limit.Token),
+            ];
+            Guid[] pauseIds = target.Snapshot().Pending.Select(pause => pause.Id).ToArray();
+            var commands = Channel.CreateUnbounded<string>();
+            using var notices = new StringWriter();
+            var console = new CliConsole(Stream.Null, notices, token => commands.Reader.ReadAsync(token));
+            Task running = CliBreakpointOperator.RunAsync(target, console, lifetime);
+            try
+            {
+                await commands.Writer.WriteAsync(command, limit.Token);
+                BreakpointWaitStatus[] outcomes = await Task.WhenAll(waiting).WaitAsync(limit.Token);
+
+                Assert.All(outcomes, outcome => Assert.Equal(expected, outcome));
+                string text = notices.ToString();
+                Assert.Contains("3 accepted; 0 skipped", text, StringComparison.Ordinal);
+                Assert.All(pauseIds, id => Assert.Contains($"xmat: {id:N}: accepted.", text, StringComparison.Ordinal));
+            }
+            finally
+            {
+                await lifetime.CancelAsync();
+                await queue.StopAcceptingAndDrainAsync();
+                await running;
+                await queue.DisposeAsync();
+            }
+        }
+
+        [Fact]
+        public async Task TerminalBulkDecisionReportsAnEndedRunWithoutCancellingCaptureLifetime()
+        {
+            var queue = new BreakpointCoordinator("http://127.0.0.1/bulk");
+            var target = new BreakpointOperator(queue);
+            using var lifetime = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var commands = Channel.CreateUnbounded<string>();
+            using var notices = new LineNotices();
+            var console = new CliConsole(Stream.Null, notices, token => commands.Reader.ReadAsync(token));
+            await target.DisposeAsync();
+            Task running = CliBreakpointOperator.RunAsync(target, console, lifetime);
+            try
+            {
+                await commands.Writer.WriteAsync("resume-all", limit.Token);
+                string notice = await notices.Lines.Reader.ReadAsync(limit.Token);
+
+                Assert.Equal("xmat: breakpoint run ended; no decisions were applied.", notice);
+                Assert.False(lifetime.IsCancellationRequested);
+            }
+            finally
+            {
+                await lifetime.CancelAsync();
+                await queue.StopAcceptingAndDrainAsync();
+                await running;
+                await queue.DisposeAsync();
+            }
+        }
+
+        [Fact]
+        public async Task TerminalMultiStagePlanLabelsEachPauseFromThePauseItself()
+        {
+            var spec = new BreakpointPlanSpec(
+                1,
+                BreakpointTargetScope.LoopbackOnly,
+                new(
+                    new("http://127.0.0.1/multi", "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse));
+            OperationResult<BreakpointPlan> compiled = await new CompileBreakpointPlanOperation().ExecuteAsync(
+                spec,
+                OperationContext.None,
+                CancellationToken.None);
+            Assert.True(compiled.Succeeded);
+            await using var queue = new BreakpointCoordinator(compiled.Value, capacity: 2);
+            await using var target = new BreakpointOperator(queue);
+            using var lifetime = new CancellationTokenSource();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            var targetUri = new Uri("http://127.0.0.1/multi");
+            BreakpointFlight requestFlight = queue.BeginFlight("GET", targetUri);
+            var requestOne = new ClientRequest { RequestNumber = 1, Method = "GET" };
+            Task<BreakpointWaitStatus> requestWaiting = queue.PauseAsync(
+                requestFlight,
+                BreakpointStage.Request,
+                requestOne,
+                targetUri,
+                limit.Token);
+            BreakpointFlight responseFlight = queue.BeginFlight("GET", targetUri);
+            var requestTwo = new ClientRequest { RequestNumber = 2, Method = "GET" };
+            Task<BreakpointWaitStatus> requestTwoWaiting = queue.PauseAsync(
+                responseFlight,
+                BreakpointStage.Request,
+                requestTwo,
+                targetUri,
+                limit.Token);
+            BreakpointPause requestTwoPause = target.Snapshot().Pending.Single(pause => pause.RequestNumber == 2);
+            Assert.Equal(
+                BreakpointDecisionStatus.Accepted,
+                target.TryDecide(target.Generation, requestTwoPause.Id, resume: true));
+            Assert.Equal(BreakpointWaitStatus.Resumed, await requestTwoWaiting);
+            Task<BreakpointWaitStatus> responseWaiting = queue.PauseAsync(
+                responseFlight,
+                BreakpointStage.OriginResponse,
+                requestTwo,
+                targetUri,
+                limit.Token,
+                new ServerResponse { Status = "200" },
+                EgressProvenance.Direct);
+            Task<BreakpointWaitStatus>[] waiting =
+            [
+                requestWaiting,
+                responseWaiting,
+            ];
+            var commands = Channel.CreateUnbounded<string>();
+            using var notices = new LineNotices();
+            var summary = new CliBreakpointSummary(target);
+            Task running = CliBreakpointOperator.RunAsync(
+                target,
+                new CliConsole(Stream.Null, notices, token => commands.Reader.ReadAsync(token)),
+                lifetime,
+                summary);
+            try
+            {
+                string requestNotice = await notices.Lines.Reader.ReadAsync(limit.Token);
+                string responseNotice = await notices.Lines.Reader.ReadAsync(limit.Token);
+                Assert.Contains("(Request 1,", requestNotice, StringComparison.Ordinal);
+                Assert.Contains(
+                    "(Forwarded response to already sent request 2,",
+                    responseNotice,
+                    StringComparison.Ordinal);
+
+                await commands.Writer.WriteAsync("resume-all", limit.Token);
+                string acknowledgement = await notices.Lines.Reader.ReadAsync(limit.Token);
+                Assert.Contains("2 accepted; 0 skipped", acknowledgement, StringComparison.Ordinal);
+                Assert.Equal(
+                    [BreakpointWaitStatus.Resumed, BreakpointWaitStatus.Resumed],
+                    await Task.WhenAll(waiting).WaitAsync(limit.Token));
+                CliBreakpointReport report = summary.Snapshot();
+                Assert.Equal(["Request", "OriginResponse"], report.Phases.Select(phase => phase.Stage));
+                Assert.All(
+                    report.Phases,
+                    phase => Assert.Equal((1, 1, 0), (phase.Paused, phase.Resumed, phase.Aborted)));
+                Assert.Equal(0, report.Skipped);
+            }
+            finally
+            {
+                await lifetime.CancelAsync();
+                await queue.StopAcceptingAndDrainAsync();
+                await running;
+            }
+        }
+
+        private sealed class LineNotices : StringWriter
+        {
+            internal Channel<string> Lines { get; } = Channel.CreateUnbounded<string>();
+
+            public override void WriteLine(string line)
+            {
+                base.WriteLine(line);
+                Lines.Writer.TryWrite(line);
+            }
         }
 
         private sealed class OperatorNotices : StringWriter
@@ -936,7 +1399,16 @@ namespace XMAT.Tests.Cli
                         if (mock) Assert.Equal(mockBody, await response.Content.ReadAsStringAsync(limit.Token));
                     }
                     Assert.Equal(mock ? 0 : originReply ? 2 : 1, origin.Requests.Count);
-                    Assert.Equal(0, (await run.WaitAsync(limit.Token)).ExitCode);
+                    CliReport completed = await run.WaitAsync(limit.Token);
+                    Assert.Equal(0, completed.ExitCode);
+                    CliBreakpointReport breakpoints = completed.Breakpoints;
+                    CliBreakpointPhaseReport phase = Assert.Single(breakpoints.Phases);
+                    Assert.Equal(originReply ? "OriginResponse" : mock ? "MockResponse" : "Request", phase.Stage);
+                    Assert.Equal((2, 1, 1, 1), (phase.Paused, phase.Resumed, phase.Aborted, breakpoints.Skipped));
+                    string reportJson = Encoding.UTF8.GetString(CliJson.Serialize(completed));
+                    Assert.Contains("\"breakpoints\"", reportJson, StringComparison.Ordinal);
+                    Assert.DoesNotContain(id.ToString("N"), reportJson, StringComparison.OrdinalIgnoreCase);
+                    Assert.DoesNotContain(next.ToString("N"), reportJson, StringComparison.OrdinalIgnoreCase);
                     using var capture = new SqLtReadonlyDatabase(output);
                     var rows = capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords.ToArray();
                     var aborted = Assert.Single(rows, row => row.Str(WebProxyCaptureSchema.ResponseInterventionField) == "breakpoint-aborted");

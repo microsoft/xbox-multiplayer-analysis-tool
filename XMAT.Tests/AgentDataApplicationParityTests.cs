@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 using System.Text;
+using System.Text.Json;
 using XMAT.AgentAccess;
 using XMAT.ApplicationServices;
 using XMAT.DataAbstractionLayer;
@@ -522,6 +523,18 @@ namespace XMAT.Tests
             var state = await application.GetBreakpointsAsync(owner, sourceId, captureId, default);
             Assert.Equal(captureId, state.GetProperty("captureId").GetGuid());
             Assert.Equal("NotConfigured", state.GetProperty("availability").GetString());
+            Assert.Equal(JsonValueKind.Null, state.GetProperty("stages").ValueKind);
+
+            // A pause whose route nobody recorded is shown as Unknown, never as one that was not forwarded.
+            investigation.Breakpoints = (source, capture) => Task.FromResult(State(source, capture) with
+            {
+                Availability = CaptureBreakpointAvailability.Armed,
+                Pending = [new(1, 0, 30) { Stage = CaptureBreakpointStage.OriginResponse }],
+            });
+            var pause = Assert.Single((await application.GetBreakpointsAsync(owner, sourceId, captureId, default))
+                .GetProperty("pending").EnumerateArray());
+            Assert.Equal("OriginResponse", pause.GetProperty("stage").GetString());
+            Assert.Equal("Unknown", pause.GetProperty("egress").GetString());
         }
 
         private static AgentPermission Summary(Guid source) => new(AgentCapability.SummaryRead, AgentScope.Source(source));

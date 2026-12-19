@@ -22,13 +22,13 @@ namespace XMAT.WebServiceCapture
 
         internal BreakpointSettingsModel Breakpoints { get; } = new();
 
-        // Only a writable generic proxy capture pauses, and only on a loopback target on this PC.
+        // Only a writable generic proxy capture pauses.
         internal bool SupportsBreakpoints =>
-            _deviceType == DeviceType.GenericProxyDevice && !_readOnly && !UsesUpstreamGateway;
+            _deviceType == DeviceType.GenericProxyDevice && !_readOnly;
 
         internal bool IsReadOnlyCapture => _readOnly;
 
-        internal bool CanArmBreakpoints => SupportsBreakpoints && Breakpoints.Configuration.CanArm;
+        internal bool CanArmBreakpoints => IsBreakpointConfigurationEligible(Breakpoints.Configuration);
 
         internal void ApplyBreakpointConfiguration(BreakpointConfiguration configuration)
         {
@@ -39,12 +39,19 @@ namespace XMAT.WebServiceCapture
             }
             if (!configuration.IsValid)
             {
-                throw new ArgumentException("Pausing needs the local test listener and a target.", nameof(configuration));
+                throw new ArgumentException(
+                    "Pausing needs the local test listener and exactly one target or plan.",
+                    nameof(configuration));
+            }
+            if (configuration.PauseEnabled && !IsBreakpointConfigurationEligible(configuration))
+            {
+                throw new CapturePrerequisiteException(CaptureOperationFailure.BreakpointsUnavailable);
             }
             if (IsRunning || IsTransitioning || _startingProxy || _breakpointRun != null)
             {
                 throw new InvalidOperationException(Localization.GetLocalizedString("PROXY_OPERATION_BUSY"));
             }
+
             BreakpointConfiguration before = Breakpoints.Configuration;
             try
             {
@@ -58,6 +65,20 @@ namespace XMAT.WebServiceCapture
                     RaisePropertyChange(BreakpointConfigurationChanged);
                 }
             }
+        }
+
+        internal bool IsBreakpointConfigurationEligible(BreakpointConfiguration configuration)
+        {
+            ArgumentNullException.ThrowIfNull(configuration);
+            return SupportsBreakpoints && configuration.CanArm &&
+                !GatewayRequiresAuthorizedBreakpointPlan(configuration);
+        }
+
+        internal bool GatewayRequiresAuthorizedBreakpointPlan(BreakpointConfiguration configuration)
+        {
+            ArgumentNullException.ThrowIfNull(configuration);
+            return configuration.PauseEnabled && UsesUpstreamGateway &&
+                configuration.Plan?.Scope != BreakpointTargetScope.AnyHttpOrigin;
         }
 
         // Shows the started run's pauses. If nobody can see them, the run is revoked.
@@ -83,7 +104,7 @@ namespace XMAT.WebServiceCapture
 
         // Nobody can see the run's pauses, so it fails closed while the capture goes on: its pauses end and later waits at
         // its stage are refused, so those requests are closed without a response and their rows say that breakpoints
-        // were revoked. At the origin-response stage the origin has already received them, which revocation cannot undo.
+        // were revoked. At the origin-response stage the request was already sent, which revocation cannot undo.
         // A stop that already ended the run leaves it as the stop left it. Runs on any thread and never throws.
         private void LoseBreakpointRun(BreakpointRun run, Exception reason)
         {
@@ -189,10 +210,13 @@ namespace XMAT.WebServiceCapture
             private readonly Func<BreakpointRun, Task> _revoke;
             private Task _revocation;
 
-            internal BreakpointRun(BreakpointTarget target, Func<BreakpointRun, Task> revoke)
+            internal BreakpointRun(BreakpointConfiguration configuration, Func<BreakpointRun, Task> revoke)
             {
                 _revoke = revoke ?? throw new ArgumentNullException(nameof(revoke));
-                Queue = new BreakpointCoordinator(target);
+                ArgumentNullException.ThrowIfNull(configuration);
+                Queue = configuration.Plan != null
+                    ? new BreakpointCoordinator(configuration.Plan)
+                    : new BreakpointCoordinator(configuration.Target);
                 Operator = new BreakpointOperator(Queue);
             }
 
