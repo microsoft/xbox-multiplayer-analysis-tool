@@ -186,7 +186,7 @@ namespace XMAT.Operations.Storage
                         {
                             hooks?.Checkpoint?.Invoke(PrivateFilePublisherCheckpoint.BeforeRename);
                             cancellationToken.ThrowIfCancellationRequested();
-                            if (!AnchoredHandles.TryRenameFile(staging, anchor.Parent, targetName))
+                            if (!TryRenameFile(staging, anchor.Parent, targetName, hooks, cancellationToken))
                             {
                                 result = PrivateFilePublication.Exists;
                             }
@@ -222,6 +222,19 @@ namespace XMAT.Operations.Storage
 
             return result;
         }
+
+        private static bool TryRenameFile(
+            SafeFileHandle staging,
+            SafeFileHandle parent,
+            string name,
+            PrivateFilePublisherTestHooks hooks,
+            CancellationToken cancellationToken) =>
+            RenameRetry.TryCommit(
+                () => AnchoredHandles.TryRenameFile(staging, parent, name),
+                error => error == RenameRetry.SharingViolation,
+                exists: null,
+                hooks?.Checkpoint,
+                cancellationToken);
 
         private static bool Remove(SafeFileHandle staging, PrivateFilePublisherTestHooks hooks)
         {

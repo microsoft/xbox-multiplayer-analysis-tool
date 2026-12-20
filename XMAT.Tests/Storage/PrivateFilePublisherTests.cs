@@ -2,9 +2,11 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
+using Microsoft.Win32.SafeHandles;
 using XMAT.Operations.Storage;
 using XMAT.Tests.Cli;
 
@@ -14,6 +16,11 @@ namespace XMAT.Tests.Storage
     // device spellings are rejected while they are still only strings.
     public sealed class PrivateFilePublisherTests
     {
+        private const uint ListDirectory = 0x0001;
+        private const uint ShareRead = 0x00000001;
+        private const uint OpenExisting = 3;
+        private const uint BackupSemantics = 0x02000000;
+
         [Fact]
         public void PublishesAFileWithPrivateAccessControl()
         {
@@ -744,6 +751,212 @@ namespace XMAT.Tests.Storage
             }
         }
 
+        [Fact]
+        public void AScannerReadingTheStagedFile_DoesNotRefuseTheCommit()
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            string staging = Path.Join(directory.Root, StagingName('A'));
+            FileStream scanner = null;
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                StagingName: _ => Path.GetFileName(staging),
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.BeforeRename)
+                    {
+                        scanner = OpenAsAScannerWould(staging);
+                    }
+                    else if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                    }
+                });
+            try
+            {
+                PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+                Assert.Equal((PrivateFilePublication.Published, 0), (result, refused));
+                Assert.Equal("ours", File.ReadAllText(target));
+                AssertNoStaging(directory.Root);
+            }
+            finally
+            {
+                scanner?.Dispose();
+            }
+        }
+
+        [Fact]
+        public void ACommitRefusedWhileTheFolderIsHeldWithoutWriteSharing_IsRetried_OnceItIsReleased()
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            using SafeFileHandle holder = HoldWithoutWriteSharing(directory.Root);
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                        holder.Dispose();
+                    }
+                });
+
+            PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+            Assert.Equal(PrivateFilePublication.Published, result);
+            Assert.InRange(refused, 1, RenameRetry.Attempts - 1);
+            Assert.Equal("ours", File.ReadAllText(target));
+            AssertNoStaging(directory.Root);
+        }
+
+        [Fact]
+        public void ACommitRefusedOnEveryAttempt_Fails_AfterRenameAttempts_AndLeavesNothing()
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            using SafeFileHandle holder = HoldWithoutWriteSharing(directory.Root);
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                    }
+                });
+
+            PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+            Assert.Equal((PrivateFilePublication.Failed, RenameRetry.Attempts), (result, refused));
+            Assert.False(File.Exists(target));
+            AssertNoStaging(directory.Root);
+        }
+
+        [Fact]
+        public void ACancellationWhileARefusedCommitWaits_EndsCancelled_WithoutAnotherAttempt()
+        {
+            using var directory = new CliTestDirectory();
+            using var cancellation = new CancellationTokenSource();
+            string target = Path.Join(directory.Root, "request.json");
+            using SafeFileHandle holder = HoldWithoutWriteSharing(directory.Root);
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                        cancellation.Cancel();
+                    }
+                });
+
+            PrivateFilePublication result =
+                PrivateFilePublisher.Publish(target, stream => stream.WriteByte(1), hooks, cancellation.Token);
+
+            Assert.Equal((PrivateFilePublication.Cancelled, 1), (result, refused));
+            Assert.False(File.Exists(target));
+            AssertNoStaging(directory.Root);
+        }
+
+        [Fact]
+        public void ANameTakenWhileARefusedCommitWaits_IsNeverReplaced()
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            using SafeFileHandle holder = HoldWithoutWriteSharing(directory.Root);
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                        holder.Dispose();
+                        File.WriteAllText(target, "theirs");
+                    }
+                });
+
+            PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+            Assert.Equal((PrivateFilePublication.Exists, 1), (result, refused));
+            Assert.Equal("theirs", File.ReadAllText(target));
+            AssertNoStaging(directory.Root);
+        }
+
+        [Theory]
+        [InlineData("cancelled")]
+        [InlineData("failed")]
+        public void ExceptionsAfterARetriedCommit_KeepPublishedResultAndFile(string outcome)
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            using SafeFileHandle holder = HoldWithoutWriteSharing(directory.Root);
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                        holder.Dispose();
+                    }
+                    else if (checkpoint == PrivateFilePublisherCheckpoint.AfterCommit && outcome == "cancelled")
+                    {
+                        throw new OperationCanceledException();
+                    }
+                    else if (checkpoint == PrivateFilePublisherCheckpoint.AfterCommit)
+                    {
+                        throw new InvalidOperationException("The test checkpoint failed.");
+                    }
+                });
+
+            PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+            Assert.Equal(PrivateFilePublication.Published, result);
+            Assert.InRange(refused, 1, RenameRetry.Attempts - 1);
+            Assert.Equal("ours", File.ReadAllText(target));
+            AssertNoStaging(directory.Root);
+        }
+
+        [Fact]
+        public void ACommitRefusedByTheFoldersAccessControl_FailsAtOnce_WithoutRetrying()
+        {
+            using var directory = new CliTestDirectory();
+            string target = Path.Join(directory.Root, "request.json");
+            FileSystemAccessRule denial = null;
+            int refused = 0;
+            var hooks = new PrivateFilePublisherTestHooks(
+                Checkpoint: checkpoint =>
+                {
+                    if (checkpoint == PrivateFilePublisherCheckpoint.BeforeRename)
+                    {
+                        denial = DenyAddingFiles(directory.Root);
+                    }
+                    else if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused)
+                    {
+                        refused++;
+                    }
+                });
+            try
+            {
+                PrivateFilePublication result = PublishText(target, "ours", hooks);
+
+                Assert.NotNull(denial);
+                Assert.Equal((PrivateFilePublication.Failed, 0), (result, refused));
+                Assert.False(File.Exists(target));
+                AssertNoStaging(directory.Root);
+            }
+            finally
+            {
+                if (denial != null)
+                {
+                    RemoveDenial(directory.Root, denial);
+                }
+            }
+        }
+
         private static PrivateFilePublication PublishText(
             string target, string contents, PrivateFilePublisherTestHooks hooks = null)
         {
@@ -793,5 +1006,42 @@ namespace XMAT.Tests.Storage
         }
 
         private static void AssertNoStaging(string directory) => Assert.Empty(StagingEntries(directory));
+
+        private static FileStream OpenAsAScannerWould(string file) =>
+            new(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+
+        private static SafeFileHandle HoldWithoutWriteSharing(string folder)
+        {
+            SafeFileHandle handle = NativeMethods.CreateFileW(
+                folder, ListDirectory, ShareRead, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+            Assert.False(handle.IsInvalid, $"CreateFile failed: {Marshal.GetLastWin32Error()}");
+            return handle;
+        }
+
+        private static FileSystemAccessRule DenyAddingFiles(string folder)
+        {
+            using WindowsIdentity identity = WindowsIdentity.GetCurrent();
+            var denial = new FileSystemAccessRule(identity.User, FileSystemRights.CreateFiles, AccessControlType.Deny);
+            var info = new DirectoryInfo(folder);
+            DirectorySecurity security = info.GetAccessControl();
+            security.AddAccessRule(denial);
+            info.SetAccessControl(security);
+            return denial;
+        }
+
+        private static void RemoveDenial(string folder, FileSystemAccessRule denial)
+        {
+            var info = new DirectoryInfo(folder);
+            DirectorySecurity security = info.GetAccessControl();
+            security.RemoveAccessRuleSpecific(denial);
+            info.SetAccessControl(security);
+        }
+
+        private static class NativeMethods
+        {
+            [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+            internal static extern SafeFileHandle CreateFileW(
+                string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+        }
     }
 }

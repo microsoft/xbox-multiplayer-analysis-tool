@@ -4,7 +4,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.IO;
 using System.Linq;
 using System.Security.AccessControl;
@@ -25,15 +24,10 @@ namespace XMAT.Operations.Storage
     {
         internal const int MaxPathChars = 240;
 
-        internal const int RenameAttempts = 6;
-
         private const int StagingAttempts = 4;
         private const int StreamBufferBytes = 64 * 1024;
         private const int CleanupAttempts = 6;
         private const int CleanupDelayMilliseconds = 25;
-        private const int RenameDelayMilliseconds = 25;
-        private const int ErrorAccessDenied = 5;
-        private const int ErrorSharingViolation = 32;
 
         internal static PrivateFilePublication Publish(
             string path, IReadOnlyList<PrivateFolderFile> files, CancellationToken cancellationToken) =>
@@ -297,40 +291,17 @@ namespace XMAT.Operations.Storage
             SafeFileHandle parent,
             string name,
             PrivateFolderPublisherTestHooks hooks,
-            CancellationToken cancellationToken)
-        {
-            for (int attempt = 1; ; attempt++)
-            {
-                if (AnchoredHandles.Exists(parent, name))
-                {
-                    return false;
-                }
-
-                try
+            CancellationToken cancellationToken) =>
+            RenameRetry.TryCommit(
+                () =>
                 {
                     AnchoredHandles.Rename(staging, parent, name);
                     return true;
-                }
-                catch (IOException) when (AnchoredHandles.Exists(parent, name))
-                {
-                    return false;
-                }
-                catch (IOException ex) when (IsRefusedWhileInUse(ex))
-                {
-                    hooks?.Checkpoint?.Invoke(PrivateFilePublisherCheckpoint.RenameRefused);
-                    if (attempt == RenameAttempts)
-                    {
-                        throw;
-                    }
-                }
-
-                cancellationToken.WaitHandle.WaitOne(RenameDelayMilliseconds * attempt);
-                cancellationToken.ThrowIfCancellationRequested();
-            }
-        }
-
-        private static bool IsRefusedWhileInUse(IOException exception) =>
-            exception.InnerException is Win32Exception { NativeErrorCode: ErrorAccessDenied or ErrorSharingViolation };
+                },
+                error => error is RenameRetry.AccessDenied or RenameRetry.SharingViolation,
+                () => AnchoredHandles.Exists(parent, name),
+                hooks?.Checkpoint,
+                cancellationToken);
 
         private static bool IsPrivateFolder(SafeFileHandle folder)
         {
