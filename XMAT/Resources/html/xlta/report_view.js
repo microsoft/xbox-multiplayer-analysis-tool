@@ -355,6 +355,8 @@ var interventionKinds = [
 		description: "Revoked: XMAT could no longer show the capture's paused requests, so it closed the request without a response." },
 	{ kind: "ManagedReplayRefused", name: "Refused",
 		description: "Refused replay: a replay routed through the capture was changed on the way or left its loopback scope, so XMAT answered it locally instead of sending it." },
+	{ kind: "BreakpointEdited", name: "Edited",
+		description: "Edited: the operator changed a paused HTTP message before releasing it." },
 	{ kind: "Unknown", name: "Unknown",
 		description: "Unknown: the capture doesn't record whether XMAT answered or ended the request in the server's place, as in a capture saved before XMAT recorded it." }
 ];

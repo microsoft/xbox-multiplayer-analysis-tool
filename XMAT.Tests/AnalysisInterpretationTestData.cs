@@ -41,6 +41,7 @@ namespace XMAT.Tests
             ResponseInterventionKind.BreakpointLimit,
             ResponseInterventionKind.BreakpointRevoked,
             ResponseInterventionKind.ManagedReplayRefused,
+            ResponseInterventionKind.BreakpointEdited,
             ResponseInterventionKind.Unknown,
         ];
 

@@ -46,6 +46,9 @@ namespace XMAT.DataAbstractionLayer
 
         // Managed replay policy refused forwarding and answered locally.
         ManagedReplayRefused = 10,
+
+        // A local operator committed a breakpoint edit before releasing the message.
+        BreakpointEdited = 11,
     }
 
     internal enum EgressProvenance
@@ -85,6 +88,7 @@ namespace XMAT.DataAbstractionLayer
         internal static ResponseIntervention AutoResponderMiss => new(ResponseInterventionKind.AutoResponderMiss);
         internal static ResponseIntervention BreakpointRevoked => new(ResponseInterventionKind.BreakpointRevoked);
         internal static ResponseIntervention ManagedReplayRefused => new(ResponseInterventionKind.ManagedReplayRefused);
+        internal static ResponseIntervention BreakpointEdited => new(ResponseInterventionKind.BreakpointEdited);
 
         internal static ResponseIntervention ForAutoResponder(Guid ruleId) =>
             ruleId == Guid.Empty
@@ -112,6 +116,7 @@ namespace XMAT.DataAbstractionLayer
             ResponseInterventionKind.BreakpointLimit => "breakpoint-limit",
             ResponseInterventionKind.BreakpointRevoked => "breakpoint-revoked",
             ResponseInterventionKind.ManagedReplayRefused => "managed-replay-refused",
+            ResponseInterventionKind.BreakpointEdited => "breakpoint-edited",
             ResponseInterventionKind.AutoResponder when RuleId is Guid ruleId && ruleId != Guid.Empty =>
                 $"auto-responder:{ruleId:D}",
             ResponseInterventionKind.AutoResponderDrop when RuleId is Guid dropRuleId && dropRuleId != Guid.Empty =>
@@ -134,6 +139,7 @@ namespace XMAT.DataAbstractionLayer
             if (value == "breakpoint-limit") return new(ResponseInterventionKind.BreakpointLimit);
             if (value == "breakpoint-revoked") return BreakpointRevoked;
             if (value == "managed-replay-refused") return ManagedReplayRefused;
+            if (value == "breakpoint-edited") return BreakpointEdited;
             const string AutoResponderPrefix = "auto-responder:";
             if (value != null &&
                 value.StartsWith(AutoResponderPrefix, StringComparison.Ordinal) &&
@@ -227,6 +233,27 @@ namespace XMAT.DataAbstractionLayer
         internal const string ManagedReplay = "ManagedReplay";
         internal const string Egress = "Egress";
         internal const string HarMetadata = "HarMetadata";
+        internal const string BreakpointEditStage = "BreakpointEditStage";
+        internal const string BreakpointEditActor = "BreakpointEditActor";
+        internal const string BreakpointEditProvenance = "BreakpointEditProvenance";
+        internal const string BreakpointOriginalRequestMethod = "BreakpointOriginalRequestMethod";
+        internal const string BreakpointEffectiveRequestMethod = "BreakpointEffectiveRequestMethod";
+        internal const string BreakpointOriginalRequestTarget = "BreakpointOriginalRequestTarget";
+        internal const string BreakpointEffectiveRequestTarget = "BreakpointEffectiveRequestTarget";
+        internal const string BreakpointOriginalRequestHeaders = "BreakpointOriginalRequestHeaders";
+        internal const string BreakpointEffectiveRequestHeaders = "BreakpointEffectiveRequestHeaders";
+        internal const string BreakpointOriginalRequestBody = "BreakpointOriginalRequestBody";
+        internal const string BreakpointEffectiveRequestBody = "BreakpointEffectiveRequestBody";
+        internal const string BreakpointOriginalResponseStatus = "BreakpointOriginalResponseStatus";
+        internal const string BreakpointEffectiveResponseStatus = "BreakpointEffectiveResponseStatus";
+        internal const string BreakpointOriginalResponseReason = "BreakpointOriginalResponseReason";
+        internal const string BreakpointEffectiveResponseReason = "BreakpointEffectiveResponseReason";
+        internal const string BreakpointOriginalResponseHeaders = "BreakpointOriginalResponseHeaders";
+        internal const string BreakpointEffectiveResponseHeaders = "BreakpointEffectiveResponseHeaders";
+        internal const string BreakpointOriginalResponseTrailers = "BreakpointOriginalResponseTrailers";
+        internal const string BreakpointEffectiveResponseTrailers = "BreakpointEffectiveResponseTrailers";
+        internal const string BreakpointOriginalResponseBody = "BreakpointOriginalResponseBody";
+        internal const string BreakpointEffectiveResponseBody = "BreakpointEffectiveResponseBody";
 
         internal static IReadOnlyList<IField> Fields { get; } =
             Array.AsReadOnly<IField>(
@@ -259,6 +286,27 @@ namespace XMAT.DataAbstractionLayer
                     new Field<string>(ManagedReplay),
                     new Field<string>(Egress),
                     new Field<string>(HarMetadata),
+                    new Field<string>(BreakpointEditStage),
+                    new Field<string>(BreakpointEditActor),
+                    new Field<string>(BreakpointEditProvenance),
+                    new Field<string>(BreakpointOriginalRequestMethod),
+                    new Field<string>(BreakpointEffectiveRequestMethod),
+                    new Field<string>(BreakpointOriginalRequestTarget),
+                    new Field<string>(BreakpointEffectiveRequestTarget),
+                    new Field<string>(BreakpointOriginalRequestHeaders),
+                    new Field<string>(BreakpointEffectiveRequestHeaders),
+                    new Field<string>(BreakpointOriginalRequestBody),
+                    new Field<string>(BreakpointEffectiveRequestBody),
+                    new Field<string>(BreakpointOriginalResponseStatus),
+                    new Field<string>(BreakpointEffectiveResponseStatus),
+                    new Field<string>(BreakpointOriginalResponseReason),
+                    new Field<string>(BreakpointEffectiveResponseReason),
+                    new Field<string>(BreakpointOriginalResponseHeaders),
+                    new Field<string>(BreakpointEffectiveResponseHeaders),
+                    new Field<string>(BreakpointOriginalResponseTrailers),
+                    new Field<string>(BreakpointEffectiveResponseTrailers),
+                    new Field<string>(BreakpointOriginalResponseBody),
+                    new Field<string>(BreakpointEffectiveResponseBody),
                 });
 
         internal static IField[] CreateFields() => Fields.ToArray();

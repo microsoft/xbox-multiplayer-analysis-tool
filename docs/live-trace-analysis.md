@@ -34,9 +34,9 @@ and then displays report tabs.
 Beside the report tabs, a note says how many sessions were analyzed and what XMAT did in
 the server's place for them, kind by kind: no recorded intervention, an AutoResponder
 **Mock**, an **Unmatched** request's local 404, a **Proxy** response, an AutoResponder
-**Dropped** or **Reset**, a breakpoint's **Aborted**, **Expired**, **Pause limit** or
-**Revoked**, a **Refused** managed replay, or **Unknown**, as in a capture saved before
-XMAT recorded it. It also says how many became service calls, how many managed replay
+**Dropped** or **Reset**, a breakpoint's **Aborted**, **Expired**, **Pause limit**,
+**Revoked** or **Edited**, a **Refused** managed replay, or **Unknown**, as in a capture
+saved before XMAT recorded it. It also says how many became service calls, how many managed replay
 hops and sends the sessions hold when there are any, and that sessions XMAT answered or
 ended are analyzed like all others: nothing is left out because of what XMAT did. The
 analysis counts these once, and [xmat analyze](cli.md) and [Agent Access](agent-access.md)

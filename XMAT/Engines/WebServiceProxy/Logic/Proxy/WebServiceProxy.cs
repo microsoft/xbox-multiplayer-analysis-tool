@@ -46,6 +46,8 @@ namespace XMAT.WebServiceCapture.Proxy
         internal IReadOnlyList<int> KnownLocalListenerPorts { get; set; }
         internal BreakpointCoordinator RequestBreakpoints { get; set; }
         internal CancellationToken BreakpointCaptureEnding { get; set; }
+        internal Guid RunId { get; set; }
+        internal Action BreakpointRunStarting { get; set; }
     }
 
     internal class WebServiceProxy : IWebServiceProxy
@@ -107,6 +109,12 @@ namespace XMAT.WebServiceCapture.Proxy
 
         [TestSeam]
         internal Func<HttpMessageHandler> DirectHandlerFactory { get; set; }
+
+        [TestSeam]
+        internal Action BufferedResponseWriteStarting { get; set; }
+
+        internal void NotifyBufferedResponseWriteStarting() =>
+            BufferedResponseWriteStarting?.Invoke();
 
         // Test seam: called during teardown, after the hosts are stopped.
         [TestSeam]
@@ -216,6 +224,7 @@ namespace XMAT.WebServiceCapture.Proxy
         private bool _acceptingStreamedResponseFinalizers;
         private int _port = -1;
         private volatile ListenEndpoint _listenEndpoint;
+        private IReadOnlySet<int> _knownLocalListenerPorts = new HashSet<int>();
         private readonly ManagedReplayConnections _managedConnections = new();
 
         private int _availableConnectionId;
@@ -274,12 +283,15 @@ namespace XMAT.WebServiceCapture.Proxy
             return _isInitialized;
         }
 
-        public void Reset()
+        public void Reset() => Reset(Guid.Empty);
+
+        private void Reset(Guid runId)
         {
             _availableConnectionId = 999;
             _availableRequestId = 0;
-            _runId = Guid.NewGuid();
+            _runId = runId == Guid.Empty ? Guid.NewGuid() : runId;
             _listenEndpoint = null;
+            _knownLocalListenerPorts = new HashSet<int>();
             ResetStreamedResponseFinalizers();
         }
 
@@ -308,6 +320,11 @@ namespace XMAT.WebServiceCapture.Proxy
             return endpoint != null
                 && ProxySelfTarget.IsOwnListener(host, port, endpoint.Address, endpoint.Port);
         }
+
+        internal bool IsOwnListenerForEdit(string host, int port) =>
+            IsOwnListener(host, port) ||
+            (_knownLocalListenerPorts.Contains(port) &&
+                ProxySelfTarget.IsLoopbackAlias(host));
 
         private void ResetStreamedResponseFinalizers()
         {
@@ -694,7 +711,11 @@ namespace XMAT.WebServiceCapture.Proxy
                 throw new InvalidOperationException("The proxy is already running.");
             }
 
-            Reset();
+            Reset(options.RunId);
+            _knownLocalListenerPorts = (options.KnownLocalListenerPorts ?? Array.Empty<int>())
+                .Append(options.Port)
+                .Where(port => port > 0)
+                .ToHashSet();
             if (options.RequestBreakpoints != null)
             {
                 options.RequestBreakpoints.ClaimForRun(options.ListenAddress, options.BreakpointCaptureEnding);
@@ -857,6 +878,7 @@ namespace XMAT.WebServiceCapture.Proxy
 
             _logger.Log(0, LogLevel.INFO, $"Kestrel proxy starting on port {_port}");
             SetListenEndpoint(options.ListenAddress ?? IPAddress.Any, _port);
+            options.BreakpointRunStarting?.Invoke();
             await host.StartAsync(startCts.Token).ConfigureAwait(false);
             if (http3Enabled)
                 _logger.Log(0, LogLevel.INFO, $"Native HTTP/3 capture listening on UDP port {_port}; clients must route QUIC to this endpoint.");
@@ -1746,8 +1768,16 @@ namespace XMAT.WebServiceCapture.Proxy
             EgressProvenance provenance,
             CancellationToken cancellation)
         {
-            if (!await RaiseReceivedWebResponseAsync(connectionId, request, response, cancellation, processContext,
-                    deferCaptureUntilWrite: matched != null).ConfigureAwait(false))
+            bool deferCaptureUntilWrite =
+                matched != null ||
+                request.BreakpointEditEvidence != null;
+            if (!await RaiseReceivedWebResponseAsync(
+                    connectionId,
+                    request,
+                    response,
+                    cancellation,
+                    processContext,
+                    deferCaptureUntilWrite: deferCaptureUntilWrite).ConfigureAwait(false))
             {
                 _logger.Log(connectionId, LogLevel.WARN, "Server response was aborted.");
                 return BreakpointWaitStatus.AbortedByPolicy;

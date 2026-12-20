@@ -78,6 +78,10 @@ namespace XMAT.WebServiceCapture.Proxy
         internal bool UnknownLengthBody { get; set; }
 
         internal EgressProvenance Egress { get; set; } = EgressProvenance.Unknown;
+        internal Func<ClientRequest, Uri, BreakpointEditDecisionStatus?> TransportEditValidator { get; set; }
+        internal Func<ClientRequest, BreakpointEditDecisionStatus?> CaptureEditValidator { get; set; }
+        internal Action<BreakpointEditEvidence> BreakpointEditCommitted { get; set; }
+        internal BreakpointEditEvidence BreakpointEditEvidence { get; set; }
 
         [Description("WEB_SVC_SCRIPT_PROP_DESC_SCHEME")]
         public string Scheme { get; set; }

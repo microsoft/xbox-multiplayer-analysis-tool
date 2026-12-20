@@ -122,6 +122,7 @@ namespace XMAT.Cli
                         }
                         writer.WriteEndArray();
                         writer.WriteNumber("skipped", report.Breakpoints.Skipped);
+                        writer.WriteNumber("refusedEdits", report.Breakpoints.RefusedEdits);
                         writer.WriteEndObject();
                     }
                     writer.WriteEndObject();

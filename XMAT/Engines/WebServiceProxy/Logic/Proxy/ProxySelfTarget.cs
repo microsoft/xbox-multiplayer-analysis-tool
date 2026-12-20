@@ -43,6 +43,22 @@ namespace XMAT.WebServiceCapture.Proxy
             return IsWildcard(listen) && IsMachineName(name);
         }
 
+        internal static bool IsLoopbackAlias(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+            {
+                return false;
+            }
+            string name = Normalize(host);
+            if (name.Equals("localhost", StringComparison.OrdinalIgnoreCase) ||
+                name.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+            return IPAddress.TryParse(name, out IPAddress literal) &&
+                IPAddress.IsLoopback(Unmap(literal));
+        }
+
         private static bool IsWildcard(IPAddress address) =>
             SameAddress(address, IPAddress.Any) || SameAddress(address, IPAddress.IPv6Any);
 

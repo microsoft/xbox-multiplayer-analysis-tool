@@ -17,11 +17,14 @@ namespace XMAT.Cli
 {
     internal static class CliBreakpointOperator
     {
+        private const int MaximumCommandCharacters = 4096;
+
         internal static async Task RunAsync(
             BreakpointOperator target,
             CliConsole console,
             CancellationTokenSource lifetime,
-            CliBreakpointSummary summary = null)
+            CliBreakpointSummary summary = null,
+            Func<BreakpointEditTarget> editTarget = null)
         {
             CancellationToken token = lifetime.Token;
             Task notices = ShowPausesAsync();
@@ -31,6 +34,74 @@ namespace XMAT.Cli
                 {
                     string command = await console.ReadOperatorCommand(token).ConfigureAwait(false);
                     if (command == null) break;
+                    if (command.StartsWith("edit ", StringComparison.Ordinal))
+                    {
+                        BreakpointEditTarget currentTarget = editTarget?.Invoke();
+                        OperationResult<CliBreakpointEditCommand> parsed =
+                            CliBreakpointEditCommand.Parse(command);
+                        if (!parsed.Succeeded)
+                        {
+                            EditRefused(
+                                parsed.Diagnostics.Count > 0
+                                    ? parsed.Diagnostics[0].Message
+                                    : null);
+                            continue;
+                        }
+                        if (currentTarget == null)
+                        {
+                            EditRefused("breakpoint editing is unavailable for this run");
+                            continue;
+                        }
+                        OperationResult<BreakpointPatch> loaded =
+                            BreakpointPatchFileReader.Read(parsed.Value.PatchPath, token);
+                        if (!loaded.Succeeded)
+                        {
+                            EditRefused(
+                                loaded.Diagnostics.Count > 0
+                                    ? loaded.Diagnostics[0].Message
+                                    : null);
+                            continue;
+                        }
+                        var identity = new BreakpointPauseIdentity(
+                            currentTarget.CaptureId,
+                            currentTarget.CaptureEpoch,
+                            target.RunId,
+                            target.Generation,
+                            parsed.Value.PauseId,
+                            parsed.Value.Revision);
+                        OperationResult<BreakpointEditDecisionResult> edited =
+                            await new BreakpointEditDecisionOperation().ExecuteAsync(
+                                new(
+                                    currentTarget,
+                                    identity,
+                                    loaded.Value,
+                                    parsed.Value.Consent,
+                                    BreakpointEditActor.Cli),
+                                OperationContext.None,
+                                token).ConfigureAwait(false);
+                        if (edited.Succeeded &&
+                            edited.Value.Status == BreakpointEditDecisionStatus.Accepted)
+                        {
+                            summary?.Record(
+                                parsed.Value.PauseId,
+                                BreakpointDecisionStatus.Accepted,
+                                resume: true);
+                            console.Error.WriteLine(
+                                $"xmat: breakpoint edit accepted: capture {currentTarget.CaptureId:N} " +
+                                $"epoch {currentTarget.CaptureEpoch} run {target.RunId:N} " +
+                                $"generation {target.Generation}.");
+                        }
+                        else
+                        {
+                            EditRefused(
+                                (edited.Diagnostics.Count > 0
+                                    ? edited.Diagnostics[0].Message
+                                    : null) ??
+                                edited.Value?.Status.ToString());
+                        }
+                        console.Error.Flush();
+                        continue;
+                    }
                     if (command is "resume-all" or "abort-all")
                     {
                         bool resumeAll = command == "resume-all";
@@ -82,7 +153,8 @@ namespace XMAT.Cli
                             ? "xmat: decision accepted."
                             : "xmat: no such pending pause.");
                     }
-                    else console.Error.WriteLine("xmat: type resume ID, abort ID, resume-all or abort-all.");
+                    else console.Error.WriteLine(
+                        "xmat: type resume ID, abort ID, resume-all or abort-all.");
                     console.Error.Flush();
                 }
             }
@@ -97,6 +169,14 @@ namespace XMAT.Cli
                 await notices.ConfigureAwait(false);
             }
 
+            void EditRefused(string reason)
+            {
+                summary?.RecordEditRefusal();
+                console.Error.WriteLine(
+                    $"xmat: breakpoint edit refused: {reason ?? "unspecified reason"}.");
+                console.Error.Flush();
+            }
+
             async Task ShowPausesAsync()
             {
                 try
@@ -104,6 +184,11 @@ namespace XMAT.Cli
                     while (await target.ReadNextAsync(token).ConfigureAwait(false) is { } pause)
                     {
                         summary?.Record(pause);
+                        BreakpointEditTarget currentTarget = editTarget?.Invoke();
+                        string identity = currentTarget == null
+                            ? string.Empty
+                            : $" capture {currentTarget.CaptureId:N} epoch {currentTarget.CaptureEpoch}" +
+                                $" run {target.RunId:N} generation {target.Generation}";
                         string stage = pause.Stage switch
                         {
                             BreakpointStage.MockResponse => "Mock response to request",
@@ -111,7 +196,7 @@ namespace XMAT.Cli
                             _ => "Request",
                         };
                         console.Error.WriteLine(
-                            $"xmat: paused {pause.Id:N} " +
+                            $"xmat: paused {pause.Id:N} revision {pause.Revision}{identity} " +
                             $"({stage} {pause.RequestNumber}, {pause.BodyBytes} body bytes); " +
                             "type resume ID, abort ID, resume-all or abort-all.");
                         console.Error.Flush();
@@ -132,7 +217,7 @@ namespace XMAT.Cli
         // available keys, never echo capture data, and discard an oversized command in its entirety.
         internal static async ValueTask<string> ReadConsoleCommandAsync(CancellationToken cancellation)
         {
-            var line = new StringBuilder(48);
+            var line = new StringBuilder(128);
             bool overflow = false;
             while (true)
             {
@@ -150,7 +235,7 @@ namespace XMAT.Cli
                 {
                     if (line.Length > 0) line.Length--;
                 }
-                else if (line.Length == 48) overflow = true;
+                else if (line.Length == MaximumCommandCharacters) overflow = true;
                 else if (key.KeyChar != '\0') line.Append(key.KeyChar);
             }
         }
@@ -164,6 +249,7 @@ namespace XMAT.Cli
         private readonly Dictionary<Guid, BreakpointStage> _pauseStages = new();
         private readonly Dictionary<BreakpointStage, PhaseCounts> _counts = new();
         private int _skipped;
+        private int _refusedEdits;
 
         internal CliBreakpointSummary(BreakpointOperator target)
         {
@@ -225,7 +311,7 @@ namespace XMAT.Cli
                 Add(BreakpointCheckpointFlags.Request, BreakpointStage.Request, "Request");
                 Add(BreakpointCheckpointFlags.MockResponse, BreakpointStage.MockResponse, "MockResponse");
                 Add(BreakpointCheckpointFlags.ForwardedResponse, BreakpointStage.OriginResponse, "OriginResponse");
-                return new(_scope.ToString(), phases.AsReadOnly(), _skipped);
+                return new(_scope.ToString(), phases.AsReadOnly(), _skipped, _refusedEdits);
 
                 void Add(BreakpointCheckpointFlags flag, BreakpointStage stage, string name)
                 {
@@ -244,6 +330,14 @@ namespace XMAT.Cli
             if (_pauseStages.TryAdd(pause.Id, pause.Stage))
             {
                 Counts(pause.Stage).Paused++;
+            }
+        }
+
+        internal void RecordEditRefusal()
+        {
+            lock (_gate)
+            {
+                _refusedEdits++;
             }
         }
 

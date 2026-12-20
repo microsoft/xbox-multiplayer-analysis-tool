@@ -35,6 +35,7 @@ namespace XMAT.Operations.Analysis
             ResponseInterventionKind.BreakpointLimit,
             ResponseInterventionKind.BreakpointRevoked,
             ResponseInterventionKind.ManagedReplayRefused,
+            ResponseInterventionKind.BreakpointEdited,
             ResponseInterventionKind.Unknown,
         ];
 
@@ -107,6 +108,7 @@ namespace XMAT.Operations.Analysis
             ResponseInterventionKind.BreakpointLimit => nameof(ResponseInterventionKind.BreakpointLimit),
             ResponseInterventionKind.BreakpointRevoked => nameof(ResponseInterventionKind.BreakpointRevoked),
             ResponseInterventionKind.ManagedReplayRefused => nameof(ResponseInterventionKind.ManagedReplayRefused),
+            ResponseInterventionKind.BreakpointEdited => nameof(ResponseInterventionKind.BreakpointEdited),
             _ => nameof(ResponseInterventionKind.Unknown),
         };
 

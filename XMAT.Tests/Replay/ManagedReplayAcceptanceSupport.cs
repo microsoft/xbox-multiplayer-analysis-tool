@@ -34,12 +34,41 @@ namespace XMAT.Tests.Replay
         internal static async Task<LiveProxyCapture> StartPausingAsync(
             X509Certificate2 certificate, Func<HttpMessageHandler> upstream, string url, BreakpointStage stage)
         {
+            return await StartPausingAsync(
+                certificate,
+                upstream,
+                new BreakpointConfiguration(
+                    LocalTestCapture: true,
+                    PauseEnabled: true,
+                    Target: BreakpointTarget.Create(url, stage, nameof(url))));
+        }
+
+        internal static Task<LiveProxyCapture> StartPausingAsync(
+            X509Certificate2 certificate,
+            Func<HttpMessageHandler> upstream,
+            BreakpointPlan plan)
+        {
+            ArgumentNullException.ThrowIfNull(plan);
+            return StartPausingAsync(
+                certificate,
+                upstream,
+                new BreakpointConfiguration(
+                    LocalTestCapture: true,
+                    PauseEnabled: true,
+                    Target: null,
+                    Plan: plan));
+        }
+
+        private static async Task<LiveProxyCapture> StartPausingAsync(
+            X509Certificate2 certificate,
+            Func<HttpMessageHandler> upstream,
+            BreakpointConfiguration configuration)
+        {
             LiveProxyCapture capture = LiveProxyCapture.Create(certificate, upstream);
             try
             {
-                capture.Controller.ApplyBreakpointConfiguration(new BreakpointConfiguration(
-                    LocalTestCapture: true, PauseEnabled: true, Target: BreakpointTarget.Create(url, stage, nameof(url))));
-                await capture.Controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+                capture.Controller.ApplyBreakpointConfiguration(configuration);
+                await capture.StartBreakpointProxyAsync();
                 return capture;
             }
             catch

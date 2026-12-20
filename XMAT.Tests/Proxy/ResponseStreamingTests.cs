@@ -3,12 +3,17 @@
 // SPDX-License-Identifier: MIT
 
 using System.Collections.Concurrent;
+using System.Collections.Immutable;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
+using System.Reflection;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using Microsoft.AspNetCore.Http;
+using XMAT.Operations;
+using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Proxy;
 
 namespace XMAT.Tests.Proxy
@@ -25,6 +30,7 @@ namespace XMAT.Tests.Proxy
 
         internal static (Version Version, bool Tls) Route(string route) => route switch
         {
+            "http10" => (HttpVersion.Version10, false),
             "http11" => (HttpVersion.Version11, false),
             "https11" => (HttpVersion.Version11, true),
             "https2" => (HttpVersion.Version20, true),
@@ -274,6 +280,22 @@ namespace XMAT.Tests.Proxy
         }
 
         [Fact]
+        public async Task PlainHttp11Client_Http10TrailerDeclarationIsNotChunked()
+        {
+            await using var origin = RawOrigin.Start(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nTrailer: x-checksum\r\n\r\npayload");
+            await using var proxy = await ProxyTestHarness.StartAsync();
+
+            RawResponse response = await SendRawThroughProxyAsync(proxy.Port, origin.Port, "HTTP/1.1");
+
+            Assert.StartsWith("HTTP/1.0 200", response.StatusLine, StringComparison.Ordinal);
+            Assert.Equal("7", response.Header("Content-Length"));
+            Assert.Null(response.Header("Transfer-Encoding"));
+            Assert.Null(response.Header("Trailer"));
+            Assert.Equal("payload", response.Body);
+        }
+
+        [Fact]
         public async Task PlainHttp11Client_ContentLengthOriginKeepsContentLength()
         {
             await using var origin = RawOrigin.Start(
@@ -285,6 +307,141 @@ namespace XMAT.Tests.Proxy
             Assert.Equal("11", response.Header("Content-Length"));
             Assert.Null(response.Header("Transfer-Encoding"));
             Assert.Equal("part1-part2", response.Body);
+        }
+
+        [Fact]
+        public async Task PlainHttp11Client_DeclaredLengthWithTrailersKeepsContentLength()
+        {
+            await using var proxy = await ProxyTestHarness.StartAsync(
+                upstreamHandler: new DeclaredTrailerResponseHandler(streamed: false, declaresLength: true));
+
+            RawResponse response = await SendRawThroughProxyAsync(proxy.Port, originPort: 1, clientVersion: "HTTP/1.1");
+
+            Assert.Equal("7", response.Header("Content-Length"));
+            Assert.Null(response.Header("Transfer-Encoding"));
+            Assert.Null(response.Header("Trailer"));
+            Assert.Equal("payload", response.Body);
+        }
+
+        [Fact]
+        public async Task EditedDeclaredLengthResponseUsesChunkedTrailers()
+        {
+            const string Url = "http://127.0.0.1:1/raw";
+            await using var queue = new BreakpointCoordinator(Url, stage: BreakpointStage.OriginResponse);
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            BreakpointEditTarget editTarget = run.PublishCaptureIdentity(
+                new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
+            var proxy = new WebServiceProxy();
+            AttachBreakpoints(proxy, queue);
+            await using ProxyTestHarness harness = await ProxyTestHarness.StartAsync(
+                proxy,
+                upstreamHandler: new DeclaredTrailerResponseHandler(streamed: false, declaresLength: true));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task<RawResponse> sending =
+                SendRawThroughProxyAsync(harness.Port, originPort: 1, clientVersion: "HTTP/1.1");
+            BreakpointPause pause = await queue.ReadNextAsync(timeout.Token);
+            await RunWithSettlementAsync(queue, pause, async () =>
+            {
+                OperationResult<BreakpointEditDecisionResult> edited =
+                    await new BreakpointEditDecisionOperation().ExecuteAsync(
+                        new(
+                            editTarget,
+                            Identity(editTarget, pause),
+                            new(Response: new(Headers: new([], [new("X-Edited", ImmutableArray.Create("yes"))]))),
+                            BreakpointEditConsent.None,
+                            BreakpointEditActor.Desktop),
+                        OperationContext.None,
+                        CancellationToken.None);
+
+                Assert.True(edited.Succeeded);
+                RawResponse response = await sending.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal("yes", response.Header("X-Edited"));
+                Assert.Equal("chunked", response.Header("Transfer-Encoding"));
+                Assert.Equal("Authentication-Info, x-checksum", response.Header("Trailer"));
+                Assert.Null(response.Header("Content-Length"));
+                Assert.Equal("payload", response.DecodedBody);
+                Assert.Equal("abc123", response.Trailers.GetValueOrDefault("x-checksum"));
+            });
+        }
+
+        [Fact]
+        public async Task RequestOnlyEditKeepsDeclaredLengthFraming()
+        {
+            const string Url = "http://127.0.0.1:1/raw";
+            await using var queue = new BreakpointCoordinator(Url);
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            BreakpointEditTarget editTarget = run.PublishCaptureIdentity(
+                new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
+            var proxy = new WebServiceProxy();
+            AttachBreakpoints(proxy, queue);
+            await using ProxyTestHarness harness = await ProxyTestHarness.StartAsync(
+                proxy,
+                upstreamHandler: new DeclaredTrailerResponseHandler(streamed: false, declaresLength: true));
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task<RawResponse> sending =
+                SendRawThroughProxyAsync(harness.Port, originPort: 1, clientVersion: "HTTP/1.1");
+            BreakpointPause pause = await queue.ReadNextAsync(timeout.Token);
+            await RunWithSettlementAsync(queue, pause, async () =>
+            {
+                OperationResult<BreakpointEditDecisionResult> edited =
+                    await new BreakpointEditDecisionOperation().ExecuteAsync(
+                        new(
+                            editTarget,
+                            Identity(editTarget, pause),
+                            new(Request: new(Headers: new([], [new("X-Edited", ImmutableArray.Create("yes"))]))),
+                            BreakpointEditConsent.None,
+                            BreakpointEditActor.Desktop),
+                        OperationContext.None,
+                        CancellationToken.None);
+
+                Assert.True(edited.Succeeded);
+                RawResponse response = await sending.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal("7", response.Header("Content-Length"));
+                Assert.Null(response.Header("Transfer-Encoding"));
+                Assert.Null(response.Header("Trailer"));
+                Assert.Equal("payload", response.Body);
+            });
+        }
+
+        [Fact]
+        public async Task EditedHttp10TrailerDeclarationIsNotChunked()
+        {
+            await using var origin = RawOrigin.Start(
+                "HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nTrailer: x-checksum\r\n\r\npayload");
+            string url = $"http://127.0.0.1:{origin.Port}/raw";
+            await using var queue = new BreakpointCoordinator(url, stage: BreakpointStage.OriginResponse);
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            BreakpointEditTarget editTarget = run.PublishCaptureIdentity(
+                new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
+            var proxy = new WebServiceProxy();
+            AttachBreakpoints(proxy, queue);
+            await using ProxyTestHarness harness = await ProxyTestHarness.StartAsync(proxy);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            Task<RawResponse> sending =
+                SendRawThroughProxyAsync(harness.Port, origin.Port, "HTTP/1.1");
+            BreakpointPause pause = await queue.ReadNextAsync(timeout.Token);
+            await RunWithSettlementAsync(queue, pause, async () =>
+            {
+                OperationResult<BreakpointEditDecisionResult> edited =
+                    await new BreakpointEditDecisionOperation().ExecuteAsync(
+                        new(
+                            editTarget,
+                            Identity(editTarget, pause),
+                            new(Response: new(Headers: new([], [new("X-Edited", ImmutableArray.Create("yes"))]))),
+                            BreakpointEditConsent.None,
+                            BreakpointEditActor.Desktop),
+                        OperationContext.None,
+                        CancellationToken.None);
+
+                Assert.True(edited.Succeeded);
+                RawResponse response = await sending.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal("yes", response.Header("X-Edited"));
+                Assert.StartsWith("HTTP/1.0 200", response.StatusLine, StringComparison.Ordinal);
+                Assert.Equal("7", response.Header("Content-Length"));
+                Assert.Null(response.Header("Transfer-Encoding"));
+                Assert.Null(response.Header("Trailer"));
+                Assert.Equal("payload", response.Body);
+            });
         }
 
         [Theory]
@@ -535,6 +692,55 @@ namespace XMAT.Tests.Proxy
 
             Assert.Equal(HttpStatusCode.NotImplemented, response.StatusCode);
             Assert.Empty(origin.Requests);
+        }
+
+        [Theory]
+        [InlineData("http11")]
+        [InlineData("https11")]
+        [InlineData("https2")]
+        public async Task EditedRequestKeepsCanonicalContentHeaders(string route)
+        {
+            (Version version, bool tls) = Route(route);
+            await using var origin = await LoopbackOrigin.StartAsync(useTls: tls);
+            string url = origin.Url("/edited-content-headers");
+            await using var queue = new BreakpointCoordinator(url);
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            BreakpointEditTarget editTarget = run.PublishCaptureIdentity(
+                new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
+            var proxy = new WebServiceProxy();
+            AttachBreakpoints(proxy, queue);
+            await using ProxyTestHarness harness = await ProxyTestHarness.StartAsync(proxy);
+            using HttpClient client = harness.CreateClient();
+            using var request = NewRequest(HttpMethod.Post, url, version);
+            request.Content = new ByteArrayContent("payload"u8.ToArray());
+            request.Content.Headers.TryAddWithoutValidation("Content-Disposition", "form-data; name=\"payload\"");
+            request.Content.Headers.TryAddWithoutValidation("Allow", "POST");
+            Task<HttpResponseMessage> sending = client.SendAsync(request);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            BreakpointPause pause = await queue.ReadNextAsync(timeout.Token);
+
+            await RunWithSettlementAsync(queue, pause, async () =>
+            {
+                OperationResult<BreakpointEditDecisionResult> edited =
+                    await new BreakpointEditDecisionOperation().ExecuteAsync(
+                        new(
+                            editTarget,
+                            Identity(editTarget, pause),
+                            new(Request: new(Headers: new([], [new("X-Edited", ImmutableArray.Create("yes"))]))),
+                            BreakpointEditConsent.None,
+                            BreakpointEditActor.Desktop),
+                        OperationContext.None,
+                        CancellationToken.None);
+
+                Assert.True(edited.Succeeded);
+                using HttpResponseMessage response = await sending.WaitAsync(TimeSpan.FromSeconds(10));
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                ObservedRequest atOrigin = Assert.Single(origin.Requests);
+                Assert.Equal("form-data; name=\"payload\"", atOrigin.Headers["Content-Disposition"]);
+                Assert.Equal("POST", atOrigin.Headers["Allow"]);
+                Assert.Equal("yes", atOrigin.Headers["X-Edited"]);
+                Assert.Equal("payload", Encoding.UTF8.GetString(atOrigin.Body));
+            });
         }
 
         [Theory]
@@ -797,7 +1003,8 @@ namespace XMAT.Tests.Proxy
             }
         }
 
-        private sealed class DeclaredTrailerResponseHandler(bool streamed) : HttpMessageHandler
+        private sealed class DeclaredTrailerResponseHandler(
+            bool streamed, bool declaresLength = false) : HttpMessageHandler
         {
             protected override Task<HttpResponseMessage> SendAsync(
                 HttpRequestMessage request,
@@ -815,10 +1022,10 @@ namespace XMAT.Tests.Proxy
                     Version = HttpVersion.Version11,
                     Content = new ByteArrayContent("payload"u8.ToArray()),
                 };
-                response.Content.Headers.ContentLength = null;
+                response.Content.Headers.ContentLength = declaresLength ? 7 : null;
                 response.Content.Headers.ContentType = new MediaTypeHeaderValue(
                     streamed ? "text/event-stream" : "text/plain");
-                response.Headers.TransferEncodingChunked = true;
+                response.Headers.TransferEncodingChunked = declaresLength ? null : true;
                 response.Headers.TryAddWithoutValidation(
                     "Trailer",
                     "Content-Length, Content-Disposition, Content-Location, Host, Content-Type, Set-Cookie, " +
@@ -855,6 +1062,53 @@ namespace XMAT.Tests.Proxy
                 gzip.Write(body);
             }
             return compressed.ToArray();
+        }
+
+        private static void AttachBreakpoints(WebServiceProxy proxy, BreakpointCoordinator queue) =>
+            typeof(WebServiceProxy).GetProperty(
+                    nameof(WebServiceProxy.RequestBreakpoints),
+                    BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(proxy, queue);
+
+        private static BreakpointPauseIdentity Identity(BreakpointEditTarget target, BreakpointPause pause) =>
+            new(
+                target.CaptureId,
+                target.CaptureEpoch,
+                target.Operator.RunId,
+                target.Operator.Generation,
+                pause.Id,
+                pause.Revision);
+
+        private static async Task RunWithSettlementAsync(
+            BreakpointCoordinator queue, BreakpointPause pause, Func<Task> action)
+        {
+            ExceptionDispatchInfo primary = null;
+            try
+            {
+                await action();
+            }
+            catch (Exception exception)
+            {
+                primary = ExceptionDispatchInfo.Capture(exception);
+            }
+            if (primary == null)
+            {
+                await SettleAsync(queue, pause);
+            }
+            else
+            {
+                _ = await Record.ExceptionAsync(() => SettleAsync(queue, pause));
+            }
+            primary?.Throw();
+        }
+
+        private static async Task SettleAsync(BreakpointCoordinator queue, BreakpointPause pause)
+        {
+            if (!pause.Ended.IsCompleted)
+            {
+                _ = queue.Decide(pause.Id, resume: false);
+            }
+            await pause.Ended.WaitAsync(TimeSpan.FromSeconds(10));
         }
 
         internal static async Task<RawResponse> SendRawThroughProxyAsync(

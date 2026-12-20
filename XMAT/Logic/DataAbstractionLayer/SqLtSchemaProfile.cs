@@ -222,6 +222,48 @@ namespace XMAT.DataAbstractionLayer
                     [WebProxyCaptureSchema.ManagedReplay] = Text(WebProxyCaptureSchema.ManagedReplay),
                     [WebProxyCaptureSchema.Egress] = Text(WebProxyCaptureSchema.Egress),
                     [WebProxyCaptureSchema.HarMetadata] = Text(WebProxyCaptureSchema.HarMetadata),
+                    [WebProxyCaptureSchema.BreakpointEditStage] =
+                        Text(WebProxyCaptureSchema.BreakpointEditStage),
+                    [WebProxyCaptureSchema.BreakpointEditActor] =
+                        Text(WebProxyCaptureSchema.BreakpointEditActor),
+                    [WebProxyCaptureSchema.BreakpointEditProvenance] =
+                        Text(WebProxyCaptureSchema.BreakpointEditProvenance),
+                    [WebProxyCaptureSchema.BreakpointOriginalRequestMethod] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalRequestMethod),
+                    [WebProxyCaptureSchema.BreakpointEffectiveRequestMethod] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveRequestMethod),
+                    [WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalRequestTarget),
+                    [WebProxyCaptureSchema.BreakpointEffectiveRequestTarget] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveRequestTarget),
+                    [WebProxyCaptureSchema.BreakpointOriginalRequestHeaders] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalRequestHeaders),
+                    [WebProxyCaptureSchema.BreakpointEffectiveRequestHeaders] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveRequestHeaders),
+                    [WebProxyCaptureSchema.BreakpointOriginalRequestBody] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalRequestBody),
+                    [WebProxyCaptureSchema.BreakpointEffectiveRequestBody] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveRequestBody),
+                    [WebProxyCaptureSchema.BreakpointOriginalResponseStatus] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalResponseStatus),
+                    [WebProxyCaptureSchema.BreakpointEffectiveResponseStatus] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveResponseStatus),
+                    [WebProxyCaptureSchema.BreakpointOriginalResponseReason] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalResponseReason),
+                    [WebProxyCaptureSchema.BreakpointEffectiveResponseReason] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveResponseReason),
+                    [WebProxyCaptureSchema.BreakpointOriginalResponseHeaders] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalResponseHeaders),
+                    [WebProxyCaptureSchema.BreakpointEffectiveResponseHeaders] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveResponseHeaders),
+                    [WebProxyCaptureSchema.BreakpointOriginalResponseTrailers] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalResponseTrailers),
+                    [WebProxyCaptureSchema.BreakpointEffectiveResponseTrailers] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveResponseTrailers),
+                    [WebProxyCaptureSchema.BreakpointOriginalResponseBody] =
+                        Text(WebProxyCaptureSchema.BreakpointOriginalResponseBody),
+                    [WebProxyCaptureSchema.BreakpointEffectiveResponseBody] =
+                        Text(WebProxyCaptureSchema.BreakpointEffectiveResponseBody),
                 };
 
         // The profile of a capture opened in XMAT: it needs only CaptureDevices, reads every known table, and has

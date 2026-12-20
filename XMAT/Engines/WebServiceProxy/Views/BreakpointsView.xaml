@@ -141,11 +141,29 @@
           <DataGridTextColumn x:Name="TimeLeftColumn" Binding="{Binding TimeLeftText}" Width="Auto"/>
         </DataGrid.Columns>
       </DataGrid>
+      <StackPanel x:Name="EditPanel" Visibility="Collapsed"
+                  Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}">
+        <TextBlock x:Name="EditHint" TextWrapping="Wrap"/>
+        <TextBox x:Name="EditPatchBox" AcceptsReturn="True" AcceptsTab="True"
+                 MinHeight="180" MaxHeight="360" FontFamily="{DynamicResource CodeFontFamily}"
+                 VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto"
+                 Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+        <TextBlock x:Name="EditBodyNotice" TextWrapping="Wrap" Visibility="Collapsed"
+                   app:LiveRegion.Mode="Polite"
+                   Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+        <Button x:Name="ReplaceBodyButton"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}"
+                HorizontalAlignment="Left"
+                Margin="{app:Look NewToken='0,SpaceXS,0,0', Original='0,4,0,0'}"/>
+      </StackPanel>
       <WrapPanel Margin="{app:Look NewToken='0,SpaceS,0,0', Original='0,6,0,0'}">
         <Button x:Name="ResumeButton" Click="Resume_Click" ToolTipService.ShowOnDisabled="True"
                 Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
         <Button x:Name="AbortButton" Click="Abort_Click" ToolTipService.ShowOnDisabled="True"
                 Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}" Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
+        <Button x:Name="EditReleaseButton" Click="EditRelease_Click" ToolTipService.ShowOnDisabled="True"
+                Padding="{app:Look NewToken=ButtonPadding, Original='6,3'}"
+                Margin="{app:Look NewToken='0,0,SpaceXS,SpaceXS', Original='0,0,4,4'}"/>
         <Button x:Name="ResumeAllButton" Click="ResumeAll_Click" ToolTipService.ShowOnDisabled="True"
                 Content="{Binding Presenter.ResumeAllText, ElementName=Control}"
                 IsEnabled="{Binding Presenter.CanDecideAll, ElementName=Control, FallbackValue=False}"

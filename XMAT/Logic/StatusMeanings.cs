@@ -64,7 +64,8 @@ namespace XMAT
                 ResponseInterventionKind.BreakpointAborted or ResponseInterventionKind.BreakpointExpired or
                 ResponseInterventionKind.BreakpointLimit or ResponseInterventionKind.AutoResponderDrop or
                 ResponseInterventionKind.AutoResponderReset or ResponseInterventionKind.BreakpointRevoked or
-                ResponseInterventionKind.ManagedReplayRefused => StatusMeaning.Routine,
+                ResponseInterventionKind.ManagedReplayRefused or ResponseInterventionKind.BreakpointEdited =>
+                    StatusMeaning.Routine,
             _ => throw Unmapped(intervention),
         };
 

@@ -170,7 +170,7 @@ namespace XMAT.WebServiceCapture.Models
             if (_body.Length > 1024 * 1024)
                 throw new ArgumentException("The response body must not exceed 1 MiB.", nameof(body));
             if (action == AutoResponderAction.Respond &&
-                (status == 204 || status == 205 || status == 304) && _body.Length != 0)
+                HttpContentRules.StatusForbidsContent(status) && _body.Length != 0)
                 throw new ArgumentException("This status cannot have a response body.", nameof(body));
 
             var parsedHeaders = new List<KeyValuePair<string, string>>();

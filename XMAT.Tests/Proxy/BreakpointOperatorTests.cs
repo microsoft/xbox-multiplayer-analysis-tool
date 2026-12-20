@@ -17,12 +17,20 @@ namespace XMAT.Tests.Proxy
         private static readonly TimeSpan InterleaveTimeout = TimeSpan.FromSeconds(5);
 
         [Fact]
+        public async Task RunIdentityMustBeNonEmpty()
+        {
+            await using var queue = new BreakpointCoordinator(Url);
+
+            Assert.Throws<ArgumentException>(() => new BreakpointOperator(queue, Guid.Empty));
+        }
+
+        [Fact]
         public async Task DecisionsReachOnlyTheRunTheyWereMadeFor()
         {
             await using var earlier = new BreakpointCoordinator(Url);
             await using var queue = new BreakpointCoordinator(Url);
-            var previous = new BreakpointOperator(earlier);
-            var target = new BreakpointOperator(queue);
+            var previous = new BreakpointOperator(earlier, Guid.NewGuid());
+            var target = new BreakpointOperator(queue, Guid.NewGuid());
             Assert.True(target.Generation > previous.Generation);
             Assert.Same(queue.Target, target.Target);
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -50,7 +58,7 @@ namespace XMAT.Tests.Proxy
             Assert.Equal(BreakpointWaitStatus.Cancelled, await later);
 
             // A queue that has closed refuses as the end of the run even through an operator of the current generation.
-            await using var current = new BreakpointOperator(queue);
+            await using var current = new BreakpointOperator(queue, Guid.NewGuid());
             Assert.Equal(BreakpointDecisionStatus.RunEnded, current.TryDecide(current.Generation, next.Id, resume: true));
         }
 
@@ -58,7 +66,7 @@ namespace XMAT.Tests.Proxy
         public async Task SingleDecisionAdmissionDistinguishesCommittedStaleAndEndedRequests()
         {
             await using var queue = new BreakpointCoordinator(Url, capacity: 2);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             var operation = new BreakpointDecisionOperation();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Task<BreakpointWaitStatus> first =
@@ -106,7 +114,7 @@ namespace XMAT.Tests.Proxy
         public async Task AdmittedSingleDecisionCommitsBeforeRunEndCanComplete()
         {
             await using var queue = new BreakpointCoordinator(Url);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(InterleaveTimeout);
             using var admitted = new ManualResetEventSlim();
             using var release = new ManualResetEventSlim();
@@ -154,7 +162,7 @@ namespace XMAT.Tests.Proxy
         public async Task RunEndWinningSingleDecisionAdmissionNeverCommits()
         {
             await using var queue = new BreakpointCoordinator(Url);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(InterleaveTimeout);
             Task<BreakpointWaitStatus> waiting =
                 queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
@@ -193,7 +201,7 @@ namespace XMAT.Tests.Proxy
                 CancellationToken.None);
             Assert.True(compiled.Succeeded);
             await using var queue = new BreakpointCoordinator(compiled.Value);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
 
             Assert.Null(target.Target);
             Assert.Equal(
@@ -206,7 +214,7 @@ namespace XMAT.Tests.Proxy
         public async Task DecisionOperationReportsEveryRefusalWithItsStatus()
         {
             await using var queue = new BreakpointCoordinator(Url, capacity: 2);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             var operation = new BreakpointDecisionOperation();
             var context = new OperationContext();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
@@ -250,7 +258,7 @@ namespace XMAT.Tests.Proxy
         public async Task BatchDecisionUsesOnlySnapshotIdsAndReportsEachOutcome()
         {
             await using var queue = new BreakpointCoordinator(Url, capacity: 3);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Task<BreakpointWaitStatus> first = queue.PauseAsync(
                 new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
@@ -289,7 +297,7 @@ namespace XMAT.Tests.Proxy
         public async Task BatchDecisionRejectsUnavailableRunsWithoutAcceptingSnapshotItems()
         {
             await using var queue = new BreakpointCoordinator(Url);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Task<BreakpointWaitStatus> waiting =
                 queue.PauseAsync(new ClientRequest { RequestNumber = 1 }, Target, limit.Token);
@@ -332,7 +340,7 @@ namespace XMAT.Tests.Proxy
         public async Task BatchDecisionDistinguishesAValidEmptySnapshotFromUnavailableEmptyRuns()
         {
             await using var queue = new BreakpointCoordinator(Url);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             BreakpointOperatorView empty = target.Snapshot();
             Assert.Empty(empty.Pending);
@@ -387,7 +395,7 @@ namespace XMAT.Tests.Proxy
         public async Task CancellingBatchBeforeCommitChangesNoneOfItsSnapshot()
         {
             await using var queue = new BreakpointCoordinator(Url, capacity: 2);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Task<BreakpointWaitStatus>[] waiting =
             [
@@ -422,7 +430,7 @@ namespace XMAT.Tests.Proxy
         {
             var clock = new BreakpointCoordinatorTests.ManualClock();
             await using var queue = new BreakpointCoordinator(Url, clock: clock);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var client = new CancellationTokenSource();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             Task<BreakpointWaitStatus> waiting =
@@ -450,7 +458,7 @@ namespace XMAT.Tests.Proxy
         {
             await using var queue = new BreakpointCoordinator(Url, capacity: 5);
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            var target = new BreakpointOperator(queue);
+            var target = new BreakpointOperator(queue, Guid.NewGuid());
             var posted = new ManualQueue();
             var views = new List<BreakpointOperatorView>();
             var losses = new List<Exception>();
@@ -510,7 +518,7 @@ namespace XMAT.Tests.Proxy
             using var ending = new CancellationTokenSource();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             queue.ClaimForRun(System.Net.IPAddress.Loopback, ending.Token);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             var posted = new ManualQueue();
             var views = new List<BreakpointOperatorView>();
             var losses = new List<Exception>();
@@ -543,7 +551,7 @@ namespace XMAT.Tests.Proxy
             await using var queue = new BreakpointCoordinator(Url, capacity: 2);
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             Task<BreakpointWaitStatus> waiting = queue.PauseAsync(new ClientRequest { RequestNumber = 8 }, Target, limit.Token);
-            var target = new BreakpointOperator(queue);
+            var target = new BreakpointOperator(queue, Guid.NewGuid());
             var posted = new ManualQueue
             {
                 Accept = _ => failure switch

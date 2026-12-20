@@ -7,6 +7,7 @@ using System.Net;
 using System.Reflection;
 using System.Security.Cryptography.X509Certificates;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.Scripting;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
@@ -24,6 +25,8 @@ namespace XMAT.Tests.Proxy
         private readonly SqLtDatabase _database;
         private readonly IDataTable _table;
         private readonly ConcurrentQueue<string> _warnings = new();
+        private readonly Guid _captureId = Guid.NewGuid();
+        private long _captureEpoch;
 
         private LiveProxyCapture(
             SqLtDatabase database,
@@ -50,6 +53,8 @@ namespace XMAT.Tests.Proxy
         internal WebServiceProxy Proxy { get; }
         internal ushort Port { get; }
         internal IReadOnlyCollection<string> Warnings => _warnings;
+        internal BreakpointEditTarget EditTarget =>
+            Assert.IsType<BreakpointEditTarget>(Controller.Breakpoints.Operator.EditTarget);
 
         // The database that the capture records into; the capture owns it and disposes it.
         internal IDatabase Database => _database;
@@ -103,6 +108,14 @@ namespace XMAT.Tests.Proxy
             return new LiveProxyCapture(database, table, controller, proxy, controller.Port);
         }
 
+        internal async Task StartBreakpointProxyAsync()
+        {
+            await Controller.StartProxyAsync(false, CaptureStartIntent.ArmBreakpoints);
+            _captureEpoch = checked(_captureEpoch + 1);
+            Controller.Breakpoints.Operator.PublishCaptureIdentity(
+                new BreakpointCaptureIdentity(_captureId, _captureEpoch));
+        }
+
         internal async Task EnableResponseScriptAsync(string script)
         {
             ScriptModel model = Controller.Scripts[WebServiceCaptureScriptableEventType.WebResponse];
@@ -121,6 +134,14 @@ namespace XMAT.Tests.Proxy
         });
 
         internal IDataRecord RowFor(string path) => Assert.Single(RowsFor(path));
+
+        internal IDataRecord RowFor(CaptureRowKey key)
+        {
+            Assert.NotEqual(default, key);
+            return Assert.Single(
+                _table.Dataset.DataRecords,
+                record => record.RowId == key.RowId);
+        }
 
         internal IReadOnlyList<IDataRecord> RowsFor(string path) => _table.Dataset.DataRecords
             .Where(record => record.Str(WebServiceCaptureMethod.FieldKey_RequestPath).EndsWith(path, StringComparison.Ordinal))

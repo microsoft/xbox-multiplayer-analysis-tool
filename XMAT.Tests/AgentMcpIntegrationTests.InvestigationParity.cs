@@ -51,6 +51,7 @@ namespace XMAT.Tests
                     ("breakpoint-aborted", "BreakpointAborted"), ("breakpoint-expired", "BreakpointExpired"),
                     ("breakpoint-limit", "BreakpointLimit"), ("breakpoint-revoked", "BreakpointRevoked"),
                     ("managed-replay-refused", "ManagedReplayRefused"),
+                    ("breakpoint-edited", "BreakpointEdited"),
                     (CaptureInvestigationTestData.Secret, "Unknown"),
                     (new string('x', 8192), "Unknown"), ("", "Unknown")
                 ];

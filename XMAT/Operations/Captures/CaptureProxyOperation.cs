@@ -36,12 +36,39 @@ namespace XMAT.Operations.Captures
     internal sealed class CaptureProxyOperation : IOperation<CaptureProxyRequest, CaptureProxyResult>
     {
         private readonly BreakpointCoordinator _breakpoints;
+        private readonly BreakpointOperator _breakpointOperator;
+        private BreakpointEditTarget _editTarget;
+        private int _executionState;
 
-        internal CaptureProxyOperation(BreakpointCoordinator breakpoints = null) => _breakpoints = breakpoints;
+        internal CaptureProxyOperation(
+            BreakpointCoordinator breakpoints = null,
+            BreakpointOperator breakpointOperator = null)
+        {
+            _breakpoints = breakpoints;
+            _breakpointOperator = breakpointOperator;
+        }
+
+        internal BreakpointEditTarget EditTarget
+        {
+            get
+            {
+                BreakpointEditTarget target = Volatile.Read(ref _editTarget);
+                return ReferenceEquals(target, _breakpointOperator?.EditTarget)
+                    ? target
+                    : null;
+            }
+        }
 
         public async Task<OperationResult<CaptureProxyResult>> ExecuteAsync(
             CaptureProxyRequest request, OperationContext context, CancellationToken cancellationToken)
         {
+            if (Interlocked.CompareExchange(ref _executionState, 1, 0) != 0)
+            {
+                return Failure(
+                    OperationOutcome.Conflict,
+                    "capture.already-executed",
+                    "This capture operation instance already has a run.");
+            }
             context ??= OperationContext.None;
             try
             {
@@ -139,6 +166,10 @@ namespace XMAT.Operations.Captures
             catch (Exception ex) when (!ExceptionUtilities.IsFatal(ex))
             {
                 return Failure(OperationOutcome.Failed, "capture.failed", "The capture failed; no output was published.");
+            }
+            finally
+            {
+                Interlocked.Exchange(ref _executionState, 2);
             }
         }
 
@@ -240,6 +271,7 @@ namespace XMAT.Operations.Captures
                         string log = Path.Join(Path.GetDirectoryName(staged), "capture.log");
                         using var running = CancellationTokenSource.CreateLinkedTokenSource(token);
                         Task schedule = Task.CompletedTask;
+                        BreakpointEditTarget editTarget = null;
                         try
                         {
                             try
@@ -257,6 +289,9 @@ namespace XMAT.Operations.Captures
                                     KnownLocalListenerPorts = [request.Port],
                                     Shaping = shaping,
                                     BodyTimeoutSeconds = request.Shaping.BodyTimeoutSeconds,
+                                    RunId = _breakpointOperator?.RunId ?? Guid.Empty,
+                                    BreakpointRunStarting = () =>
+                                        editTarget = PublishEditTarget(),
                                 }, token).ConfigureAwait(false);
                             }
                             catch (Exception ex) when (IsListenUnavailable(ex))
@@ -289,9 +324,43 @@ namespace XMAT.Operations.Captures
                             }
                             finally
                             {
-                                await proxy.StopProxyAsync().ConfigureAwait(false);
-                                File.Delete(log);
+                                try
+                                {
+                                    await proxy.StopProxyAsync().ConfigureAwait(false);
+                                    File.Delete(log);
+                                }
+                                finally
+                                {
+                                    RetireEditTarget(editTarget);
+                                }
                             }
+                        }
+
+                        BreakpointEditTarget PublishEditTarget()
+                        {
+                            if (_breakpoints == null || _breakpointOperator == null)
+                            {
+                                return null;
+                            }
+                            if (proxy.RunId != _breakpointOperator.RunId)
+                            {
+                                throw new InvalidOperationException(
+                                    "The breakpoint operator and proxy must share one run ID.");
+                            }
+                            BreakpointEditTarget target = _breakpointOperator.PublishCaptureIdentity(
+                                new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
+                            Volatile.Write(ref _editTarget, target);
+                            return target;
+                        }
+
+                        void RetireEditTarget(BreakpointEditTarget target)
+                        {
+                            if (target == null)
+                            {
+                                return;
+                            }
+                            _breakpointOperator.RetireCaptureIdentity();
+                            Interlocked.CompareExchange(ref _editTarget, null, target);
                         }
                         token.ThrowIfCancellationRequested();
                         if (recorder.Failure.Task.IsCompleted)

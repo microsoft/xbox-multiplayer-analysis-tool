@@ -31,13 +31,20 @@ namespace XMAT.Operations.Captures
         private int _isLost;
         private bool _decisionAdmissionEnded;
         private bool _disposing;
+        private readonly Guid _runId;
+        private BreakpointEditTarget _editTarget;
 
         [TestSeam]
         internal Action SingleDecisionAdmitted { get; set; }
 
-        internal BreakpointOperator(BreakpointCoordinator queue)
+        internal BreakpointOperator(BreakpointCoordinator queue, Guid runId)
         {
             _queue = queue ?? throw new ArgumentNullException(nameof(queue));
+            if (runId == Guid.Empty)
+            {
+                throw new ArgumentException("The proxy run ID is required.", nameof(runId));
+            }
+            _runId = runId;
             Generation = NextGeneration();
         }
 
@@ -45,6 +52,8 @@ namespace XMAT.Operations.Captures
 
         // Unique in this process, so a decision or view from another run never applies to this one.
         internal long Generation { get; }
+        internal Guid RunId => _runId;
+        internal BreakpointEditTarget EditTarget => Volatile.Read(ref _editTarget);
         internal BreakpointPlan Plan => _queue.Plan;
         internal BreakpointTarget Target => _queue.Target;
         internal BreakpointStage Stage => Target?.Stage ??
@@ -58,6 +67,93 @@ namespace XMAT.Operations.Captures
         internal bool IsLost => Volatile.Read(ref _isLost) != 0;
 
         internal bool IsRevoked => _queue.IsRevoked;
+
+        internal BreakpointEditTarget PublishCaptureIdentity(BreakpointCaptureIdentity identity)
+        {
+            ArgumentNullException.ThrowIfNull(identity);
+            lock (_decisionGate)
+            {
+                if (_decisionAdmissionEnded || IsLost)
+                {
+                    throw new InvalidOperationException("The breakpoint run has ended.");
+                }
+                if (_editTarget != null)
+                {
+                    if (_editTarget.Capture != identity)
+                    {
+                        throw new InvalidOperationException(
+                            "The breakpoint run already has another capture identity.");
+                    }
+                    return _editTarget;
+                }
+                _editTarget = new(this, identity);
+                return _editTarget;
+            }
+        }
+
+        internal void RetireCaptureIdentity()
+        {
+            lock (_decisionGate)
+            {
+                _editTarget = null;
+            }
+        }
+
+        internal BreakpointEditDecisionStatus GetEditContext(
+            BreakpointEditTarget target,
+            BreakpointPauseIdentity identity,
+            out BreakpointEditContext context)
+        {
+            lock (_decisionGate)
+            {
+                BreakpointEditDecisionStatus status = ValidateIdentity(target, identity);
+                if (status != BreakpointEditDecisionStatus.Accepted)
+                {
+                    context = null;
+                    return status;
+                }
+                return _queue.GetEditContext(
+                    identity.PauseId,
+                    identity.Revision,
+                    identity,
+                    out context);
+            }
+        }
+
+        internal BreakpointEditCommit CommitEdit(
+            BreakpointEditTarget target,
+            BreakpointPauseIdentity identity,
+            BreakpointEditCandidate candidate)
+        {
+            lock (_decisionGate)
+            {
+                BreakpointEditDecisionStatus status = ValidateIdentity(target, identity);
+                return status == BreakpointEditDecisionStatus.Accepted
+                    ? _queue.CommitEdit(identity.PauseId, identity.Revision, identity, candidate)
+                    : new(status, null, null, null, null);
+            }
+        }
+
+        private BreakpointEditDecisionStatus ValidateIdentity(
+            BreakpointEditTarget target,
+            BreakpointPauseIdentity identity)
+        {
+            BreakpointEditTarget current = _editTarget;
+            if (_decisionAdmissionEnded || IsLost || current == null)
+            {
+                return BreakpointEditDecisionStatus.RunEnded;
+            }
+            if (!ReferenceEquals(target, current) ||
+                identity == null ||
+                identity.CaptureId != target.CaptureId ||
+                identity.CaptureEpoch != target.CaptureEpoch ||
+                identity.RunId != RunId ||
+                identity.OperatorGeneration != Generation)
+            {
+                return BreakpointEditDecisionStatus.StaleIdentity;
+            }
+            return BreakpointEditDecisionStatus.Accepted;
+        }
 
         internal BreakpointOperatorView Snapshot()
         {
@@ -202,6 +298,7 @@ namespace XMAT.Operations.Captures
             }
             if (cancel)
             {
+                RetireCaptureIdentity();
                 await _ending.CancelAsync().ConfigureAwait(false);
             }
             using (_ending)

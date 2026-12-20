@@ -27,6 +27,7 @@ using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.WebServiceCapture.Models;
 
 namespace XMAT.WebServiceCapture.Proxy
@@ -736,6 +737,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 context.Abort();
                 return;
             }
+            ConfigureBreakpointEditValidation(clientRequest, uri);
             bool webSocket = context.WebSockets.IsWebSocketRequest;
             BreakpointFlight flight = webSocket || HttpProtocol.IsHttp3(context.Request.Protocol)
                 ? null
@@ -753,6 +755,10 @@ namespace XMAT.WebServiceCapture.Proxy
                     cancellationToken).ConfigureAwait(false))
             {
                 return;
+            }
+            if (flight?.RequestBeforeAutoResponder == true)
+            {
+                uri = ProxyUriFactory.Create(clientRequest);
             }
             if (!webSocket)
             {
@@ -781,7 +787,7 @@ namespace XMAT.WebServiceCapture.Proxy
                         return;
                     }
                     ServerResponse mock = decision.CreateResponse(clientRequest);
-                    if (HttpMethods.IsHead(context.Request.Method))
+                    if (HttpMethods.IsHead(clientRequest.Method))
                         mock.BodyBytes = Array.Empty<byte>();
                     if (flight != null &&
                         !await AcceptBreakpointAsync(
@@ -1266,6 +1272,24 @@ namespace XMAT.WebServiceCapture.Proxy
             return false;
         }
 
+        private void ConfigureBreakpointEditValidation(
+            ClientRequest request,
+            Uri originalTarget)
+        {
+            bool originalBypass = _proxy.BypassList?.IsBypassed(originalTarget.Host) == true;
+            request.TransportEditValidator = (_, target) =>
+            {
+                if (_proxy.IsOwnListenerForEdit(target.Host, target.Port))
+                {
+                    return BreakpointEditDecisionStatus.TargetRefused;
+                }
+                bool editedBypass = _proxy.BypassList?.IsBypassed(target.Host) == true;
+                return editedBypass == originalBypass
+                    ? null
+                    : BreakpointEditDecisionStatus.TargetRefused;
+            };
+        }
+
         // Buffers the response so scripts can change it, unless it streams (event streams, audio,
         // video, Stream all, or a body past the capture limit). Kestrel frames it for the client:
         // without a Content-Length it is chunked on HTTP/1.1 and plain DATA frames on HTTP/2.
@@ -1429,12 +1453,11 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
             await WriteResponseAsync(context, tunnel.ConnectionId, response, declaredLength, ct).ConfigureAwait(false);
-            if (matched != null)
+            if (matched != null || request.BreakpointEditEvidence != null)
             {
                 await context.Response.CompleteAsync().ConfigureAwait(false);
                 if (context.RequestAborted.IsCancellationRequested) return;
-                if (HttpMethods.IsHead(context.Request.Method) ||
-                    context.Response.StatusCode is < 200 or 204 or 205 or 304)
+                if (!HttpContentRules.ResponseMayCarryContent(context.Request.Method, context.Response.StatusCode))
                     response.BodyBytes = Array.Empty<byte>();
                 _proxy.CompleteBufferedOrigin(tunnel.ConnectionId, request, response, tunnel.ProcessContext);
             }
@@ -1975,6 +1998,11 @@ namespace XMAT.WebServiceCapture.Proxy
             CancellationToken cancellationToken)
         {
             var statusCode = int.Parse(response.Status, CultureInfo.InvariantCulture);
+            if (context.Request.Protocol is "HTTP/1.0" or "HTTP/1.1")
+            {
+                context.Features.Get<IHttpResponseFeature>().ReasonPhrase =
+                    response.StatusDescription;
+            }
             context.Response.StatusCode = statusCode;
             CopyResponseHeaders(response, context.Response);
 

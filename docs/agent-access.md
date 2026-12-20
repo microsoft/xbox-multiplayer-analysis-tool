@@ -287,7 +287,11 @@ Raw detail-byte reads are unavailable under redaction; use protected SQL values 
 
 On WebProxy record pages, `responseIntervention` describes what XMAT recorded: `None`,
 `AutoResponder`, `AutoResponderMiss`, `ProxyGenerated`, `BreakpointAborted`, `BreakpointExpired`,
-`BreakpointLimit`, `BreakpointRevoked`, `AutoResponderDrop`, `AutoResponderReset`, or `ManagedReplayRefused`. `Unknown` means missing or unrecognized metadata, not an origin response.
+`BreakpointLimit`, `BreakpointRevoked`, `BreakpointEdited`, `AutoResponderDrop`, `AutoResponderReset`, or `ManagedReplayRefused`. `Unknown` means missing or unrecognized metadata, not an origin response.
+`BreakpointEdited` means XMAT wrote an edited response, or an edited request got an ordinary origin or gateway reply;
+a later local reply keeps its own value. Under a redacting policy, edit evidence headers and targets are redacted
+like the record's own; evidence bodies, reason phrases and trailers are omitted, and a field that cannot be redacted
+the same way is omitted.
 The summary omits rule IDs and imported marker text. It never infers a mock from its status code.
 
 A record of a [managed replay](cli.md#analyze-and-export) hop also reports `managedSendId`, the logical
@@ -376,6 +380,9 @@ the route, which never claims that the request stayed in XMAT. Request numbers c
 the capture. It never returns pause IDs, URLs, methods, headers, bodies or what the setup matches, such as
 patterns, methods, scope or status codes, and no tool resumes or aborts a pause: the person at the desktop
 decides.
+
+Agent Access remains observe-only for breakpoint edits: it receives no pause identity and cannot edit, resume or
+abort traffic.
 
 Agent Access observes breakpoints but never arms them: `xmat_set_capture_running` starts a capture without
 breakpoints even when its applied setup pauses traffic, and only the toolbar Start at the desktop arms it.

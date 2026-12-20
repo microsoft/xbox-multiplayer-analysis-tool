@@ -532,7 +532,7 @@ namespace XMAT.Operations.AutoResponder
                 reason = "farx.unsupported.response-status";
                 return false;
             }
-            if ((status == 204 || status == 205 || status == 304) && body.Length != 0)
+            if (HttpContentRules.StatusForbidsContent(status) && body.Length != 0)
             {
                 reason = "farx.unsupported.bodyless-response";
                 return false;

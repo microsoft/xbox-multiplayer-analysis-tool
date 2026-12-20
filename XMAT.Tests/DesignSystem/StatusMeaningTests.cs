@@ -373,6 +373,7 @@ namespace XMAT.Tests.DesignSystem
                     "503, problem; XMAT intervention: Pause limit"),
                 (string.Empty, ResponseIntervention.BreakpointRevoked, "XMAT intervention: Revoked"),
                 ("502", ResponseIntervention.ManagedReplayRefused, "502, problem; XMAT intervention: Refused"),
+                ("200", ResponseIntervention.BreakpointEdited, "200; XMAT intervention: Edited"),
                 ("200", ResponseIntervention.None, "200"),
                 ("200", ResponseIntervention.Unknown, "200"),
             };

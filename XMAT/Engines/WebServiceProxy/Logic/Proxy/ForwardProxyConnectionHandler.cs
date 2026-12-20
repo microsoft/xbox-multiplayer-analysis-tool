@@ -20,6 +20,7 @@ using System.Threading.Tasks;
 using Microsoft.AspNetCore.Connections;
 using Microsoft.Extensions.Hosting;
 using XMAT.DataAbstractionLayer;
+using XMAT.Operations.Captures;
 using XMAT.Operations.Processes;
 using XMAT.WebServiceCapture.Models;
 
@@ -664,6 +665,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 return;
             }
 
+            ConfigureBreakpointEditValidation(request, uri, managed);
             bool webSocket = WebSocketProxy.IsWebSocketUpgrade(request);
             BreakpointFlight flight = webSocket ? null : _breakpoints?.BeginFlight(request.Method, uri);
             if (flight?.RequestBeforeAutoResponder == true &&
@@ -681,7 +683,10 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 return;
             }
-
+            if (flight?.RequestBeforeAutoResponder == true)
+            {
+                uri = ResolveTarget(request);
+            }
             if (!webSocket)
             {
                 var decision = _proxy.AutoResponder.Evaluate(request.Method, uri);
@@ -795,6 +800,32 @@ namespace XMAT.WebServiceCapture.Proxy
 
             var ub = new UriBuilder(request.Scheme, request.Host, request.Port, path, query);
             return ub.Uri;
+        }
+
+        private void ConfigureBreakpointEditValidation(
+            ClientRequest request,
+            Uri originalTarget,
+            ManagedReplayConnectionFeature managed)
+        {
+            bool originalBypass = _proxy.BypassList?.IsBypassed(originalTarget.Host) == true;
+            request.TransportEditValidator = (candidate, target) =>
+            {
+                if (managed != null &&
+                    ManagedReplayPolicy.CheckTarget(managed.Hop, candidate, target) != null)
+                {
+                    return BreakpointEditDecisionStatus.ManagedReplayRefused;
+                }
+                if (_proxy.IsOwnListenerForEdit(target.Host, target.Port))
+                {
+                    return BreakpointEditDecisionStatus.TargetRefused;
+                }
+                bool editedBypass = _proxy.BypassList?.IsBypassed(target.Host) == true;
+                if (editedBypass != originalBypass)
+                {
+                    return BreakpointEditDecisionStatus.TargetRefused;
+                }
+                return null;
+            };
         }
 
         // Set the refusal verdict before writing bytes so it cannot be mistaken for an origin response.
@@ -1141,7 +1172,8 @@ namespace XMAT.WebServiceCapture.Proxy
                     if (matched != null) serverResponse.BodyBytes = Array.Empty<byte>();
                     bool written = await WriteResponseAsync(connectionID, clientStream, serverResponse.ToByteArray(), ct)
                         .ConfigureAwait(false);
-                    if (written && matched != null)
+                    if (written &&
+                        (matched != null || clientRequest.BreakpointEditEvidence != null))
                         _proxy.CompleteBufferedOrigin(connectionID, clientRequest, serverResponse, processContext);
                 }
                 return;
@@ -1216,21 +1248,28 @@ namespace XMAT.WebServiceCapture.Proxy
                     }
 
                     string[] trailerNames = AllowedTrailerNames(result, serverResponse.Trailers);
-                    ResponseFraming bufferedFraming = declaredLength.HasValue
-                        ? ResponseFraming.ContentLength
-                        : clientHttp10
-                            ? ResponseFraming.CloseDelimited
-                            : chunkedAllowed && (originChunked || trailerNames.Length != 0)
-                                ? ResponseFraming.Chunked
-                                : ResponseFraming.ContentLength;
+                    bool responseEdited = clientRequest.BreakpointEditEvidence?.Stage == BreakpointStage.OriginResponse;
+                    ResponseFraming bufferedFraming =
+                        !clientHttp10 && responseEdited && trailerNames.Length != 0 && chunkedAllowed
+                            ? ResponseFraming.Chunked
+                            : declaredLength.HasValue
+                                ? ResponseFraming.ContentLength
+                                : clientHttp10
+                                    ? ResponseFraming.CloseDelimited
+                                    : chunkedAllowed && (originChunked || trailerNames.Length != 0)
+                                        ? ResponseFraming.Chunked
+                                        : ResponseFraming.ContentLength;
                     bool written = await WriteBufferedResponseAsync(
                         connectionID,
                         clientStream,
                         serverResponse,
                         bufferedFraming,
                         trailerNames,
-                        ct).ConfigureAwait(false);
-                    if (written && matched != null)
+                        contentLength: null,
+                        writeBody: true,
+                        cancellationToken: ct).ConfigureAwait(false);
+                    if (written &&
+                        (matched != null || clientRequest.BreakpointEditEvidence != null))
                         _proxy.CompleteBufferedOrigin(connectionID, clientRequest, serverResponse, processContext);
                     return;
                 }
@@ -1458,15 +1497,18 @@ namespace XMAT.WebServiceCapture.Proxy
             ServerResponse response,
             ResponseFraming framing,
             IReadOnlyList<string> trailerNames,
+            long? contentLength,
+            bool writeBody,
             CancellationToken cancellationToken)
         {
             byte[] body = response.BodyBytes ?? Array.Empty<byte>();
             try
             {
+                _proxy.NotifyBufferedResponseWriteStarting();
                 await clientStream.WriteAsync(
-                    BuildHead(response, framing, body.Length, trailerNames),
+                    BuildHead(response, framing, contentLength ?? body.Length, trailerNames),
                     cancellationToken).ConfigureAwait(false);
-                if (framing == ResponseFraming.Chunked)
+                if (writeBody && framing == ResponseFraming.Chunked)
                 {
                     for (var offset = 0; offset < body.Length; offset += ProxyResponseStreaming.ReadBufferSize)
                     {
@@ -1477,12 +1519,9 @@ namespace XMAT.WebServiceCapture.Proxy
                                 Math.Min(ProxyResponseStreaming.ReadBufferSize, body.Length - offset)),
                             cancellationToken).ConfigureAwait(false);
                     }
-                    await WriteLastChunkAsync(
-                        clientStream,
-                        response.Trailers,
-                        cancellationToken).ConfigureAwait(false);
+                    await WriteLastChunkAsync(clientStream, response.Trailers, cancellationToken).ConfigureAwait(false);
                 }
-                else
+                else if (writeBody)
                 {
                     for (var offset = 0; offset < body.Length; offset += ProxyResponseStreaming.ReadBufferSize)
                     {
@@ -1688,20 +1727,72 @@ namespace XMAT.WebServiceCapture.Proxy
             {
                 return;
             }
-            try
+            string[] trailerNames = response.Trailers
+                .Where(header => ProxyHeaderUtilities.IsAllowedTrailerField(header.Key))
+                .Select(header => header.Key)
+                .ToArray();
+            bool parsedStatus = int.TryParse(
+                response.Status, NumberStyles.None, CultureInfo.InvariantCulture, out int statusCode);
+            bool writeBody = parsedStatus && HttpContentRules.ResponseMayCarryContent(request.Method, statusCode);
+            long? declaredLength = DeclaredContentLength(response);
+            if (parsedStatus && (statusCode < 200 || statusCode == 204))
             {
-                await clientStream.WriteAsync(response.ToByteArray(), cancellationToken).ConfigureAwait(false);
-                await clientStream.FlushAsync(cancellationToken).ConfigureAwait(false);
+                declaredLength = null;
             }
-            catch (Exception ex) when (ex is IOException or SocketException or ObjectDisposedException)
+            bool chunkedAllowed = SupportsChunked(request.Version) && SupportsChunked(response.Version);
+            ResponseFraming framing = !writeBody
+                ? declaredLength.HasValue
+                    ? ResponseFraming.ContentLength
+                    : ResponseFraming.CloseDelimited
+                : !chunkedAllowed
+                    ? declaredLength.HasValue
+                        ? ResponseFraming.ContentLength
+                        : ResponseFraming.CloseDelimited
+                    : trailerNames.Length == 0
+                        ? ResponseFraming.ContentLength
+                        : ResponseFraming.Chunked;
+            if (!writeBody || !chunkedAllowed)
             {
-                LogConnection(connectionId, LogLevel.WARN, $"Client connection ended while writing a mock response: {ex.Message}");
+                trailerNames = [];
+            }
+            if (!await WriteBufferedResponseAsync(
+                    connectionId,
+                    clientStream,
+                    response,
+                    framing,
+                    trailerNames,
+                    contentLength: writeBody ? null : declaredLength,
+                    writeBody: writeBody,
+                    cancellationToken: cancellationToken).ConfigureAwait(false))
+            {
                 return;
             }
             if (_proxy.TryRegisterStreamedResponseFinalizer(
                     connectionId, request, response, processContext,
                     out WebServiceProxy.StreamedResponseFinalizer finalizer, proxyGenerated: true))
                 finalizer.Complete(DateTime.Now, prepareResponse: null);
+        }
+
+        private static long? DeclaredContentLength(ServerResponse response) =>
+            long.TryParse(
+                response.ContentHeaders["Content-Length"],
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out long length)
+                ? length
+                : null;
+
+        private static bool SupportsChunked(string version)
+        {
+            const string Prefix = "HTTP/";
+            string text = version?.StartsWith(Prefix, StringComparison.OrdinalIgnoreCase) == true
+                ? version[Prefix.Length..]
+                : null;
+            if (text != null && !text.Contains('.'))
+            {
+                text += ".0";
+            }
+            return Version.TryParse(text, out Version parsed) && parsed >= HttpVersion.Version11;
         }
 
         private async Task WriteProxyErrorAsync(

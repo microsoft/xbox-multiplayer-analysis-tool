@@ -20,6 +20,7 @@ using XMAT.Tests.Replay;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
+using CaptureProxyResult = XMAT.Operations.Captures.CaptureProxyResult;
 
 namespace XMAT.Tests.Cli
 {
@@ -1016,6 +1017,207 @@ namespace XMAT.Tests.Cli
 
         private static int AvailablePort() => ProxyTestHarness.GetAvailableProxyPort();
 
+        [Fact]
+        public async Task HeadlessEditTargetLivesOnlyDuringItsSingleArmedRun()
+        {
+            using var directory = new CliTestDirectory();
+            int port = AvailablePort();
+            CaptureProxyRequest request = CaptureRequest(directory, port, durationSeconds: 60);
+            await using var queue = new BreakpointCoordinator("http://127.0.0.1/identity");
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            var operation = new CaptureProxyOperation(queue, run);
+            using var cancellation = new CancellationTokenSource();
+            var ready = new CaptureReadyProgress();
+
+            Assert.Null(operation.EditTarget);
+            Task<OperationResult<CaptureProxyResult>> active = operation.ExecuteAsync(
+                request,
+                new OperationContext(progress: ready),
+                cancellation.Token);
+            await ready.Ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            BreakpointEditTarget target = Assert.IsType<BreakpointEditTarget>(operation.EditTarget);
+
+            OperationResult<CaptureProxyResult> second = await operation.ExecuteAsync(
+                request,
+                OperationContext.None,
+                CancellationToken.None);
+
+            Assert.Equal(OperationOutcome.Conflict, second.Outcome);
+            Assert.Same(target, operation.EditTarget);
+            cancellation.Cancel();
+            Assert.Equal(
+                OperationOutcome.Cancelled,
+                (await active.WaitAsync(TimeSpan.FromSeconds(20))).Outcome);
+            Assert.Null(operation.EditTarget);
+            var staleIdentity = new BreakpointPauseIdentity(
+                target.CaptureId,
+                target.CaptureEpoch,
+                run.RunId,
+                run.Generation,
+                Guid.NewGuid(),
+                1);
+            OperationResult<BreakpointEditDecisionResult> stale =
+                await new BreakpointEditDecisionOperation().ExecuteAsync(
+                    new(
+                        target,
+                        staleIdentity,
+                        new BreakpointPatch(Request: new(Method: "GET")),
+                        BreakpointEditConsent.None,
+                        BreakpointEditActor.Cli),
+                    OperationContext.None,
+                    CancellationToken.None);
+            Assert.Equal(OperationOutcome.PrerequisiteMissing, stale.Outcome);
+            Assert.Equal(BreakpointEditDecisionStatus.RunEnded, stale.Value.Status);
+        }
+
+        [Fact]
+        public async Task HeadlessEditTargetRetiresWhenItsDurationEnds()
+        {
+            using var directory = new CliTestDirectory();
+            await using var queue = new BreakpointCoordinator("http://127.0.0.1/duration");
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            var operation = new CaptureProxyOperation(queue, run);
+            BreakpointEditTarget target = null;
+            var ready = new CaptureReadyProgress(() => target = operation.EditTarget);
+
+            Task<OperationResult<CaptureProxyResult>> running = operation.ExecuteAsync(
+                CaptureRequest(directory, AvailablePort(), durationSeconds: 1),
+                new OperationContext(progress: ready),
+                CancellationToken.None);
+            await ready.Ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.NotNull(target);
+
+            Assert.True((await running.WaitAsync(TimeSpan.FromSeconds(20))).Succeeded);
+            Assert.Null(operation.EditTarget);
+            var identity = new BreakpointPauseIdentity(
+                target.CaptureId,
+                target.CaptureEpoch,
+                run.RunId,
+                run.Generation,
+                Guid.NewGuid(),
+                1);
+            OperationResult<BreakpointEditDecisionResult> stale =
+                await new BreakpointEditDecisionOperation().ExecuteAsync(
+                    new(
+                        target,
+                        identity,
+                        new BreakpointPatch(Request: new(Method: "GET")),
+                        BreakpointEditConsent.None,
+                        BreakpointEditActor.Cli),
+                    OperationContext.None,
+                    CancellationToken.None);
+            Assert.Equal(OperationOutcome.PrerequisiteMissing, stale.Outcome);
+            Assert.Equal(BreakpointEditDecisionStatus.RunEnded, stale.Value.Status);
+        }
+
+        [Fact]
+        public async Task FreshHeadlessCaptureOperationsPublishFreshIdentities()
+        {
+            using var directory = new CliTestDirectory();
+
+            Guid first = await RunIdentityAsync(directory, AvailablePort());
+            Guid second = await RunIdentityAsync(directory, AvailablePort());
+
+            Assert.NotEqual(first, second);
+        }
+
+        [Fact]
+        public async Task FailedAndUnarmedHeadlessStartsPublishNoEditTarget()
+        {
+            using var directory = new CliTestDirectory();
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int occupied = ((IPEndPoint)listener.LocalEndpoint).Port;
+            try
+            {
+                await using var queue = new BreakpointCoordinator("http://127.0.0.1/failure");
+                await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+                var failed = new CaptureProxyOperation(queue, run);
+
+                OperationResult<CaptureProxyResult> result = await failed.ExecuteAsync(
+                    CaptureRequest(directory, occupied, durationSeconds: 1),
+                    OperationContext.None,
+                    CancellationToken.None);
+
+                Assert.False(result.Succeeded);
+                Assert.Null(failed.EditTarget);
+            }
+            finally
+            {
+                listener.Stop();
+            }
+
+            int unarmedPort = AvailablePort();
+            var unarmed = new CaptureProxyOperation();
+            using var cancellation = new CancellationTokenSource();
+            var ready = new CaptureReadyProgress();
+            Task<OperationResult<CaptureProxyResult>> running = unarmed.ExecuteAsync(
+                CaptureRequest(directory, unarmedPort, durationSeconds: 60),
+                new OperationContext(progress: ready),
+                cancellation.Token);
+            await ready.Ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Null(unarmed.EditTarget);
+            cancellation.Cancel();
+            _ = await running.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Null(unarmed.EditTarget);
+        }
+
+        private static async Task<Guid> RunIdentityAsync(
+            CliTestDirectory directory,
+            int port)
+        {
+            await using var queue = new BreakpointCoordinator("http://127.0.0.1/fresh");
+            await using var run = new BreakpointOperator(queue, Guid.NewGuid());
+            var operation = new CaptureProxyOperation(queue, run);
+            using var cancellation = new CancellationTokenSource();
+            var ready = new CaptureReadyProgress();
+            Task<OperationResult<CaptureProxyResult>> running = operation.ExecuteAsync(
+                CaptureRequest(directory, port, durationSeconds: 60),
+                new OperationContext(progress: ready),
+                cancellation.Token);
+            await ready.Ready.Task.WaitAsync(TimeSpan.FromSeconds(20));
+            Guid captureId = Assert.IsType<BreakpointEditTarget>(operation.EditTarget).CaptureId;
+            cancellation.Cancel();
+            _ = await running.WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.Null(operation.EditTarget);
+            return captureId;
+        }
+
+        private static CaptureProxyRequest CaptureRequest(
+            CliTestDirectory directory,
+            int port,
+            int durationSeconds)
+        {
+            string[] args =
+            [
+                "capture",
+                "--port",
+                port.ToString(),
+                "--duration-seconds",
+                durationSeconds.ToString(),
+                "--out",
+                Path.Join(directory.Root, $"{Guid.NewGuid():N}.xmatcap"),
+            ];
+            CliParseResult parsed = CliCaptureCommand.Parse(args);
+            Assert.True(parsed.Succeeded);
+            return parsed.Request.Capture;
+        }
+
+        private sealed class CaptureReadyProgress(Action listening = null) : IProgress<OperationProgress>
+        {
+            internal TaskCompletionSource Ready { get; } =
+                new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            public void Report(OperationProgress value)
+            {
+                if (value.Phase == "capture.listening")
+                {
+                    listening?.Invoke();
+                    Ready.TrySetResult();
+                }
+            }
+        }
+
         private static byte[] PaddedBreakpointPlan(int size)
         {
             byte[] json = Encoding.UTF8.GetBytes(
@@ -1100,7 +1302,7 @@ namespace XMAT.Tests.Cli
         {
             BreakpointWaitStatus expected = Enum.Parse<BreakpointWaitStatus>(expectedName);
             var queue = new BreakpointCoordinator("http://127.0.0.1/bulk", capacity: 3);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var lifetime = new CancellationTokenSource();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             Task<BreakpointWaitStatus>[] waiting =
@@ -1137,7 +1339,7 @@ namespace XMAT.Tests.Cli
         public async Task TerminalBulkDecisionReportsAnEndedRunWithoutCancellingCaptureLifetime()
         {
             var queue = new BreakpointCoordinator("http://127.0.0.1/bulk");
-            var target = new BreakpointOperator(queue);
+            var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var lifetime = new CancellationTokenSource();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var commands = Channel.CreateUnbounded<string>();
@@ -1177,7 +1379,7 @@ namespace XMAT.Tests.Cli
                 CancellationToken.None);
             Assert.True(compiled.Succeeded);
             await using var queue = new BreakpointCoordinator(compiled.Value, capacity: 2);
-            await using var target = new BreakpointOperator(queue);
+            await using var target = new BreakpointOperator(queue, Guid.NewGuid());
             using var lifetime = new CancellationTokenSource();
             using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
             var targetUri = new Uri("http://127.0.0.1/multi");
@@ -1244,7 +1446,7 @@ namespace XMAT.Tests.Cli
                 Assert.All(
                     report.Phases,
                     phase => Assert.Equal((1, 1, 0), (phase.Paused, phase.Resumed, phase.Aborted)));
-                Assert.Equal(0, report.Skipped);
+                Assert.Equal((0, 0), (report.Skipped, report.RefusedEdits));
             }
             finally
             {
@@ -1268,16 +1470,46 @@ namespace XMAT.Tests.Cli
         private sealed class OperatorNotices : StringWriter
         {
             internal TaskCompletionSource Ready { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-            internal Channel<Guid> Paused { get; } = Channel.CreateUnbounded<Guid>();
+            internal Channel<PausedNotice> Paused { get; } = Channel.CreateUnbounded<PausedNotice>();
+            internal Channel<string> EditRefusals { get; } = Channel.CreateUnbounded<string>();
 
             public override void WriteLine(string line)
             {
                 base.WriteLine(line);
                 if (line.StartsWith("xmat: explicit proxy listening;", StringComparison.Ordinal)) Ready.TrySetResult();
                 if (line.StartsWith("xmat: paused ", StringComparison.Ordinal))
-                    Paused.Writer.TryWrite(Guid.ParseExact(line.Split(' ')[2], "N"));
+                {
+                    string[] words = line.Split(' ');
+                    Paused.Writer.TryWrite(new(
+                        Guid.ParseExact(words[2], "N"),
+                        long.Parse(words[4], System.Globalization.CultureInfo.InvariantCulture),
+                        words.Length > 12 && words[5] == "capture"
+                            ? Guid.ParseExact(words[6], "N")
+                            : null,
+                        words.Length > 12 && words[5] == "capture"
+                            ? long.Parse(words[8], System.Globalization.CultureInfo.InvariantCulture)
+                            : null,
+                        words.Length > 12 && words[5] == "capture"
+                            ? Guid.ParseExact(words[10], "N")
+                            : null,
+                        words.Length > 12 && words[5] == "capture"
+                            ? long.Parse(words[12], System.Globalization.CultureInfo.InvariantCulture)
+                            : null));
+                }
+                if (line.StartsWith("xmat: breakpoint edit refused:", StringComparison.Ordinal))
+                {
+                    EditRefusals.Writer.TryWrite(line);
+                }
             }
         }
+
+        private sealed record PausedNotice(
+            Guid Id,
+            long Revision,
+            Guid? CaptureId,
+            long? CaptureEpoch,
+            Guid? RunId,
+            long? Generation);
 
         private sealed class BrokenReadinessWriter(bool failFlush) : StringWriter
         {
@@ -1320,6 +1552,278 @@ namespace XMAT.Tests.Cli
             if (breakpoint) Assert.Empty(directory.Entries());
             else Assert.True(File.Exists(output));
             AssertListenerReleased(port);
+        }
+
+        [Fact]
+        public async Task TerminalBreakpointEditChangesTheForwardedRequest()
+        {
+            using var directory = new CliTestDirectory();
+            await using var origin = await LoopbackOrigin.StartAsync();
+            string url = origin.Url("/terminal-edit");
+            string output = Path.Join(directory.Root, "capture.xmatcap");
+            string patch = Path.Join(directory.Root, "edit patch.json");
+            File.WriteAllText(
+                patch,
+                """
+                {
+                  "version": 1,
+                  "request": {
+                    "headers": {
+                      "set": [{ "name": "X-Edited", "values": ["yes"] }]
+                    },
+                    "body": {
+                      "representation": "identity",
+                      "mediaType": "text/plain",
+                      "base64": "Y2hhbmdlZA=="
+                    }
+                  }
+                }
+                """);
+            int port = AvailablePort();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var notices = new OperatorNotices();
+            using var stdout = new MemoryStream();
+            var commands = Channel.CreateUnbounded<string>();
+            var console = new CliConsole(
+                stdout,
+                TextWriter.Synchronized(notices),
+                token => commands.Reader.ReadAsync(token));
+            string[] args =
+            [
+                "capture",
+                "--port",
+                port.ToString(),
+                "--duration-seconds",
+                "4",
+                "--out",
+                output,
+                "--break-request",
+                url,
+            ];
+            var parsed = CliCommandLine.Parse(args);
+            Assert.True(parsed.Succeeded);
+            Task<CliReport> run = CliCaptureCommand.RunAsync(
+                parsed.Request,
+                "terminal-edit",
+                console,
+                limit.Token);
+            try
+            {
+                await notices.Ready.Task.WaitAsync(limit.Token);
+                using HttpClient client = Client(port);
+                Task<HttpResponseMessage> sending = client.PostAsync(
+                    url,
+                    new ByteArrayContent("original"u8.ToArray()),
+                    limit.Token);
+                PausedNotice pause = await notices.Paused.Reader.ReadAsync(limit.Token);
+                Assert.DoesNotContain("type edit", notices.ToString(), StringComparison.OrdinalIgnoreCase);
+                Assert.NotNull(pause.CaptureId);
+                Assert.NotNull(pause.CaptureEpoch);
+                Assert.NotNull(pause.RunId);
+                Assert.NotNull(pause.Generation);
+
+                commands.Writer.TryWrite($"edit {pause.Id:N} {pause.Revision} \"{patch}\"");
+
+                using HttpResponseMessage response = await sending.WaitAsync(limit.Token);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                ObservedRequest request = Assert.Single(origin.Requests);
+                Assert.Equal("changed", Encoding.UTF8.GetString(request.Body));
+                Assert.Equal("yes", request.Headers["X-Edited"]);
+                CliReport completed = await run.WaitAsync(limit.Token);
+                Assert.Equal(0, completed.ExitCode);
+                Assert.Equal(0, completed.Breakpoints.RefusedEdits);
+                Assert.True(
+                    notices.ToString().Split(pause.CaptureId.Value.ToString("N")).Length >= 3,
+                    "The pause and accepted edit must report the same capture identity.");
+                using var capture = new SqLtReadonlyDatabase(output);
+                IDataRecord row = Assert.Single(
+                    capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+                Assert.Equal(
+                    Convert.ToBase64String("changed"u8),
+                    row.Str(WebServiceCaptureMethod.FieldKey_RequestBody));
+                Assert.Contains(
+                    "X-Edited: yes",
+                    row.Str(WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders),
+                    StringComparison.Ordinal);
+                Assert.Equal(
+                    Convert.ToBase64String("original"u8),
+                    row.Str(BreakpointEditEvidenceFields.OriginalRequestBody));
+                Assert.Equal(
+                    Convert.ToBase64String("changed"u8),
+                    row.Str(BreakpointEditEvidenceFields.EffectiveRequestBody));
+                Assert.Equal(
+                    ResponseIntervention.BreakpointEdited,
+                    WebProxyCaptureSchema.ReadResponseIntervention(row));
+            }
+            finally
+            {
+                limit.Cancel();
+                _ = await run;
+            }
+        }
+
+        [Fact]
+        public async Task TerminalBreakpointEditRecordsEffectiveResponseAndEvidence()
+        {
+            using var directory = new CliTestDirectory();
+            await using var origin = new LoopbackHttpServer(
+                _ => LoopbackResponse.Ok("original-response"));
+            string url = origin.Origin + "/terminal-response-edit";
+            string output = Path.Join(directory.Root, "capture.xmatcap");
+            string patch = Path.Join(directory.Root, "response-edit.json");
+            File.WriteAllText(
+                patch,
+                """
+                {
+                  "version": 1,
+                  "response": {
+                    "statusCode": 201,
+                    "reason": "Edited",
+                    "body": {
+                      "representation": "identity",
+                      "mediaType": "text/plain",
+                      "base64": "ZWRpdGVkLXJlc3BvbnNl"
+                    }
+                  }
+                }
+                """);
+            int port = AvailablePort();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var notices = new OperatorNotices();
+            var commands = Channel.CreateUnbounded<string>();
+            var console = new CliConsole(
+                Stream.Null,
+                TextWriter.Synchronized(notices),
+                token => commands.Reader.ReadAsync(token));
+            CliRequest request = CliCommandLine.Parse(
+                [
+                    "capture",
+                    "--port",
+                    port.ToString(),
+                    "--duration-seconds",
+                    "4",
+                    "--out",
+                    output,
+                    "--break-origin-response",
+                    url,
+                ]).Request;
+            Task<CliReport> run = CliCaptureCommand.RunAsync(
+                request,
+                "terminal-response-edit",
+                console,
+                limit.Token);
+            try
+            {
+                await notices.Ready.Task.WaitAsync(limit.Token);
+                using HttpClient client = Client(port);
+                Task<HttpResponseMessage> sending = client.GetAsync(url, limit.Token);
+                PausedNotice pause = await notices.Paused.Reader.ReadAsync(limit.Token);
+                commands.Writer.TryWrite(
+                    $"edit {pause.Id:N} {pause.Revision} \"{patch}\"");
+
+                using HttpResponseMessage response = await sending.WaitAsync(limit.Token);
+                Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+                Assert.Equal("edited-response", await response.Content.ReadAsStringAsync(limit.Token));
+                Assert.Equal(0, (await run.WaitAsync(limit.Token)).ExitCode);
+                using var capture = new SqLtReadonlyDatabase(output);
+                IDataRecord row = Assert.Single(
+                    capture.TableByName(WebServiceCaptureMethod.TableName).Dataset.DataRecords);
+                Assert.Equal("201", row.Str(WebServiceCaptureMethod.FieldKey_RequestStatus));
+                Assert.Equal(
+                    Convert.ToBase64String("edited-response"u8),
+                    row.Str(WebServiceCaptureMethod.FieldKey_ResponseBody));
+                Assert.Equal(
+                    Convert.ToBase64String("original-response"u8),
+                    row.Str(BreakpointEditEvidenceFields.OriginalResponseBody));
+                Assert.Equal(
+                    Convert.ToBase64String("edited-response"u8),
+                    row.Str(BreakpointEditEvidenceFields.EffectiveResponseBody));
+                Assert.Equal(
+                    ResponseIntervention.BreakpointEdited,
+                    WebProxyCaptureSchema.ReadResponseIntervention(row));
+            }
+            finally
+            {
+                limit.Cancel();
+                _ = await run;
+            }
+        }
+
+        [Fact]
+        public async Task TerminalBreakpointEditRefusalPrintsReasonAndOperatorContinues()
+        {
+            using var directory = new CliTestDirectory();
+            await using var origin = await LoopbackOrigin.StartAsync();
+            string url = origin.Url("/terminal-edit-refusal");
+            string output = Path.Join(directory.Root, "capture.xmatcap");
+            int port = AvailablePort();
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+            using var notices = new OperatorNotices();
+            using var stdout = new MemoryStream();
+            var commands = Channel.CreateUnbounded<string>();
+            var console = new CliConsole(
+                stdout,
+                TextWriter.Synchronized(notices),
+                token => commands.Reader.ReadAsync(token));
+            string[] args =
+            [
+                "capture",
+                "--port",
+                port.ToString(),
+                "--duration-seconds",
+                "4",
+                "--out",
+                output,
+                "--break-request",
+                url,
+            ];
+            var parsed = CliCommandLine.Parse(args);
+            Assert.True(parsed.Succeeded);
+            Task<CliReport> run = CliCaptureCommand.RunAsync(
+                parsed.Request,
+                "terminal-edit-refusal",
+                console,
+                limit.Token);
+            try
+            {
+                await notices.Ready.Task.WaitAsync(limit.Token);
+                using HttpClient client = Client(port);
+                Task<HttpResponseMessage> sending = client.GetAsync(url, limit.Token);
+                PausedNotice pause = await notices.Paused.Reader.ReadAsync(limit.Token);
+                string refusedPatch = Path.Join(directory.Root, "refused patch.json");
+                File.WriteAllText(
+                    refusedPatch,
+                    """
+                    {
+                      "version": 1,
+                      "request": {
+                        "headers": {
+                          "set": [{ "name": "Host", "values": ["other.test"] }]
+                        }
+                      }
+                    }
+                    """);
+
+                commands.Writer.TryWrite(
+                    $"edit {pause.Id:N} {pause.Revision} \"{refusedPatch}\"");
+                string refusal = await notices.EditRefusals.Reader.ReadAsync(limit.Token);
+
+                Assert.Contains("refused:", refusal, StringComparison.Ordinal);
+                Assert.True(refusal.Length > "xmat: breakpoint edit refused: .".Length);
+                Assert.False(sending.IsCompleted);
+                commands.Writer.TryWrite($"resume {pause.Id:N}");
+                using HttpResponseMessage response = await sending.WaitAsync(limit.Token);
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                CliReport completed = await run.WaitAsync(limit.Token);
+                Assert.Equal((0, 1), (
+                    completed.Breakpoints.Skipped,
+                    completed.Breakpoints.RefusedEdits));
+            }
+            finally
+            {
+                limit.Cancel();
+                _ = await run;
+            }
         }
 
         [Theory]
@@ -1366,7 +1870,7 @@ namespace XMAT.Tests.Cli
                 await notices.Ready.Task.WaitAsync(limit.Token);
                 using HttpClient client = Client(port);
                 Task<HttpResponseMessage> first = client.PostAsync(url, DroppedRequests.EmptyBody(), limit.Token);
-                Guid id = await notices.Paused.Reader.ReadAsync(limit.Token);
+                Guid id = (await notices.Paused.Reader.ReadAsync(limit.Token)).Id;
                 Assert.Equal(originReply ? 1 : 0, origin.Requests.Count);
                 if (action == "eof" || action == "expiry")
                 {
@@ -1390,7 +1894,7 @@ namespace XMAT.Tests.Cli
                     commands.Writer.TryWrite($"abort {id:N}");
                     using (var response = await first) Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
                     Task<HttpResponseMessage> second = client.PostAsync(url, null, limit.Token);
-                    Guid next = await notices.Paused.Reader.ReadAsync(limit.Token);
+                    Guid next = (await notices.Paused.Reader.ReadAsync(limit.Token)).Id;
                     commands.Writer.TryWrite($"resume {id:N}");
                     commands.Writer.TryWrite($"resume {next:N}");
                     using (var response = await second)
@@ -1406,7 +1910,11 @@ namespace XMAT.Tests.Cli
                     Assert.Equal(originReply ? "OriginResponse" : mock ? "MockResponse" : "Request", phase.Stage);
                     Assert.Equal((2, 1, 1, 1), (phase.Paused, phase.Resumed, phase.Aborted, breakpoints.Skipped));
                     string reportJson = Encoding.UTF8.GetString(CliJson.Serialize(completed));
-                    Assert.Contains("\"breakpoints\"", reportJson, StringComparison.Ordinal);
+                    using JsonDocument reportDocument = JsonDocument.Parse(reportJson);
+                    JsonElement breakpointJson = reportDocument.RootElement
+                        .GetProperty("capture")
+                        .GetProperty("breakpoints");
+                    Assert.Equal(0, breakpointJson.GetProperty("refusedEdits").GetInt32());
                     Assert.DoesNotContain(id.ToString("N"), reportJson, StringComparison.OrdinalIgnoreCase);
                     Assert.DoesNotContain(next.ToString("N"), reportJson, StringComparison.OrdinalIgnoreCase);
                     using var capture = new SqLtReadonlyDatabase(output);

@@ -1137,6 +1137,17 @@ namespace XMAT.Tests.Proxy
             Assert.False(response.ContentHeaders.Contains("Content-Length"));
         }
 
+        [Theory]
+        [InlineData(204)]
+        [InlineData(205)]
+        [InlineData(304)]
+        public void BodylessStatus_RejectsNonEmptyBody(int status)
+        {
+            ArgumentException error = Assert.Throws<ArgumentException>(() =>
+                new AutoResponderRule("https://example.com/*", "*", status, "", "body", 0));
+            Assert.Equal("body", error.ParamName);
+        }
+
         [Fact]
         public void RuleSets_RoundTripAndRejectInvalidInputWithoutReplacingRules()
         {
@@ -1376,6 +1387,7 @@ namespace XMAT.Tests.Proxy
         }
 
         [Theory]
+        [InlineData("http10")]
         [InlineData("http11")]
         [InlineData("https11")]
         [InlineData("https2")]
@@ -1390,6 +1402,34 @@ namespace XMAT.Tests.Proxy
             using HttpResponseMessage response = await client.SendAsync(request);
             Assert.Equal(5, response.Content.Headers.ContentLength);
             Assert.Empty(await response.Content.ReadAsByteArrayAsync());
+        }
+
+        [Theory]
+        [InlineData("HTTP/1.0", "GET", 200, "hello", "5", "hello")]
+        [InlineData("HTTP/1.0", "HEAD", 200, "hello", "5", "")]
+        [InlineData("HTTP/1.0", "GET", 204, "", null, "")]
+        [InlineData("HTTP/1.0", "GET", 205, "", "0", "")]
+        [InlineData("HTTP/1.0", "GET", 304, "", null, "")]
+        [InlineData("HTTP/1.1", "GET", 200, "hello", "5", "hello")]
+        [InlineData("HTTP/1.1", "HEAD", 200, "hello", "5", "")]
+        [InlineData("HTTP/1.1", "GET", 204, "", null, "")]
+        [InlineData("HTTP/1.1", "GET", 205, "", "0", "")]
+        [InlineData("HTTP/1.1", "GET", 304, "", null, "")]
+        public async Task MockFramingMatchesMethodStatusAndProtocol(
+            string version, string method, int status,
+            string ruleBody, string contentLength, string expectedBody)
+        {
+            await using var origin = await LoopbackOrigin.StartAsync();
+            await using var proxy = await ProxyTestHarness.StartAsync();
+            proxy.Proxy.AutoResponder.Add(new AutoResponderRule(origin.Url("/raw"), method, status, "", ruleBody, 0));
+
+            RawResponse response = await SendRawThroughProxyAsync(proxy.Port, origin.Port, version, method);
+
+            Assert.StartsWith($"{version} {status} ", response.StatusLine, StringComparison.Ordinal);
+            Assert.Null(response.Header("Transfer-Encoding"));
+            Assert.Equal(contentLength, response.Header("Content-Length"));
+            Assert.Equal(expectedBody, response.Body);
+            Assert.Empty(origin.Requests);
         }
 
         [Theory]
@@ -1533,5 +1573,6 @@ namespace XMAT.Tests.Proxy
             Assert.Equal(ResponseInterventionKind.Unknown, row.ResponseIntervention.Kind);
             Assert.False(row.HasRecordedResponseTimestamp);
         }
+
     }
 }
