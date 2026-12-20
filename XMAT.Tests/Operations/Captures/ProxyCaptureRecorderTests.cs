@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Immutable;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
@@ -44,6 +45,91 @@ namespace XMAT.Tests.Operations.Captures
             {
                 File.Delete(path);
             }
+        }
+
+        [Fact]
+        public async Task EditEvidenceIsChargedOnlyOnceAcrossRequestAndResponseUpdates()
+        {
+            using var directory = new CliTestDirectory();
+            string path = Path.Join(directory.Root, "evidence-budget.xmatcap");
+            var proxy = new WebServiceProxy();
+            var request = new ClientRequest
+            {
+                RequestNumber = 1,
+                Version = "HTTP/1.1",
+                Scheme = "http",
+                Host = "127.0.0.1",
+                Port = 8000,
+                Method = "POST",
+                Path = "/edited",
+            };
+            using var recorder = new ProxyCaptureRecorder(path);
+            recorder.Attach(proxy);
+            Assert.True(await proxy.RaiseReceivedWebRequestAsync(
+                1,
+                request,
+                CancellationToken.None));
+
+            var requestMessage = new BreakpointMessageSnapshot(
+                "HTTP/1.1",
+                "POST",
+                "http://127.0.0.1:8000/edited",
+                null,
+                null,
+                [],
+                [],
+                ImmutableArray.CreateRange(new byte[1024 * 1024]));
+            var responseMessage = new BreakpointMessageSnapshot(
+                "HTTP/1.1",
+                null,
+                null,
+                200,
+                "OK",
+                [],
+                [],
+                []);
+            var snapshot = new BreakpointPauseSnapshot(
+                new(
+                    Guid.NewGuid(),
+                    1,
+                    Guid.NewGuid(),
+                    1,
+                    Guid.NewGuid(),
+                    1),
+                BreakpointStage.Request,
+                EgressProvenance.NotForwarded,
+                requestMessage,
+                responseMessage,
+                0,
+                0);
+            var evidence = new BreakpointEditEvidence(
+                BreakpointStage.Request,
+                BreakpointEditActor.Cli,
+                snapshot,
+                snapshot);
+            request.BreakpointEditEvidence = evidence;
+            request.BreakpointEditCommitted(evidence);
+            typeof(ProxyCaptureRecorder)
+                .GetField(
+                    "_bytes",
+                    System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.NonPublic)
+                .SetValue(
+                    recorder,
+                    ProxyCaptureRecorder.MaximumCaptureBytes -
+                        256 * 1024);
+
+            Assert.True(recorder.RecordResponse(
+                request,
+                new()
+                {
+                    Version = "HTTP/1.1",
+                    Status = "200",
+                    StatusDescription = "OK",
+                    BodyBytes = "ok"u8.ToArray(),
+                },
+                DateTime.UtcNow));
+            Assert.False(recorder.Failure.Task.IsCompleted);
         }
 
         [Theory]

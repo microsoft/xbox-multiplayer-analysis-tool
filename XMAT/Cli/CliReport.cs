@@ -42,7 +42,8 @@ namespace XMAT.Cli
     internal sealed record CliBreakpointReport(
         string Scope,
         IReadOnlyList<CliBreakpointPhaseReport> Phases,
-        int Skipped);
+        int Skipped,
+        int RefusedEdits = 0);
 
     // The storedText that a replay, save-request or curl summary reports for an input without stored text to classify: a
     // request file or a --url request (Q).

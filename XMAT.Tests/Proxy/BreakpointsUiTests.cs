@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.Collections.Immutable;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -17,6 +18,7 @@ using XMAT.Operations;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Matching;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
 using XMAT.WebServiceCapture.Proxy;
@@ -115,6 +117,1186 @@ namespace XMAT.Tests.Proxy
                 Assert.False(presenter.IsDirty);
                 Assert.Equal(1, committed());
                 Assert.True(view.PauseBox.IsKeyboardFocused, $"Keyboard focus is on {Keyboard.FocusedElement}.");
+            });
+        }
+
+        [Fact]
+        public void EditRelease_MethodAndOriginChangesRequireExplicitDialogConfirmation()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    requestBeforeAutoResponder: true);
+                Task<BreakpointWaitStatus> waiting = run.Pause(17, "POST", 8);
+                BreakpointPauseRow row = Assert.Single(view.Presenter.Rows);
+                var patch = new BreakpointPatch(Request: new(
+                    Method: "PUT",
+                    Target: "http://127.0.0.1:8001/changed"));
+                view.EditDraft = selected =>
+                {
+                    Assert.Same(row, selected);
+                    return new(patch, MethodChanged: true, OriginChanged: true);
+                };
+                int confirmations = 0;
+                view.ConfirmEdit = request =>
+                {
+                    confirmations++;
+                    Assert.True(request.MethodChanged);
+                    Assert.True(request.OriginChanged);
+                    return false;
+                };
+                view.PauseGrid.SelectedItem = row;
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(1, confirmations);
+                Assert.False(waiting.IsCompleted);
+                Assert.Single(run.Operator.Snapshot().Pending);
+                Assert.Equal(Text("BREAKPOINTS_EDIT_CONFIRM_REQUIRED"), view.NoticeText.Text);
+                Assert.Equal(("POST", "/lobby/join"), (
+                    run.LastRequest.Method,
+                    run.LastRequest.Path));
+
+                view.ConfirmEdit = request =>
+                {
+                    confirmations++;
+                    Assert.True(request.MethodChanged);
+                    Assert.True(request.OriginChanged);
+                    return true;
+                };
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(2, confirmations);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal(("PUT", "127.0.0.1", 8001, "/changed"), (
+                    run.LastRequest.Method,
+                    run.LastRequest.Host,
+                    run.LastRequest.Port,
+                    run.LastRequest.Path));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_ScopedIpv6TargetIsRefusedBeforeConfirmation()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    requestBeforeAutoResponder: true);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(18, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                int confirmations = 0;
+                view.ConfirmEdit = _ =>
+                {
+                    confirmations++;
+                    return true;
+                };
+                var original = (
+                    run.LastRequest.Method,
+                    run.LastRequest.Host,
+                    run.LastRequest.Port,
+                    run.LastRequest.Path);
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{
+                      "target":"http://[::1%25eth0]:8000/items"
+                    }}
+                    """;
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(0, confirmations);
+                Assert.Equal(
+                    Text("REPLAY_DESTINATION_SCOPED_IPV6"),
+                    view.NoticeText.Text);
+                Assert.False(waiting.IsCompleted);
+                Assert.Single(run.Operator.Snapshot().Pending);
+                Assert.Equal(
+                    original,
+                    (
+                        run.LastRequest.Method,
+                        run.LastRequest.Host,
+                        run.LastRequest.Port,
+                        run.LastRequest.Path));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_ScopedPausedDestinationDoesNotOpenEditor()
+        {
+            Run(window =>
+            {
+                const string Zoned =
+                    "http://[fe80::1%2512]:8000/items";
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    requestBeforeAutoResponder: true,
+                    scope: BreakpointTargetScope.AnyHttpOrigin,
+                    url: Zoned);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(19, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                int confirmations = 0;
+                view.ConfirmEdit = _ =>
+                {
+                    confirmations++;
+                    return true;
+                };
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.NoticeText.Text ==
+                        Text("BREAKPOINTS_EDIT_SCOPED_DESTINATION"),
+                    "The scoped destination was not refused.");
+
+                Assert.Equal(0, confirmations);
+                Assert.Equal(
+                    Visibility.Collapsed,
+                    view.EditPanel.Visibility);
+                Assert.False(view.ReplaceBodyButton.IsEnabled);
+                Assert.False(waiting.IsCompleted);
+                Assert.Single(run.Operator.Snapshot().Pending);
+                Assert.True(view.ResumeButton.IsEnabled);
+
+                Click(view.ResumeButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_StaleScopedSnapshotKeepsDecisionNotice()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(20, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                view.EditSnapshotLoader =
+                    async (request, cancellationToken) =>
+                {
+                    OperationResult<BreakpointPauseSnapshot> loaded =
+                        await new BreakpointPauseSnapshotOperation()
+                            .ExecuteAsync(
+                                request,
+                                OperationContext.None,
+                                cancellationToken);
+                    started.TrySetResult();
+                    await release.Task;
+                    finished.TrySetResult();
+                    return OperationResult<BreakpointPauseSnapshot>
+                        .Success(loaded.Value with
+                        {
+                            RequestDestinationScopedIpv6 = true,
+                        });
+                };
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => started.Task.IsCompleted,
+                    "The breakpoint snapshot load did not start.");
+                Click(view.ResumeButton);
+                release.TrySetResult();
+                PumpUntil(
+                    () => finished.Task.IsCompleted,
+                    "The stale breakpoint snapshot did not finish.");
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 20),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    Visibility.Collapsed,
+                    view.EditPanel.Visibility);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_ScopedResponseDestinationStillOpensEditor()
+        {
+            Run(window =>
+            {
+                const string Zoned =
+                    "http://[fe80::1%2512]:8000/items";
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.OriginResponse,
+                    requestBeforeAutoResponder: true,
+                    scope: BreakpointTargetScope.AnyHttpOrigin,
+                    url: Zoned);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(20, "GET", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The response editor did not open.");
+
+                Assert.NotEqual(
+                    Text("REPLAY_DESTINATION_SCOPED_IPV6"),
+                    view.NoticeText.Text);
+                Assert.False(waiting.IsCompleted);
+
+                Click(view.ResumeButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_FirstOpensAnInlinePatchWithoutDecidingThePause()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    requestBeforeAutoResponder: true);
+                Task<BreakpointWaitStatus> waiting = run.Pause(18, "POST", 4);
+                BreakpointPauseRow row = Assert.Single(view.Presenter.Rows);
+                view.PauseGrid.SelectedItem = row;
+
+                Click(view.EditReleaseButton);
+
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                Assert.Equal(Visibility.Visible, view.EditPanel.Visibility);
+                Assert.Equal(
+                    Text("BREAKPOINTS_EDIT_PATCH_NAME"),
+                    AutomationProperties.GetName(view.EditPatchBox));
+                Assert.Contains("\"method\": \"POST\"", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.Contains("\"target\":", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.False(waiting.IsCompleted);
+                Assert.Single(run.Operator.Snapshot().Pending);
+            });
+        }
+
+        [Fact]
+        public void EditRelease_InlinePatchCommitsThroughTheSharedOperation()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    requestBeforeAutoResponder: true);
+                Task<BreakpointWaitStatus> waiting = run.Pause(20, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                view.ConfirmEdit = request =>
+                {
+                    Assert.True(request.MethodChanged);
+                    Assert.False(request.OriginChanged);
+                    return true;
+                };
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                view.EditPatchBox.Text = view.EditPatchBox.Text.Replace(
+                    "\"method\": \"POST\"",
+                    "\"method\": \"PUT\"",
+                    StringComparison.Ordinal);
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal("PUT", run.LastRequest.Method);
+                Assert.Empty(run.Operator.Snapshot().Pending);
+            });
+        }
+
+        [Fact]
+        public void EditReasonFieldIsDisabledForHttp2ClientHops()
+        {
+            Assert.False(BreakpointEditUiPolicy.CanEditReason(new Version(2, 0)));
+            Assert.False(BreakpointEditUiPolicy.CanEditReason(new Version(3, 0)));
+            Assert.True(BreakpointEditUiPolicy.CanEditReason(new Version(1, 1)));
+        }
+
+        [Fact]
+        public void Http2ResponseEditorOmitsTheReasonPhraseField()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.OriginResponse);
+                Task<BreakpointWaitStatus> waiting = run.Pause(
+                    19,
+                    body: 4,
+                    version: "HTTP/2");
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+
+                Click(view.EditReleaseButton);
+
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                Assert.Equal(Visibility.Visible, view.EditPanel.Visibility);
+                Assert.Contains("\"statusCode\": 200", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain("\"reason\"", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.False(waiting.IsCompleted);
+            });
+        }
+
+        [Fact]
+        public void EditRelease_ExactPauseDraftOmitsMethodAndTarget()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting = run.Pause(21, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+
+                Assert.DoesNotContain("\"method\"", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.DoesNotContain("\"target\"", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.False(waiting.IsCompleted);
+            });
+        }
+
+        [Fact]
+        public void EditRelease_ExactPauseHeaderEditSucceeds()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting = run.Pause(22, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                view.EditDraft = _ => new(
+                    new BreakpointPatch(Request: new(
+                        Headers: new([], [new(
+                            "X-Edited",
+                            System.Collections.Immutable.ImmutableArray.Create("yes"))]))),
+                    MethodChanged: false,
+                    OriginChanged: false);
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal(
+                    "yes",
+                    Assert.Single(run.LastRequest.Headers.GetHeaderValuesAsList("X-Edited")));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_LargeBodyStaysHiddenUntilBoundedFileReplacement()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string bodyPath = Path.Join(directory.Root, "replacement.bin");
+                File.WriteAllBytes(bodyPath, new byte[] { 1, 2, 3 });
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(23, "POST", 800 * 1024);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => bodyPath;
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+
+                Assert.DoesNotContain("\"body\"", view.EditPatchBox.Text, StringComparison.Ordinal);
+                Assert.Equal(Visibility.Visible, view.EditBodyNotice.Visibility);
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.EditBodyNotice.Text ==
+                        Text("BREAKPOINTS_EDIT_REPLACEMENT_SELECTED"),
+                    "The replacement body was not admitted.");
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{"headers":{"set":[
+                      {"name":"Content-Type","values":["application/json"]}
+                    ]}}}
+                    """;
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal(new byte[] { 1, 2, 3 }, run.LastRequest.BodyBytes);
+                Assert.Equal(
+                    "application/json",
+                    Assert.Single(run.LastRequest.ContentHeaders
+                        .GetHeaderValuesAsList("Content-Type")));
+            });
+        }
+
+        [Theory]
+        [InlineData(nameof(BreakpointStage.Request))]
+        [InlineData(nameof(BreakpointStage.OriginResponse))]
+        public void ReplaceBody_EmptyStageDraftAcceptsBodyOnlyReplacement(
+            string stageName)
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "body-only.bin");
+                byte[] replacement = new byte[] { 7, 8, 9 };
+                File.WriteAllBytes(path, replacement);
+                BreakpointStage stage =
+                    Enum.Parse<BreakpointStage>(stageName);
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, stage);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(24, "POST", 800 * 1024);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => path;
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                view.EditPatchBox.Text =
+                    stage == BreakpointStage.Request
+                        ? """{"version":1,"request":{}}"""
+                        : """{"version":1,"response":{}}""";
+
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.EditBodyNotice.Text ==
+                        Text("BREAKPOINTS_EDIT_REPLACEMENT_SELECTED"),
+                    "The replacement body was not admitted.");
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal(
+                    replacement,
+                    stage == BreakpointStage.Request
+                        ? run.LastRequest.BodyBytes
+                        : run.LastResponse.BodyBytes);
+            });
+        }
+
+        [Theory]
+        [InlineData("{")]
+        [InlineData(
+            """{"version":1,"request":{"headers":{},"headers":{}}}""")]
+        public void ReplaceBody_InvalidPatchIsRefusedBeforeFileSelection(
+            string json)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                _ = run.Pause(24, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                int selections = 0;
+                int reads = 0;
+                view.EditBodyFilePath = () =>
+                {
+                    selections++;
+                    return "unused";
+                };
+                view.EditBodyReader = (_, _, _) =>
+                {
+                    reads++;
+                    return Task.FromResult(Array.Empty<byte>());
+                };
+                view.EditPatchBox.Text = json;
+                string marker = LogMarker();
+
+                Click(view.ReplaceBodyButton);
+                WpfTestHost.Pump();
+
+                Assert.Equal(0, selections);
+                Assert.Equal(0, reads);
+                Assert.Equal(
+                    Text("BREAKPOINTS_EDIT_PATCH_INVALID"),
+                    view.NoticeText.Text);
+                Assert.DoesNotContain(
+                    "Replacing a breakpoint body failed",
+                    LoggedSince(marker),
+                    StringComparison.Ordinal);
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_DecisionDuringFileChoiceEndsQuietly()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "body.bin");
+                File.WriteAllBytes(path, new byte[] { 1 });
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(24, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                view.EditBodyFilePath = () =>
+                {
+                    Click(view.ResumeButton);
+                    return path;
+                };
+
+                Click(view.ReplaceBodyButton);
+                WpfTestHost.Pump();
+
+                Assert.Null(typeof(BreakpointsView)
+                    .GetField(
+                        "_replacementBody",
+                        BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(view));
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_DecisionDuringPendingReadKeepsDecisionNotice()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(25, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                view.EditBodyFilePath = () => "unused";
+                view.EditBodyReader = async (_, _, cancellationToken) =>
+                {
+                    started.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(
+                            Timeout.InfiniteTimeSpan,
+                            cancellationToken);
+                    }
+                    finally
+                    {
+                        finished.TrySetResult();
+                    }
+                    return [];
+                };
+
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => started.Task.IsCompleted,
+                    "The replacement body read did not start.");
+                Click(view.ResumeButton);
+                PumpUntil(
+                    () => finished.Task.IsCompleted,
+                    "The cancelled replacement body read did not finish.");
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 25),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Theory]
+        [InlineData("unreadable")]
+        [InlineData("too-large")]
+        [InlineData("failed")]
+        public void ReplaceBody_ReadFailureAfterDecisionKeepsDecisionNotice(
+            string failure)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(26, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                view.EditBodyFilePath = () => "unused";
+                view.EditBodyReader = async (_, _, _) =>
+                {
+                    started.TrySetResult();
+                    try
+                    {
+                        await release.Task;
+                        throw failure switch
+                        {
+                            "unreadable" => new IOException(
+                                "Synthetic replacement read failure."),
+                            "too-large" => new InvalidDataException(
+                                "Synthetic replacement size failure."),
+                            _ => new InvalidOperationException(
+                                "Synthetic replacement failure."),
+                        };
+                    }
+                    finally
+                    {
+                        finished.TrySetResult();
+                    }
+                };
+
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => started.Task.IsCompleted,
+                    "The replacement body read did not start.");
+                Click(view.ResumeButton);
+                release.TrySetResult();
+                PumpUntil(
+                    () => finished.Task.IsCompleted,
+                    "The failing replacement body read did not finish.");
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 26),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_FailureAfterDecisionKeepsDecisionNotice()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(26, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                view.Presenter.EditOperation = async (_, _) =>
+                {
+                    started.TrySetResult();
+                    try
+                    {
+                        await release.Task;
+                        throw new InvalidOperationException(
+                            "Synthetic edit failure.");
+                    }
+                    finally
+                    {
+                        finished.TrySetResult();
+                    }
+                };
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{"headers":{"set":[
+                      {"name":"X-Edited","values":["yes"]}
+                    ]}}}
+                    """;
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => started.Task.IsCompleted,
+                    "The breakpoint edit did not start.");
+                Click(view.ResumeButton);
+                release.TrySetResult();
+                PumpUntil(
+                    () => finished.Task.IsCompleted,
+                    "The failing breakpoint edit did not finish.");
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 26),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_DecisionDuringPendingEditKeepsDecisionNotice()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(26, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                var started = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var finished = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                view.Presenter.EditOperation =
+                    async (_, cancellationToken) =>
+                {
+                    started.TrySetResult();
+                    try
+                    {
+                        await Task.Delay(
+                            Timeout.InfiniteTimeSpan,
+                            cancellationToken);
+                    }
+                    finally
+                    {
+                        finished.TrySetResult();
+                    }
+                    throw new InvalidOperationException(
+                        "The test edit unexpectedly continued.");
+                };
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{"headers":{"set":[
+                      {"name":"X-Edited","values":["yes"]}
+                    ]}}}
+                    """;
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => started.Task.IsCompleted,
+                    "The breakpoint edit did not start.");
+                Click(view.ResumeButton);
+                PumpUntil(
+                    () => finished.Task.IsCompleted,
+                    "The cancelled breakpoint edit did not finish.");
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 26),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void EditRelease_DecisionBeforeEditStartsKeepsDecisionNotice()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(26, "POST", 4);
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                view.EditDraft = _ =>
+                {
+                    Click(view.ResumeButton);
+                    return new(
+                        new(Request: new(
+                            Headers: new([], [new(
+                                "X-Edited",
+                                ImmutableArray.Create("yes"))]))),
+                        MethodChanged: false,
+                        OriginChanged: false);
+                };
+
+                Click(view.EditReleaseButton);
+                WpfTestHost.Pump();
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_RESUMED_REQUEST", 26),
+                    view.NoticeText.Text);
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_DuplicatePatchMemberIsRefusedWithoutDeciding()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "body.bin");
+                File.WriteAllBytes(path, new byte[] { 1 });
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting = run.Pause(25, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => path;
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.EditBodyNotice.Text ==
+                        Text("BREAKPOINTS_EDIT_REPLACEMENT_SELECTED"),
+                    "The replacement body was not admitted.");
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{
+                      "headers":{"set":[{"name":"X-One","values":["1"]}]},
+                      "headers":{"set":[{"name":"X-Two","values":["2"]}]}
+                    }}
+                    """;
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    Text("BREAKPOINTS_EDIT_PATCH_INVALID"),
+                    view.NoticeText.Text);
+                Assert.False(waiting.IsCompleted);
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_RemovedContentTypeStaysRemoved()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "body.bin");
+                File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(27, "POST", 4);
+                run.LastRequest.ContentHeaders.Add(
+                    "Content-Type",
+                    "text/plain");
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => path;
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.EditBodyNotice.Text ==
+                        Text("BREAKPOINTS_EDIT_REPLACEMENT_SELECTED"),
+                    "The replacement body was not admitted.");
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{
+                      "headers":{"remove":["Content-Type"]}
+                    }}
+                    """;
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Null(
+                    run.LastRequest.ContentHeaders
+                        .GetHeaderValuesAsList("Content-Type"));
+                Assert.Equal(
+                    new byte[] { 1, 2, 3 },
+                    run.LastRequest.BodyBytes);
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_UsesEditedContentEncoding()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "body.bin");
+                File.WriteAllBytes(path, new byte[] { 4, 5, 6 });
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request);
+                Task<BreakpointWaitStatus> waiting =
+                    run.Pause(28, "POST", 4);
+                run.LastRequest.ContentHeaders.Add(
+                    "Content-Type",
+                    "application/octet-stream");
+                run.LastRequest.ContentHeaders.Add(
+                    "Content-Encoding",
+                    "gzip");
+                view.PauseGrid.SelectedItem =
+                    Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => path;
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.EditBodyNotice.Text ==
+                        Text("BREAKPOINTS_EDIT_REPLACEMENT_SELECTED"),
+                    "The replacement body was not admitted.");
+                view.EditPatchBox.Text =
+                    """
+                    {"version":1,"request":{"headers":{"set":[
+                      {"name":"Content-Encoding","values":["br"]}
+                    ]}}}
+                    """;
+
+                Click(view.EditReleaseButton);
+
+                Assert.Equal(
+                    BreakpointWaitStatus.Resumed,
+                    WpfTestHost.Complete(waiting, Patience));
+                Assert.Equal(
+                    "br",
+                    Assert.Single(
+                        run.LastRequest.ContentHeaders
+                            .GetHeaderValuesAsList(
+                                "Content-Encoding")));
+                Assert.Equal(
+                    new byte[] { 4, 5, 6 },
+                    run.LastRequest.BodyBytes);
+            });
+        }
+
+        [Fact]
+        public void EditRelease_StaleBackgroundEncodingCannotReplaceNewerDraft()
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    BreakpointStage.Request,
+                    capacity: 2);
+                _ = run.Pause(26, "POST", 4);
+                _ = run.Pause(27, "POST", 4);
+                BreakpointPauseRow[] rows = view.Presenter.Rows.ToArray();
+                var entered = new TaskCompletionSource(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                var release = new TaskCompletionSource<BreakpointEditSerializedDraft>(
+                    TaskCreationOptions.RunContinuationsAsynchronously);
+                int calls = 0;
+                CancellationToken firstToken = default;
+                view.EditSerializer = (_, _, cancellationToken) =>
+                {
+                    if (Interlocked.Increment(ref calls) == 1)
+                    {
+                        firstToken = cancellationToken;
+                        entered.TrySetResult();
+                        return release.Task;
+                    }
+                    return Task.FromResult(new BreakpointEditSerializedDraft(
+                        """{"version":1,"request":{"method":"NEW"}}""",
+                        BodyDisplayed: true));
+                };
+                view.PauseGrid.SelectedItem = rows[0];
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => entered.Task.IsCompleted,
+                    "The first background encoding did not start.");
+                view.PauseGrid.SelectedItem = rows[1];
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPatchBox.Text.Contains(
+                        "NEW",
+                        StringComparison.Ordinal),
+                    "The newer breakpoint draft was not shown.");
+                Assert.True(firstToken.IsCancellationRequested);
+
+                release.TrySetResult(new(
+                    """{"version":1,"request":{"method":"OLD"}}""",
+                    BodyDisplayed: true));
+                WpfTestHost.Pump();
+
+                Assert.DoesNotContain("OLD", view.EditPatchBox.Text, StringComparison.Ordinal);
+            });
+        }
+
+        [Fact]
+        public void ReplaceBody_FileOverRemainingBudgetIsRefusedBeforeRead()
+        {
+            Run(window =>
+            {
+                using var directory = new CliTestDirectory();
+                string path = Path.Join(directory.Root, "oversized.bin");
+                using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write))
+                {
+                    file.SetLength(40L * 1024 * 1024);
+                }
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(capture, BreakpointStage.Request);
+                _ = run.Pause(28, "POST", 4);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+                view.EditBodyFilePath = () => path;
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+
+                Click(view.ReplaceBodyButton);
+                PumpUntil(
+                    () => view.NoticeText.Text ==
+                        Text("BREAKPOINTS_EDIT_BODY_TOO_LARGE"),
+                    "The oversized replacement was not refused.");
+
+                Assert.Null(typeof(BreakpointsView)
+                    .GetField(
+                        "_replacementBody",
+                        BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(view));
+            });
+        }
+
+        [Theory]
+        [InlineData(nameof(BreakpointStage.Request), "HEAD", 200)]
+        [InlineData(nameof(BreakpointStage.OriginResponse), "HEAD", 200)]
+        [InlineData(nameof(BreakpointStage.OriginResponse), "GET", 204)]
+        [InlineData(nameof(BreakpointStage.OriginResponse), "GET", 205)]
+        [InlineData(nameof(BreakpointStage.OriginResponse), "GET", 304)]
+        public void ReplaceBody_IsDisabledForBodylessMessages(
+            string stageName,
+            string method,
+            int status)
+        {
+            Run(window =>
+            {
+                var capture = NewCapture();
+                BreakpointsView view = Show(window, capture).View;
+                using var run = new TestRun(
+                    capture,
+                    Enum.Parse<BreakpointStage>(stageName));
+                _ = run.Pause(
+                    29,
+                    method,
+                    body: 0,
+                    responseStatus: status);
+                view.PauseGrid.SelectedItem = Assert.Single(view.Presenter.Rows);
+
+                Click(view.EditReleaseButton);
+                PumpUntil(
+                    () => view.EditPanel.Visibility == Visibility.Visible,
+                    "The breakpoint editor did not open.");
+
+                Assert.False(view.ReplaceBodyButton.IsEnabled);
             });
         }
 
@@ -446,7 +1628,7 @@ namespace XMAT.Tests.Proxy
                     new Control[]
                     {
                         view.LocalTestBox, view.PauseBox, view.StageBox, view.UrlBox, view.ApplyButton, view.RevertButton,
-                        view.ResumeButton, view.AbortButton, view.ShowRequestButton,
+                        view.ResumeButton, view.AbortButton, view.EditReleaseButton, view.ShowRequestButton,
                     },
                     control => Assert.False(control.IsEnabled, $"{control.Name} is enabled."));
                 Assert.Equal(Visibility.Collapsed, view.CommittedText.Visibility);
@@ -530,7 +1712,7 @@ namespace XMAT.Tests.Proxy
                 Assert.Null(presenter.RunStage);
 
                 var queue = new BreakpointCoordinator(plan);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 try
                 {
                     capture.Breakpoints.BeginRun(run, Endpoint);
@@ -563,7 +1745,7 @@ namespace XMAT.Tests.Proxy
                     BreakpointCheckpointFlags.Request | BreakpointCheckpointFlags.ForwardedResponse);
                 capture.ApplyBreakpointConfiguration(new(true, true, null, plan));
                 var queue = new BreakpointCoordinator(plan, capacity: 3);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 capture.Breakpoints.BeginRun(run, Endpoint);
                 BreakpointsPresenter presenter = Show(window, capture).View.Presenter;
                 var raised = new List<string>();
@@ -884,7 +2066,11 @@ namespace XMAT.Tests.Proxy
                 BreakpointPauseRow row = Assert.Single(presenter.Rows);
                 view.PauseGrid.SelectedItem = row;
 
-                Assert.True(view.ResumeButton.IsEnabled && view.AbortButton.IsEnabled && !view.ShowRequestButton.IsEnabled);
+                Assert.True(
+                    view.ResumeButton.IsEnabled &&
+                    view.AbortButton.IsEnabled &&
+                    view.EditReleaseButton.IsEnabled &&
+                    !view.ShowRequestButton.IsEnabled);
                 Assert.Equal(
                     Text(stage == BreakpointStage.Request ? "BREAKPOINTS_RESUME_REQUEST_TIP" : "BREAKPOINTS_RESUME_RESPONSE_TIP"),
                     view.ResumeButton.ToolTip);
@@ -1316,13 +2502,14 @@ namespace XMAT.Tests.Proxy
             string pattern,
             BreakpointTargetScope scope,
             BreakpointCheckpointFlags stages,
-            IReadOnlySet<int> statuses = null)
+            IReadOnlySet<int> statuses = null,
+            string method = "GET")
         {
             var spec = new BreakpointPlanSpec(
                 1,
                 scope,
                 new(
-                    new(pattern, "GET", HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
+                    new(pattern, method, HttpRequestMatchMode.Exact, HttpRequestMatchComparison.Native),
                     stages,
                     statuses));
             OperationResult<BreakpointPlan> result = WpfTestHost.Complete(
@@ -1504,15 +2691,52 @@ namespace XMAT.Tests.Proxy
         private sealed class TestRun : IDisposable
         {
             private bool _ended;
+            private readonly string _url;
 
             internal TestRun(
                 WebServiceDeviceCaptureController capture, BreakpointStage stage,
-                int capacity = BreakpointCoordinator.MaximumQueueCapacity)
+                int capacity = BreakpointCoordinator.MaximumQueueCapacity,
+                bool requestBeforeAutoResponder = false,
+                BreakpointTargetScope scope =
+                    BreakpointTargetScope.LoopbackOnly,
+                string url = BreakpointsUiTests.Url)
             {
                 Capture = capture;
-                capture.ApplyBreakpointConfiguration(Pausing(stage));
-                Queue = new BreakpointCoordinator(capture.Breakpoints.Configuration.Target, capacity, clock: Clock);
-                Operator = new BreakpointOperator(Queue);
+                _url = url;
+                BreakpointCheckpointFlags stages = stage switch
+                {
+                    BreakpointStage.Request =>
+                        BreakpointCheckpointFlags.Request,
+                    BreakpointStage.MockResponse =>
+                        BreakpointCheckpointFlags.MockResponse,
+                    _ => BreakpointCheckpointFlags.ForwardedResponse,
+                };
+                BreakpointPlan plan = requestBeforeAutoResponder
+                    ? CompilePlan(
+                        url,
+                        scope,
+                        stages,
+                        method: "*")
+                    : null;
+                capture.ApplyBreakpointConfiguration(
+                    plan == null
+                        ? new(
+                            true,
+                            true,
+                            BreakpointTarget.Create(
+                                url,
+                                stage,
+                                nameof(url)))
+                        : new(true, true, null, plan));
+                Queue = plan == null
+                    ? new BreakpointCoordinator(
+                        capture.Breakpoints.Configuration.Target,
+                        capacity,
+                        clock: Clock)
+                    : new BreakpointCoordinator(plan, capacity, clock: Clock);
+                Operator = new BreakpointOperator(Queue, Guid.NewGuid());
+                Operator.PublishCaptureIdentity(
+                    new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
                 capture.Breakpoints.BeginRun(Operator, Endpoint);
                 capture.IsRunning = true;
             }
@@ -1521,21 +2745,46 @@ namespace XMAT.Tests.Proxy
             internal BreakpointCoordinatorTests.ManualClock Clock { get; } = new();
             internal BreakpointCoordinator Queue { get; }
             internal BreakpointOperator Operator { get; }
+            internal ClientRequest LastRequest { get; private set; }
+            internal ServerResponse LastResponse { get; private set; }
 
             // Pauses the request, or at a response stage its response, with a body of BODY bytes, then shows the queue.
-            internal Task<BreakpointWaitStatus> Pause(int number, string method = "GET", int body = 3, CaptureRowKey row = default)
+            internal Task<BreakpointWaitStatus> Pause(
+                int number,
+                string method = "GET",
+                int body = 3,
+                CaptureRowKey row = default,
+                string version = "HTTP/1.1",
+                int responseStatus = 200)
             {
                 bool request = Queue.Stage == BreakpointStage.Request;
+                var target = new Uri(_url);
                 var paused = new ClientRequest
                 {
                     RequestNumber = number,
                     Method = method,
-                    Path = new Uri(Url).AbsolutePath,
+                    Version = version,
+                    Path = target.PathAndQuery,
                     BodyBytes = new byte[request ? body : 0],
                     RowKey = row,
                 };
-                ServerResponse response = request ? null : new ServerResponse { Status = "200", BodyBytes = new byte[body] };
-                Task<BreakpointWaitStatus> waiting = Queue.PauseAsync(paused, new Uri(Url), CancellationToken.None, response);
+                LastRequest = paused;
+                ServerResponse response = request
+                    ? null
+                    : new ServerResponse
+                    {
+                        Version = "HTTP/1.1",
+                        Status = responseStatus.ToString(
+                            System.Globalization.CultureInfo.InvariantCulture),
+                        StatusDescription = "OK",
+                        BodyBytes = new byte[body],
+                    };
+                LastResponse = response;
+                Task<BreakpointWaitStatus> waiting = Queue.PauseAsync(
+                    paused,
+                    target,
+                    CancellationToken.None,
+                    response);
                 Update();
                 return waiting;
             }

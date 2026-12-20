@@ -256,6 +256,13 @@ namespace XMAT.Operations.Capabilities
                 operation: "XMAT.Operations.Captures.BreakpointDecisionOperation",
                 gui: BreakpointEntryPoints()),
             Capability.Supported(
+                "capture.breakpoint-edit",
+                "Edit and release a paused HTTP message",
+                "S17",
+                cli: "capture --port N --duration-seconds N --out FILE --breakpoints FILE",
+                operation: "XMAT.Operations.Captures.BreakpointEditDecisionOperation",
+                gui: new[] { Click(BreakpointsXaml, "EditRelease_Click") }),
+            Capability.Supported(
                 "capture.breakpoints-v2",
                 "Pause stages with a Match rule and decide a frozen snapshot",
                 "S13",

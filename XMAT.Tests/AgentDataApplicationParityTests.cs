@@ -8,6 +8,7 @@ using XMAT.AgentAccess;
 using XMAT.ApplicationServices;
 using XMAT.DataAbstractionLayer;
 using XMAT.SharedInterfaces;
+using XMAT.Tests.Cli;
 using XMAT.WebServiceCapture;
 
 namespace XMAT.Tests
@@ -48,6 +49,846 @@ namespace XMAT.Tests
             Assert.Equal(string.Empty, result[5]);
             Assert.DoesNotContain(secret, Encoding.UTF8.GetString(Convert.FromBase64String((string)result[2])));
             Assert.DoesNotContain(secret, Encoding.UTF8.GetString(Convert.FromBase64String((string)result[3])));
+        }
+
+        [Fact]
+        public async Task RedactedProjectionSanitizesBreakpointEvidenceStructurally()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await settings.SaveAsync(
+                settings.Current.Settings with
+                {
+                    Enabled = true,
+                    DataSharing = AgentDataSharing.Redacted,
+                },
+                settings.Current.Settings.Revision);
+            await runtime.ApplyPolicyAsync();
+            var policy = new AgentDataPolicy(runtime);
+            var projection = new AgentCaptureProjection(policy, 1024 * 1024);
+            const string CookieSecret = "S3cr3tValue42";
+            const string HeaderSecret = "HeaderEchoSecret84";
+            const string TargetSecret = "TargetQuerySecret62";
+            var evidence = new Dictionary<string, object>
+            {
+                [WebProxyCaptureSchema.BreakpointEditStage] = "OriginResponse",
+                [WebProxyCaptureSchema.BreakpointEditActor] = "Desktop",
+                [WebProxyCaptureSchema.BreakpointEditProvenance] = "direct",
+                [WebProxyCaptureSchema.BreakpointOriginalRequestMethod] = "GET",
+                [WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                    $"https://example.test/items?access_token={TargetSecret}",
+                [WebProxyCaptureSchema.BreakpointOriginalRequestHeaders] =
+                    $"Cookie: sid={CookieSecret}\r\n" +
+                    "X-Forwarded-For: 192.0.2.44\r\n" +
+                    "Forwarded: for=192.0.2.45\r\n" +
+                    "X-Real-IP: 192.0.2.46\r\n",
+                [WebProxyCaptureSchema.BreakpointOriginalRequestBody] =
+                    Convert.ToBase64String(Encoding.UTF8.GetBytes(CookieSecret)),
+                [WebProxyCaptureSchema.BreakpointOriginalResponseStatus] = "200",
+                [WebProxyCaptureSchema.BreakpointOriginalResponseReason] = "OK",
+                [WebProxyCaptureSchema.BreakpointOriginalResponseHeaders] =
+                    $"X-Session-Echo: {CookieSecret}\r\n",
+                [WebProxyCaptureSchema.BreakpointOriginalResponseTrailers] =
+                    $"X-Session-Trailer: {CookieSecret}\r\n",
+                [WebProxyCaptureSchema.BreakpointOriginalResponseBody] =
+                    Convert.ToBase64String(Encoding.UTF8.GetBytes(CookieSecret)),
+                [WebProxyCaptureSchema.BreakpointEffectiveRequestMethod] = "GET",
+                [WebProxyCaptureSchema.BreakpointEffectiveRequestTarget] =
+                    $"https://example.test/items?echo={HeaderSecret}",
+                [WebProxyCaptureSchema.BreakpointEffectiveRequestHeaders] =
+                    $"Authorization: Bearer {HeaderSecret}\r\n",
+                [WebProxyCaptureSchema.BreakpointEffectiveRequestBody] = string.Empty,
+                [WebProxyCaptureSchema.BreakpointEffectiveResponseStatus] = "201",
+                [WebProxyCaptureSchema.BreakpointEffectiveResponseReason] = "Created",
+                [WebProxyCaptureSchema.BreakpointEffectiveResponseHeaders] =
+                    $"X-Token-Echo: {HeaderSecret}\r\n",
+                [WebProxyCaptureSchema.BreakpointEffectiveResponseTrailers] = string.Empty,
+                [WebProxyCaptureSchema.BreakpointEffectiveResponseBody] = string.Empty,
+            };
+            string[] names =
+            [
+                WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_RequestBody,
+                WebServiceCaptureMethod.FieldKey_ResponseBody,
+                WebServiceCaptureMethod.FieldKey_RequestMethod,
+                .. evidence.Keys,
+            ];
+            var table = new QueryTable(
+                WebServiceCaptureMethod.TableName,
+                "table",
+                names.Select((name, index) =>
+                    new QuerySchemaColumn(index, name, "TEXT", true, false, false)).ToArray());
+            object[] values =
+            [
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\n\r\n",
+                string.Empty,
+                string.Empty,
+                "GET",
+                .. evidence.Values,
+            ];
+
+            object[] projected = projection.Project(
+                table,
+                values,
+                CancellationToken.None);
+            string combined = string.Join(
+                "\n",
+                projected.Select(value => value?.ToString() ?? string.Empty));
+
+            Assert.DoesNotContain(CookieSecret, combined, StringComparison.Ordinal);
+            Assert.DoesNotContain(HeaderSecret, combined, StringComparison.Ordinal);
+            Assert.DoesNotContain(TargetSecret, combined, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.0.2.44", combined, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.0.2.45", combined, StringComparison.Ordinal);
+            Assert.DoesNotContain("192.0.2.46", combined, StringComparison.Ordinal);
+            Assert.Equal(
+                string.Empty,
+                projected[Array.IndexOf(
+                    names,
+                    WebProxyCaptureSchema.BreakpointOriginalRequestBody)]);
+            Assert.Null(
+                projected[Array.IndexOf(
+                    names,
+                    WebProxyCaptureSchema.BreakpointOriginalResponseTrailers)]);
+
+            JsonElement direct = new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(evidence),
+                    "xmat_get_data_details");
+            Assert.DoesNotContain(CookieSecret, direct.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(HeaderSecret, direct.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(TargetSecret, direct.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain("192.0.2.44", direct.GetRawText(), StringComparison.Ordinal);
+
+            JsonElement detail = new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(new
+                    {
+                        columns = new[]
+                        {
+                            new { name = "field" },
+                            new { name = "value" },
+                        },
+                        rows = evidence.Select(item => new
+                        {
+                            cells = new[]
+                            {
+                                new
+                                {
+                                    kind = "Text",
+                                    value = (object)item.Key,
+                                    byteLength = item.Key.Length,
+                                    isTruncated = false,
+                                },
+                                new
+                                {
+                                    kind = "Text",
+                                    value = item.Value,
+                                    byteLength = item.Value
+                                        .ToString()
+                                        .Length,
+                                    isTruncated = false,
+                                },
+                            },
+                        }),
+                    }),
+                    "xmat_get_data_details");
+            Assert.DoesNotContain(CookieSecret, detail.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(HeaderSecret, detail.GetRawText(), StringComparison.Ordinal);
+            Assert.DoesNotContain(TargetSecret, detail.GetRawText(), StringComparison.Ordinal);
+
+            var invalid = new Dictionary<string, object>
+            {
+                [WebProxyCaptureSchema.BreakpointEditStage] = "pause stage",
+                [WebProxyCaptureSchema.BreakpointEditActor] = "operator notes",
+                [WebProxyCaptureSchema.BreakpointEditProvenance] = "configured route",
+                [WebProxyCaptureSchema.BreakpointOriginalRequestMethod] = "GET /",
+                [WebProxyCaptureSchema.BreakpointOriginalResponseStatus] = "success",
+            };
+            string[] invalidNames =
+            [
+                WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_RequestBody,
+                WebServiceCaptureMethod.FieldKey_ResponseBody,
+                .. invalid.Keys,
+            ];
+            var invalidTable = new QueryTable(
+                WebServiceCaptureMethod.TableName,
+                "table",
+                invalidNames.Select((name, index) =>
+                    new QuerySchemaColumn(
+                        index,
+                        name,
+                        "TEXT",
+                        true,
+                        false,
+                        false)).ToArray());
+            object[] invalidValues =
+            [
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\n\r\n",
+                string.Empty,
+                string.Empty,
+                .. invalid.Values,
+            ];
+            object[] invalidProjected = new AgentCaptureProjection(
+                policy,
+                1024 * 1024).Project(
+                    invalidTable,
+                    invalidValues,
+                    CancellationToken.None);
+            foreach (string name in invalid.Keys)
+            {
+                Assert.Null(
+                    invalidProjected[Array.IndexOf(invalidNames, name)]);
+            }
+
+            JsonElement invalidDirect = new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(invalid),
+                    "xmat_get_data_details");
+            foreach (string name in invalid.Keys)
+            {
+                Assert.Equal(
+                    JsonValueKind.Null,
+                    invalidDirect.GetProperty(name).ValueKind);
+            }
+
+            var nonString = invalid.Keys.ToDictionary(
+                name => name,
+                _ => (object)17);
+            object[] nonStringValues =
+            [
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\n\r\n",
+                string.Empty,
+                string.Empty,
+                .. nonString.Values,
+            ];
+            object[] nonStringProjected = new AgentCaptureProjection(
+                policy,
+                1024 * 1024).Project(
+                    invalidTable,
+                    nonStringValues,
+                    CancellationToken.None);
+            foreach (string name in nonString.Keys)
+            {
+                Assert.Null(
+                    nonStringProjected[Array.IndexOf(invalidNames, name)]);
+            }
+
+            JsonElement nonStringDirect = new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(nonString),
+                    "xmat_get_data_details");
+            foreach (string name in nonString.Keys)
+            {
+                Assert.Equal(
+                    JsonValueKind.Null,
+                    nonStringDirect.GetProperty(name).ValueKind);
+            }
+        }
+
+        [Fact]
+        public async Task EmptyBreakpointEvidenceStaysAbsentOnEveryProjectionPath()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "empty-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            AgentDataPolicy policy = runtime.DataPolicy;
+            Dictionary<string, object> evidence = EmptyBreakpointEvidence();
+
+            EvidenceProjectionResult sql = ProjectEvidence(policy, evidence);
+            Assert.All(
+                sql.Values,
+                value => Assert.Equal(string.Empty, value.Value));
+            Assert.Equal((0L, 0L), (sql.Redacted, sql.Omitted));
+            foreach (string name in evidence.Keys)
+            {
+                Assert.True(
+                    policy.TryProjectBreakpointEvidence(
+                        name,
+                        string.Empty,
+                        CancellationToken.None,
+                        out string projected,
+                        out bool omitted));
+                Assert.Equal(string.Empty, projected);
+                Assert.False(omitted);
+            }
+
+            JsonElement direct = ProjectDirect(policy, evidence);
+            Assert.All(
+                evidence.Keys,
+                name => Assert.Equal(
+                    string.Empty,
+                    direct.GetProperty(name).GetString()));
+            AssertCounts(direct, redacted: 0, omitted: 0);
+
+            JsonElement detail = ProjectDetail(policy, evidence);
+            Assert.All(
+                detail.GetProperty("rows").EnumerateArray(),
+                row => Assert.Equal(
+                    string.Empty,
+                    row.GetProperty("cells")[1]
+                        .GetProperty("value")
+                        .GetString()));
+            AssertCounts(detail, redacted: 0, omitted: 0);
+
+            using var database = new SqLtDatabase();
+            database.Initialize();
+            IDataTable table = database.CreateTable(
+                WebServiceCaptureMethod.TableName,
+                WebProxyCaptureSchema.CreateFields());
+            Dictionary<string, object> stored =
+                WebProxyCaptureSchema.Fields.ToDictionary(
+                    field => field.Name,
+                    field => field.ValueType == typeof(long)
+                        ? (object)0L
+                        : string.Empty);
+            stored[WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders] =
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n";
+            stored[WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders] =
+                "HTTP/1.1 200 OK\r\n\r\n";
+            stored[WebServiceCaptureMethod.FieldKey_RequestMethod] = "GET";
+            table.AddRow(
+                WebProxyCaptureSchema.Fields
+                    .Select(field => stored[field.Name])
+                    .ToArray());
+            var projection = new AgentCaptureProjection(
+                policy,
+                2 * 1024 * 1024);
+            await using IQuerySession complete =
+                await database.CreateQuerySessionAsync();
+            await using IQuerySession redacted =
+                await database.CreateQuerySessionAsync(projection);
+            string columns = string.Join(
+                ",",
+                evidence.Keys.Select(name => $"\"{name}\""));
+            const string Filter = " WHERE BreakpointEditStage = ''";
+            await using IQueryResult completeRow =
+                await complete.ExecuteAsync(
+                    $"SELECT {columns} FROM WebProxyConnections",
+                    QueryOptions());
+            await using IQueryResult redactedRow =
+                await redacted.ExecuteAsync(
+                    $"SELECT {columns} FROM WebProxyConnections",
+                    QueryOptions());
+            QueryPage completePage =
+                await completeRow.ReadPageAsync(0, 1, 64 * 1024);
+            QueryPage redactedPage =
+                await redactedRow.ReadPageAsync(0, 1, 64 * 1024);
+            Assert.Equal(
+                completePage.Rows[0].Cells.Select(cell => cell.Value),
+                redactedPage.Rows[0].Cells.Select(cell => cell.Value));
+            await using IQueryResult completeFiltered =
+                await complete.ExecuteAsync(
+                    "SELECT count(*) FROM WebProxyConnections" + Filter,
+                    QueryOptions());
+            await using IQueryResult redactedFiltered =
+                await redacted.ExecuteAsync(
+                    "SELECT count(*) FROM WebProxyConnections" + Filter,
+                    QueryOptions());
+            long completeCount = (long)(await completeFiltered.ReadPageAsync(
+                0,
+                1,
+                64 * 1024)).Rows[0].Cells[0].Value;
+            long redactedCount = (long)(await redactedFiltered.ReadPageAsync(
+                0,
+                1,
+                64 * 1024)).Rows[0].Cells[0].Value;
+            Assert.Equal(1L, completeCount);
+            Assert.Equal(completeCount, redactedCount);
+            Assert.Equal((0L, 0L), (
+                projection.RedactedValues,
+                projection.OmittedValues));
+        }
+
+        [Fact]
+        public async Task ResponseEvidenceWithoutAStatusFailsClosed()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "status-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            AgentDataPolicy policy = runtime.DataPolicy;
+            const string Secret = "missing-status-secret-947";
+            Dictionary<string, object> evidence = EmptyBreakpointEvidence();
+            evidence[WebProxyCaptureSchema.BreakpointEditStage] =
+                "OriginResponse";
+            evidence[WebProxyCaptureSchema.BreakpointEditActor] =
+                "Desktop";
+            evidence[WebProxyCaptureSchema.BreakpointEditProvenance] =
+                "direct";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestMethod] =
+                "GET";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                "https://example.test/items";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalResponseHeaders] =
+                $"Set-Cookie: sid={Secret}\r\n";
+
+            EvidenceProjectionResult sql = ProjectEvidence(policy, evidence);
+            Assert.DoesNotContain(
+                Secret,
+                string.Join("\n", sql.Values.Values),
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Secret,
+                ProjectDirect(policy, evidence).GetRawText(),
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                Secret,
+                ProjectDetail(policy, evidence).GetRawText(),
+                StringComparison.Ordinal);
+        }
+
+        [Fact]
+        public async Task EditedBreakpointEvidenceCountsEachProjectionOnce()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "counts-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            AgentDataPolicy policy = runtime.DataPolicy;
+            Dictionary<string, object> evidence = EmptyBreakpointEvidence();
+            evidence[WebProxyCaptureSchema.BreakpointEditStage] = "Request";
+            evidence[WebProxyCaptureSchema.BreakpointEditActor] = "Desktop";
+            evidence[WebProxyCaptureSchema.BreakpointEditProvenance] =
+                "not-forwarded";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestMethod] =
+                "GET";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                "https://example.test/items?access_token=count-secret-318";
+
+            EvidenceProjectionResult sql = ProjectEvidence(policy, evidence);
+            Assert.Equal((1L, 0L), (sql.Redacted, sql.Omitted));
+            AssertCounts(
+                ProjectDirect(policy, evidence),
+                redacted: 1,
+                omitted: 0);
+            AssertCounts(
+                ProjectDetail(policy, evidence),
+                redacted: 1,
+                omitted: 0);
+        }
+
+        [Theory]
+        [InlineData("invalid")]
+        [InlineData("encoded-length")]
+        [InlineData("decoded-length")]
+        public async Task UnreadableBreakpointBodyKeepsSanitizedHeads(
+            string scenario)
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "body-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            const string TargetSecret = "body-target-secret-719";
+            const string HeaderSecret = "body-header-secret-284";
+            int maximumEncoded = checked((int)(
+                (SazSanitizer.MaximumBodyBytes + 2L) / 3 * 4));
+            string body = scenario switch
+            {
+                "encoded-length" =>
+                    new string('A', maximumEncoded + 4),
+                "decoded-length" =>
+                    new string('A', maximumEncoded),
+                _ => "not-valid-base64%%%",
+            };
+            Dictionary<string, object> evidence =
+                EmptyBreakpointEvidence();
+            evidence[WebProxyCaptureSchema.BreakpointEditStage] = "Request";
+            evidence[WebProxyCaptureSchema.BreakpointEditActor] = "Desktop";
+            evidence[WebProxyCaptureSchema.BreakpointEditProvenance] =
+                "not-forwarded";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestMethod] =
+                "GET";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                $"https://example.test/items?access_token={TargetSecret}";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestHeaders] =
+                $"Authorization: Bearer {HeaderSecret}\r\n" +
+                (scenario == "decoded-length"
+                    ? "Transfer-Encoding: chunked\r\n"
+                    : string.Empty);
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestBody] =
+                body;
+
+            EvidenceProjectionResult projected =
+                ProjectEvidence(runtime.DataPolicy, evidence);
+            string target = (string)projected.Values[
+                WebProxyCaptureSchema.BreakpointOriginalRequestTarget];
+            string headers = (string)projected.Values[
+                WebProxyCaptureSchema.BreakpointOriginalRequestHeaders];
+            Assert.NotNull(target);
+            Assert.NotNull(headers);
+            Assert.StartsWith(
+                "https://example.test/items",
+                target,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                TargetSecret,
+                target,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                HeaderSecret,
+                headers,
+                StringComparison.Ordinal);
+            Assert.Equal(
+                string.Empty,
+                projected.Values[
+                    WebProxyCaptureSchema
+                        .BreakpointOriginalRequestBody]);
+            Assert.Equal(1L, projected.Omitted);
+        }
+
+        [Fact]
+        public async Task UnreadableResponseEvidenceBodyKeepsSanitizedHeaders()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "response-body-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            const string Secret = "response-body-secret-591";
+            Dictionary<string, object> evidence =
+                EmptyBreakpointEvidence();
+            evidence[WebProxyCaptureSchema.BreakpointEditStage] =
+                "OriginResponse";
+            evidence[WebProxyCaptureSchema.BreakpointEditActor] =
+                "Desktop";
+            evidence[WebProxyCaptureSchema.BreakpointEditProvenance] =
+                "direct";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestMethod] =
+                "GET";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalRequestTarget] =
+                "https://example.test/items";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalResponseStatus] =
+                "200";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalResponseHeaders] =
+                $"Set-Cookie: sid={Secret}\r\n";
+            evidence[WebProxyCaptureSchema.BreakpointOriginalResponseBody] =
+                "not-valid-base64%%%";
+
+            EvidenceProjectionResult projected =
+                ProjectEvidence(runtime.DataPolicy, evidence);
+            string headers = (string)projected.Values[
+                WebProxyCaptureSchema
+                    .BreakpointOriginalResponseHeaders];
+            Assert.NotNull(headers);
+            Assert.DoesNotContain(
+                Secret,
+                headers,
+                StringComparison.Ordinal);
+            Assert.Equal(
+                string.Empty,
+                projected.Values[
+                    WebProxyCaptureSchema
+                        .BreakpointOriginalResponseBody]);
+            Assert.Equal(1L, projected.Omitted);
+        }
+
+        [Fact]
+        public async Task FutureBreakpointEvidenceFieldsFailClosed()
+        {
+            await using var runtime = new AgentRuntime();
+            Assert.All(
+                AgentDataPolicy.BreakpointEvidenceNames,
+                name => Assert.NotEqual(
+                    BreakpointEvidenceKind.Unknown,
+                    AgentDataPolicy.ClassifyBreakpointEvidence(name)));
+            AgentDataPolicy.ProjectBreakpointEvidenceValue(
+                BreakpointEvidenceKind.Unknown,
+                "private future value",
+                out string projected,
+                out bool omitted);
+            Assert.Null(projected);
+            Assert.True(omitted);
+            const string Future = "BreakpointFutureEvidence";
+            BreakpointEvidenceProjection grouped =
+                runtime.DataPolicy.ProjectBreakpointEvidence(
+                    new Dictionary<string, object>
+                    {
+                        [Future] = "private future value",
+                    },
+                    CancellationToken.None);
+            Assert.Null(grouped.Values[Future]);
+            Assert.Equal(1L, grouped.Omitted);
+            HashSet<string> schema = WebProxyCaptureSchema.Fields
+                .Select(field => field.Name)
+                .Where(name => name.StartsWith(
+                    "Breakpoint",
+                    StringComparison.Ordinal))
+                .ToHashSet(StringComparer.Ordinal);
+            HashSet<string> classified =
+                AgentDataPolicy.BreakpointEvidenceNames.ToHashSet(
+                    StringComparer.Ordinal);
+            Assert.True(schema.SetEquals(classified));
+        }
+
+        [Fact]
+        public async Task CraftedBreakpointDetailRowsAreNotTrustedAsProjected()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "crafted-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            const string FirstSecret = "crafted-detail-secret-625";
+            const string SecondSecret = "crafted-detail-secret-846";
+            const string ThirdSecret = "crafted-detail-secret-173";
+            const string ExtraSecret = "crafted-detail-extra-904";
+            JsonElement input = JsonSerializer.SerializeToElement(new
+            {
+                columns = new[]
+                {
+                    new { name = "field" },
+                    new { name = "value" },
+                },
+                rows = new object[]
+                {
+                    new
+                    {
+                        ordinal = 1L,
+                        debug = $"Authorization: Bearer {ExtraSecret}",
+                        cells = new object[]
+                        {
+                            new
+                            {
+                                kind = "Text",
+                                value =
+                                    WebProxyCaptureSchema
+                                        .BreakpointEditStage,
+                                debug = ExtraSecret,
+                            },
+                            new
+                            {
+                                kind = "Text",
+                                value = "Request",
+                                debug = ExtraSecret,
+                            },
+                        },
+                    },
+                    new
+                    {
+                        ordinal = 2L,
+                        cells = new object[]
+                        {
+                            new
+                            {
+                                kind = "Text",
+                                value =
+                                    WebProxyCaptureSchema
+                                        .BreakpointOriginalRequestHeaders,
+                            },
+                            $"Authorization: Bearer {FirstSecret}",
+                        },
+                    },
+                    new
+                    {
+                        ordinal = 3L,
+                        cells = new object[]
+                        {
+                            new
+                            {
+                                kind = "Text",
+                                value =
+                                    WebProxyCaptureSchema
+                                        .BreakpointEffectiveRequestHeaders,
+                            },
+                            new
+                            {
+                                kind = "Text",
+                                value =
+                                    $"Cookie: sid={SecondSecret}",
+                            },
+                            new
+                            {
+                                kind = "Text",
+                                value = "extra",
+                            },
+                        },
+                    },
+                    new
+                    {
+                        ordinal = 4L,
+                        cells = new object[]
+                        {
+                            WebProxyCaptureSchema
+                                .BreakpointOriginalRequestTarget,
+                            new
+                            {
+                                kind = "Text",
+                                value =
+                                    $"https://example.test/?token={ThirdSecret}",
+                            },
+                        },
+                    },
+                },
+            });
+
+            JsonElement projected = new AgentResponseProjection(
+                runtime.DataPolicy,
+                CancellationToken.None).Project(
+                    input,
+                    "xmat_get_data_details");
+
+            Assert.DoesNotContain(
+                FirstSecret,
+                projected.GetRawText(),
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                SecondSecret,
+                projected.GetRawText(),
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                ThirdSecret,
+                projected.GetRawText(),
+                StringComparison.Ordinal);
+            Assert.DoesNotContain(
+                ExtraSecret,
+                projected.GetRawText(),
+                StringComparison.Ordinal);
+            JsonElement safeRow = projected.GetProperty("rows")[0];
+            Assert.Equal(1L, safeRow.GetProperty("ordinal").GetInt64());
+            Assert.False(safeRow.TryGetProperty("debug", out _));
+            Assert.False(
+                safeRow.GetProperty("cells")[0]
+                    .TryGetProperty("debug", out _));
+            Assert.False(
+                safeRow.GetProperty("cells")[1]
+                    .TryGetProperty("debug", out _));
+            foreach (int index in new[] { 1, 2, 3 })
+            {
+                JsonElement cells =
+                    projected.GetProperty("rows")[index]
+                        .GetProperty("cells");
+                Assert.Equal(2, cells.GetArrayLength());
+                Assert.Equal(
+                    "Null",
+                    cells[1].GetProperty("kind").GetString());
+                Assert.Equal(
+                    JsonValueKind.Null,
+                    cells[1].GetProperty("value").ValueKind);
+                Assert.Equal(
+                    0,
+                    cells[1].GetProperty("byteLength").GetInt32());
+                Assert.False(
+                    cells[1].GetProperty("isTruncated").GetBoolean());
+            }
+            Assert.Equal(
+                WebProxyCaptureSchema.BreakpointOriginalRequestTarget,
+                projected.GetProperty("rows")[3]
+                    .GetProperty("cells")[0]
+                    .GetProperty("value")
+                    .GetString());
+            Assert.Equal(
+                3L,
+                projected.GetProperty("dataSharing")
+                    .GetProperty("omittedValues")
+                    .GetInt64());
+        }
+
+        [Fact]
+        public async Task OrdinaryDetailRowsStayRedactedBesideEvidenceRows()
+        {
+            using var directory = new CliTestDirectory();
+            await using var settings = new AgentAccessPolicyService(
+                new(Path.Join(directory.Root, "mixed-detail-policy.json")));
+            await using var runtime = new AgentRuntime(settings);
+            await EnableRedactionAsync(settings, runtime);
+            const string Secret = "ordinary-detail-secret-428";
+            string original = $"Authorization: Bearer {Secret}";
+
+            JsonElement withEvidence = Project(includeEvidence: true);
+            JsonElement withoutEvidence = Project(includeEvidence: false);
+            string projected = withEvidence.GetProperty("rows")[1]
+                .GetProperty("cells")[1]
+                .GetProperty("value")
+                .GetString();
+            string baseline = withoutEvidence.GetProperty("rows")[0]
+                .GetProperty("cells")[1]
+                .GetProperty("value")
+                .GetString();
+
+            Assert.DoesNotContain(
+                Secret,
+                projected,
+                StringComparison.Ordinal);
+            Assert.NotEqual(original, projected);
+            Assert.Equal(baseline, projected);
+
+            JsonElement Project(bool includeEvidence)
+            {
+                object ordinary = Row(
+                    2,
+                    "RequestLineAndHeaders",
+                    original);
+                object[] rows = includeEvidence
+                    ? new object[]
+                    {
+                        Row(
+                            1,
+                            WebProxyCaptureSchema.BreakpointEditStage,
+                            "Request"),
+                        ordinary,
+                    }
+                    : new object[] { ordinary };
+                JsonElement input = JsonSerializer.SerializeToElement(new
+                {
+                    columns = new[]
+                    {
+                        new { name = "field" },
+                        new { name = "value" },
+                    },
+                    rows,
+                });
+                return new AgentResponseProjection(
+                    runtime.DataPolicy,
+                    CancellationToken.None).Project(
+                        input,
+                        "xmat_get_data_details");
+            }
+
+            static object Row(
+                long ordinal,
+                string name,
+                string value) =>
+                new
+                {
+                    ordinal,
+                    cells = new[]
+                    {
+                        new
+                        {
+                            kind = "Text",
+                            value = name,
+                            byteLength =
+                                Encoding.UTF8.GetByteCount(name),
+                            isTruncated = false,
+                        },
+                        new
+                        {
+                            kind = "Text",
+                            value,
+                            byteLength =
+                                Encoding.UTF8.GetByteCount(value),
+                            isTruncated = false,
+                        },
+                    },
+                };
         }
 
         // Redaction keeps an exact XMAT-recorded hop value, a null and an empty one; any other value could be anything, so
@@ -536,6 +1377,149 @@ namespace XMAT.Tests
             Assert.Equal("OriginResponse", pause.GetProperty("stage").GetString());
             Assert.Equal("Unknown", pause.GetProperty("egress").GetString());
         }
+
+        private static Dictionary<string, object> EmptyBreakpointEvidence() =>
+            WebProxyCaptureSchema.Fields
+                .Select(field => field.Name)
+                .Where(AgentDataPolicy.IsBreakpointEvidenceField)
+                .ToDictionary(
+                    name => name,
+                    _ => (object)string.Empty,
+                    StringComparer.OrdinalIgnoreCase);
+
+        private static EvidenceProjectionResult ProjectEvidence(
+            AgentDataPolicy policy,
+            IReadOnlyDictionary<string, object> evidence)
+        {
+            string[] names =
+            [
+                WebServiceCaptureMethod.FieldKey_RequestLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_ResponseLineAndHeaders,
+                WebServiceCaptureMethod.FieldKey_RequestBody,
+                WebServiceCaptureMethod.FieldKey_ResponseBody,
+                WebServiceCaptureMethod.FieldKey_RequestMethod,
+                .. evidence.Keys,
+            ];
+            var table = new QueryTable(
+                WebServiceCaptureMethod.TableName,
+                "table",
+                names.Select((name, index) =>
+                    new QuerySchemaColumn(
+                        index,
+                        name,
+                        "TEXT",
+                        true,
+                        false,
+                        false)).ToArray());
+            object[] values =
+            [
+                "GET / HTTP/1.1\r\nHost: example.test\r\n\r\n",
+                "HTTP/1.1 200 OK\r\n\r\n",
+                string.Empty,
+                string.Empty,
+                "GET",
+                .. evidence.Values,
+            ];
+            var projection = new AgentCaptureProjection(
+                policy,
+                2 * 1024 * 1024);
+            object[] projected = projection.Project(
+                table,
+                values,
+                CancellationToken.None);
+            IReadOnlyDictionary<string, object> projectedEvidence =
+                evidence.Keys.ToDictionary(
+                    name => name,
+                    name => projected[Array.IndexOf(names, name)],
+                    StringComparer.OrdinalIgnoreCase);
+            return new(
+                projectedEvidence,
+                projection.RedactedValues,
+                projection.OmittedValues);
+        }
+
+        private static JsonElement ProjectDirect(
+            AgentDataPolicy policy,
+            IReadOnlyDictionary<string, object> evidence) =>
+            new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(evidence),
+                    "xmat_get_data_details");
+
+        private static JsonElement ProjectDetail(
+            AgentDataPolicy policy,
+            IReadOnlyDictionary<string, object> evidence) =>
+            new AgentResponseProjection(
+                policy,
+                CancellationToken.None).Project(
+                    JsonSerializer.SerializeToElement(new
+                    {
+                        columns = new[]
+                        {
+                            new { name = "field" },
+                            new { name = "value" },
+                        },
+                        rows = evidence.Select(item => new
+                        {
+                            cells = new[]
+                            {
+                                new
+                                {
+                                    kind = "Text",
+                                    value = (object)item.Key,
+                                    byteLength = item.Key.Length,
+                                    isTruncated = false,
+                                },
+                                new
+                                {
+                                    kind = "Text",
+                                    value = item.Value,
+                                    byteLength = item.Value == null
+                                        ? 0
+                                        : item.Value.ToString().Length,
+                                    isTruncated = false,
+                                },
+                            },
+                        }),
+                    }),
+                    "xmat_get_data_details");
+
+        private static void AssertCounts(
+            JsonElement value,
+            long redacted,
+            long omitted)
+        {
+            JsonElement sharing = value.GetProperty("dataSharing");
+            Assert.Equal(
+                redacted,
+                sharing.GetProperty("redactedValues").GetInt64());
+            Assert.Equal(
+                omitted,
+                sharing.GetProperty("omittedValues").GetInt64());
+        }
+
+        private static QueryExecutionOptions QueryOptions() =>
+            new(TimeSpan.FromSeconds(10), 2 * 1024 * 1024);
+
+        private static async Task EnableRedactionAsync(
+            AgentAccessPolicyService settings,
+            AgentRuntime runtime)
+        {
+            await settings.SaveAsync(
+                settings.Current.Settings with
+                {
+                    Enabled = true,
+                    DataSharing = AgentDataSharing.Redacted,
+                },
+                settings.Current.Settings.Revision);
+            await runtime.ApplyPolicyAsync();
+        }
+
+        private sealed record EvidenceProjectionResult(
+            IReadOnlyDictionary<string, object> Values,
+            long Redacted,
+            long Omitted);
 
         private static AgentPermission Summary(Guid source) => new(AgentCapability.SummaryRead, AgentScope.Source(source));
         private static AgentPermission Raw(Guid source) => new(AgentCapability.RawDataRead, AgentScope.Source(source));

@@ -4,14 +4,17 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Immutable;
 using System.Globalization;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Sockets;
 using System.Threading;
 using System.Threading.Tasks;
 using XMAT.DataAbstractionLayer;
 using XMAT.Operations.Captures;
+using XMAT.Operations.Replay;
 
 namespace XMAT.WebServiceCapture.Proxy
 {
@@ -36,7 +39,10 @@ namespace XMAT.WebServiceCapture.Proxy
     internal sealed record BreakpointPause(
         Guid Id, int RequestNumber, int BodyBytes, BreakpointStage Stage, EgressProvenance Provenance,
         string Method, CaptureRowKey Row, long Started,
-        Task<BreakpointWaitStatus> Ended);
+        Task<BreakpointWaitStatus> Ended)
+    {
+        internal long Revision { get; init; } = 1;
+    }
 
     // Observer expiry uses the coordinator clock and rounds up to whole seconds.
     internal readonly record struct BreakpointPauseSummary(
@@ -99,12 +105,25 @@ namespace XMAT.WebServiceCapture.Proxy
         internal const long MaximumRetainedBytes = 32L * 1024 * 1024;
         internal static readonly TimeSpan MaximumPauseDuration = TimeSpan.FromSeconds(30);
 
-        private sealed class Entry(BreakpointPause pause, long sequence,
-            TaskCompletionSource<BreakpointWaitStatus> ended, CancellationToken cancellation)
+        private sealed class Entry(
+            BreakpointPause pause,
+            long sequence,
+            TaskCompletionSource<BreakpointWaitStatus> ended,
+            ClientRequest request,
+            ServerResponse response,
+            Uri target,
+            long retainedBytes,
+            bool requestBeforeAutoResponder,
+            CancellationToken cancellation)
         {
             internal BreakpointPause Pause { get; } = pause;
             internal long Sequence { get; } = sequence;
             internal CancellationToken Cancellation { get; } = cancellation;
+            internal ClientRequest Request { get; } = request;
+            internal ServerResponse Response { get; } = response;
+            internal Uri Target { get; } = target;
+            internal long RetainedBytes { get; } = retainedBytes;
+            internal bool RequestBeforeAutoResponder { get; } = requestBeforeAutoResponder;
             internal TaskCompletionSource<BreakpointWaitStatus> Decision { get; } =
                 new(TaskCreationOptions.RunContinuationsAsynchronously);
             internal TaskCompletionSource<BreakpointWaitStatus> Ended { get; } = ended;
@@ -307,13 +326,21 @@ namespace XMAT.WebServiceCapture.Proxy
             EgressProvenance provenance,
             CancellationToken cancellation)
         {
-            long charge = MessageCharge(request) + 2L * (Length(request.Method) + Length(request.Path) +
+            long originalCharge = MessageCharge(request) + 2L * (Length(request.Method) + Length(request.Path) +
                 Length(request.Host) + Length(request.Scheme) + Length(uri.OriginalString) + Length(uri.AbsoluteUri));
             if (response != null)
-                charge += MessageCharge(response) + HeaderCharge(response.Trailers) +
+                originalCharge += MessageCharge(response) + HeaderCharge(response.Trailers) +
                     2L * (Length(response.Status) + Length(response.StatusDescription));
-            return WaitAsync(request.RequestNumber, BodyLength(request, response), request.Method,
-                request.RowKey, charge, stage, provenance, cancellation);
+            long retainedBytes = originalCharge;
+            return WaitAsync(
+                request,
+                response,
+                uri,
+                retainedBytes,
+                stage,
+                provenance,
+                _plan.RequestBeforeAutoResponder,
+                cancellation);
 
             static long Length(string text) => text?.Length ?? 0;
             static long MessageCharge(BaseRequestResponse message) =>
@@ -335,17 +362,276 @@ namespace XMAT.WebServiceCapture.Proxy
         private static int BodyLength(ClientRequest request, ServerResponse response) =>
             response != null ? response.BodyBytes?.Length ?? 0 : request.BodyBytes?.Length ?? 0;
 
+        private static BreakpointMessageSnapshot SnapshotRequest(ClientRequest request, Uri target) =>
+            new(
+                request.Version,
+                request.Method,
+                ReplayDestination.AbsoluteUriKeepingZone(target),
+                null,
+                null,
+                SnapshotHeaders(request.Headers, request.ContentHeaders),
+                ImmutableArray<BreakpointHeaderValue>.Empty,
+                ImmutableArray.CreateRange(request.BodyBytes ?? Array.Empty<byte>()));
+
+        private static BreakpointMessageSnapshot SnapshotResponse(ServerResponse response) =>
+            response == null
+                ? null
+                : new(
+                    response.Version,
+                    null,
+                    null,
+                    int.TryParse(
+                        response.Status,
+                        NumberStyles.None,
+                        CultureInfo.InvariantCulture,
+                        out int status)
+                            ? status
+                            : null,
+                    response.StatusDescription,
+                    SnapshotHeaders(response.Headers, response.ContentHeaders),
+                    SnapshotHeaders(response.Trailers),
+                    ImmutableArray.CreateRange(response.BodyBytes ?? Array.Empty<byte>()));
+
+        private static ImmutableArray<BreakpointHeaderValue> SnapshotHeaders(
+            params HeaderCollection[] collections)
+        {
+            var headers = ImmutableArray.CreateBuilder<BreakpointHeaderValue>();
+            foreach (HeaderCollection collection in collections)
+            {
+                foreach (KeyValuePair<string, IEnumerable<string>> header in collection)
+                {
+                    headers.Add(new(
+                        header.Key,
+                        ImmutableArray.CreateRange(header.Value)));
+                }
+            }
+            return headers.ToImmutable();
+        }
+
         private static EgressProvenance LegacyProvenance(BreakpointStage stage) =>
             stage == BreakpointStage.OriginResponse ? EgressProvenance.Unknown : EgressProvenance.NotForwarded;
 
+        internal BreakpointEditDecisionStatus GetEditContext(
+            Guid pauseId,
+            long revision,
+            BreakpointPauseIdentity identity,
+            out BreakpointEditContext context)
+        {
+            lock (_gate)
+            {
+                BreakpointEditDecisionStatus status = FindPending(pauseId, revision, out Entry entry);
+                if (status != BreakpointEditDecisionStatus.Accepted)
+                {
+                    context = null;
+                    return status;
+                }
+                context = new(
+                    Original(entry, identity),
+                    _plan,
+                    entry.RequestBeforeAutoResponder,
+                    entry.Request.BreakpointEditEvidence?.Original.Request.Method ??
+                        entry.Request.Method,
+                    IsScopedDestination(entry),
+                    entry.Request.TransportEditValidator,
+                    entry.Request.CaptureEditValidator);
+                return BreakpointEditDecisionStatus.Accepted;
+            }
+        }
+
+        internal BreakpointEditCommit CommitEdit(
+            Guid pauseId,
+            long revision,
+            BreakpointPauseIdentity identity,
+            BreakpointEditCandidate candidate)
+        {
+            lock (_gate)
+            {
+                BreakpointEditDecisionStatus status = FindPending(pauseId, revision, out Entry entry);
+                if (status != BreakpointEditDecisionStatus.Accepted)
+                {
+                    return new(status, null, null, null, null);
+                }
+                if (!BreakpointEditBudget.Fits(
+                        _reserved,
+                        entry.RetainedBytes,
+                        candidate.ReplacementBytes,
+                        candidate.TemporaryBytes) ||
+                    !BreakpointEditBudget.FitsWithin(
+                        _byteLimit,
+                        _reserved,
+                        entry.RetainedBytes,
+                        candidate.ReplacementBytes,
+                        candidate.TemporaryBytes))
+                {
+                    return new(BreakpointEditDecisionStatus.BudgetExceeded, null, null, null, null);
+                }
+
+                BreakpointEditEvidence committedEvidence = MergeEditEvidence(
+                    entry.Request.BreakpointEditEvidence,
+                    candidate.Evidence);
+                if (candidate.Request != null)
+                {
+                    Apply(candidate.Request, entry.Request);
+                }
+                entry.Request.BreakpointEditEvidence = committedEvidence;
+                if (candidate.Response != null)
+                {
+                    Apply(candidate.Response, entry.Response);
+                }
+                if (!entry.Decision.TrySetResult(BreakpointWaitStatus.Resumed))
+                {
+                    return new(BreakpointEditDecisionStatus.NotPending, null, null, null, null);
+                }
+                Changed();
+                return new(
+                    BreakpointEditDecisionStatus.Accepted,
+                    candidate.Evidence.Original,
+                    candidate.Effective,
+                    committedEvidence,
+                    entry.Request.BreakpointEditCommitted == null
+                        ? null
+                        : () => entry.Request.BreakpointEditCommitted(committedEvidence));
+            }
+        }
+
+        private static BreakpointEditEvidence MergeEditEvidence(
+            BreakpointEditEvidence previous,
+            BreakpointEditEvidence current) =>
+            previous == null
+                ? current
+                : current with
+                {
+                    Original = current.Original with
+                    {
+                        Request = previous.Original.Request,
+                    },
+                };
+
+        private BreakpointEditDecisionStatus FindPending(Guid pauseId, long revision, out Entry entry)
+        {
+            if (!_accepting || _captureEnding.IsCancellationRequested)
+            {
+                entry = null;
+                return BreakpointEditDecisionStatus.RunEnded;
+            }
+            if (!_active.TryGetValue(pauseId, out entry))
+            {
+                return _active.Values.Any(IsPending)
+                    ? BreakpointEditDecisionStatus.StaleIdentity
+                    : BreakpointEditDecisionStatus.NotPending;
+            }
+            if (entry.Pause.Revision != revision)
+            {
+                return BreakpointEditDecisionStatus.StaleIdentity;
+            }
+            return IsPending(entry)
+                ? BreakpointEditDecisionStatus.Accepted
+                : BreakpointEditDecisionStatus.NotPending;
+        }
+
+        private BreakpointPauseSnapshot Original(
+            Entry entry,
+            BreakpointPauseIdentity identity)
+        {
+            BreakpointMessageSnapshot request =
+                SnapshotRequest(entry.Request, entry.Target);
+            BreakpointMessageSnapshot response =
+                SnapshotResponse(entry.Response);
+            return new(
+                identity,
+                entry.Pause.Stage,
+                entry.Pause.Provenance,
+                request,
+                response,
+                entry.RetainedBytes,
+                AvailableReplacementBytes(entry, response ?? request))
+            {
+                RequestDestinationScopedIpv6 =
+                    IsScopedDestination(entry),
+            };
+        }
+
+        private long AvailableReplacementBytes(
+            Entry entry,
+            BreakpointMessageSnapshot message)
+        {
+            long limit = Math.Min(_byteLimit, MaximumRetainedBytes);
+            long replacementOverhead = checked(
+                BreakpointEditBudget.Charge(message with
+                {
+                    Body = ImmutableArray<byte>.Empty,
+                }) +
+                512);
+            long retained = checked(
+                _reserved +
+                entry.RetainedBytes +
+                2 * replacementOverhead);
+            return retained >= limit
+                ? 0
+                : (limit - retained) / 2;
+        }
+
+        private static void Apply(ClientRequest source, ClientRequest target)
+        {
+            target.Version = source.Version;
+            target.Method = source.Method;
+            target.Scheme = source.Scheme;
+            target.Host = source.Host;
+            target.Port = source.Port;
+            target.Path = source.Path;
+            target.UnknownLengthBody = source.UnknownLengthBody;
+            target.Headers = Clone(source.Headers);
+            target.ContentHeaders = Clone(source.ContentHeaders);
+            target.BodyBytes = (byte[])source.BodyBytes.Clone();
+        }
+
+        private static bool IsScopedDestination(Entry entry)
+        {
+            if (entry.Target.HostNameType ==
+                    UriHostNameType.IPv6 &&
+                entry.Target.IdnHost.Contains('%'))
+            {
+                return true;
+            }
+            string host = entry.Request.Host;
+            if (string.IsNullOrEmpty(host))
+            {
+                return false;
+            }
+            return IPAddress.TryParse(
+                    host.Trim('[', ']'),
+                    out IPAddress address) &&
+                address.AddressFamily == AddressFamily.InterNetworkV6 &&
+                (address.ScopeId != 0 || host.Contains('%'));
+        }
+
+        private static void Apply(ServerResponse source, ServerResponse target)
+        {
+            target.Version = source.Version;
+            target.Status = source.Status;
+            target.StatusDescription = source.StatusDescription;
+            target.Headers = Clone(source.Headers);
+            target.ContentHeaders = Clone(source.ContentHeaders);
+            target.Trailers.ReplaceWith(source.Trailers);
+            target.BodyBytes = (byte[])source.BodyBytes.Clone();
+            target.CaptureTruncatedAt = 0;
+        }
+
+        private static HeaderCollection Clone(HeaderCollection source)
+        {
+            var copy = new HeaderCollection();
+            copy.ReplaceWith(source);
+            return copy;
+        }
+
         private async Task<BreakpointWaitStatus> WaitAsync(
-            int number,
-            int body,
-            string method,
-            CaptureRowKey row,
-            long charge,
+            ClientRequest request,
+            ServerResponse response,
+            Uri target,
+            long retainedBytes,
             BreakpointStage stage,
             EgressProvenance provenance,
+            bool requestBeforeAutoResponder,
             CancellationToken cancellation)
         {
             Entry entry;
@@ -356,21 +642,29 @@ namespace XMAT.WebServiceCapture.Proxy
                         ? BreakpointWaitStatus.Revoked
                         : BreakpointWaitStatus.Stopped;
                 if (cancellation.IsCancellationRequested) return BreakpointWaitStatus.Cancelled;
-                if (_active.Count >= _capacity || charge > _byteLimit - _reserved) return BreakpointWaitStatus.QueueFull;
+                if (_active.Count >= _capacity || retainedBytes > _byteLimit - _reserved)
+                    return BreakpointWaitStatus.QueueFull;
                 var ended = new TaskCompletionSource<BreakpointWaitStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
                 entry = new(new(
                     Guid.NewGuid(),
-                    number,
-                    body,
+                    request.RequestNumber,
+                    BodyLength(request, response),
                     stage,
                     provenance,
-                    method,
-                    row,
+                    request.Method,
+                    request.RowKey,
                     _clock.GetTimestamp(),
                     ended.Task),
-                    ++_admitted, ended, cancellation);
+                    ++_admitted,
+                    ended,
+                    request,
+                    response,
+                    target,
+                    retainedBytes,
+                    requestBeforeAutoResponder,
+                    cancellation);
                 _active.Add(entry.Pause.Id, entry);
-                _reserved += charge;
+                _reserved += retainedBytes;
                 Changed();
             }
             var status = BreakpointWaitStatus.Cancelled;
@@ -389,7 +683,7 @@ namespace XMAT.WebServiceCapture.Proxy
                 lock (_gate)
                 {
                     _active.Remove(entry.Pause.Id);
-                    _reserved -= charge;
+                    _reserved -= retainedBytes;
 
                     // Ended completes before the version moves, so removal and outcome are observed together.
                     entry.Ended.TrySetResult(status);

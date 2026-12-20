@@ -139,6 +139,14 @@ namespace XMAT.WebServiceCapture
             }
         }
 
+        internal BreakpointEditTarget PublishBreakpointCaptureIdentity(
+            BreakpointCaptureIdentity identity)
+        {
+            BreakpointRun run = _breakpointRun ??
+                throw new InvalidOperationException("No breakpoint run is armed.");
+            return run.Operator.PublishCaptureIdentity(identity);
+        }
+
         // Before proxy stop, one shared revocation closes admission and drains pauses.
         private Task RevokeBreakpointRunAsync() => _breakpointRun?.Revoke() ?? Task.CompletedTask;
 
@@ -217,7 +225,7 @@ namespace XMAT.WebServiceCapture
                 Queue = configuration.Plan != null
                     ? new BreakpointCoordinator(configuration.Plan)
                     : new BreakpointCoordinator(configuration.Target);
-                Operator = new BreakpointOperator(Queue);
+                Operator = new BreakpointOperator(Queue, Guid.NewGuid());
             }
 
             internal BreakpointCoordinator Queue { get; }

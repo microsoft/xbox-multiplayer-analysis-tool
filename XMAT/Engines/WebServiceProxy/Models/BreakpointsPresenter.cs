@@ -10,6 +10,7 @@ using System.Globalization;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using System.Threading;
+using System.Threading.Tasks;
 using XMAT.Operations;
 using XMAT.Operations.Captures;
 using XMAT.Operations.Matching;
@@ -77,6 +78,13 @@ namespace XMAT.WebServiceCapture.Models
         private BreakpointSettingsSnapshot _settings;
         private BreakpointConfiguration _committed;
         private long _rowsGeneration;
+
+        [TestSeam]
+        internal Func<
+            BreakpointEditDecisionRequest,
+            CancellationToken,
+            Task<OperationResult<BreakpointEditDecisionResult>>>
+            EditOperation { get; set; }
         private int _refreshPosted;
         private bool _running;
         private bool _transitioning;
@@ -622,6 +630,57 @@ namespace XMAT.WebServiceCapture.Models
             return text;
         }
 
+        internal async Task<string> EditReleaseAsync(
+            BreakpointPauseRow row,
+            BreakpointPatch patch,
+            BreakpointEditConsent consent,
+            CancellationToken cancellationToken)
+        {
+            ArgumentNullException.ThrowIfNull(row);
+            ArgumentNullException.ThrowIfNull(patch);
+            VerifyAccess();
+            BreakpointEditTarget target = row.Operator.EditTarget;
+            var request = new BreakpointEditDecisionRequest(
+                target,
+                target == null
+                    ? null
+                    : new(
+                        target.CaptureId,
+                        target.CaptureEpoch,
+                        row.Operator.RunId,
+                        row.Generation,
+                        row.PauseId,
+                        row.Revision),
+                patch,
+                consent,
+                BreakpointEditActor.Desktop);
+            OperationResult<BreakpointEditDecisionResult> result =
+                EditOperation == null
+                    ? await Task.Run(
+                        () => BreakpointEditDecisionOperation.Edit(
+                            request,
+                            cancellationToken),
+                        cancellationToken)
+                    : await EditOperation(
+                        request,
+                        cancellationToken);
+            VerifyAccess();
+            if (result.Value?.Status is BreakpointEditDecisionStatus.Accepted or
+                BreakpointEditDecisionStatus.NotPending)
+            {
+                _decided.Add(row.PauseId);
+            }
+            RefreshSafely();
+            return result.Succeeded
+                ? Text("BREAKPOINTS_EDIT_ACCEPTED", row.RequestNumber)
+                : Text(
+                    "BREAKPOINTS_EDIT_REFUSED",
+                    row.RequestNumber,
+                    result.Diagnostics.Count == 0
+                        ? result.Value?.Status.ToString()
+                        : result.Diagnostics[0].Message);
+        }
+
         internal string DecideAll(bool resume)
         {
             VerifyAccess();
@@ -1133,6 +1192,7 @@ namespace XMAT.WebServiceCapture.Models
         internal BreakpointPause Pause { get; }
         internal long Generation => Operator.Generation;
         internal Guid PauseId => Pause.Id;
+        internal long Revision => Pause.Revision;
         internal BreakpointStage Stage => Pause.Stage;
         internal CaptureRowKey Row => Pause.Row;
 

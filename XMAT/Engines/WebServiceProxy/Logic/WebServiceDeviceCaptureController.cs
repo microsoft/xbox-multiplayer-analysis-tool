@@ -2110,6 +2110,7 @@ namespace XMAT.WebServiceCapture
                 run = _breakpointRun = new BreakpointRun(breakpoints, RevokeAsync);
                 options.RequestBreakpoints = run.Queue;
                 options.BreakpointCaptureEnding = run.Ending.Token;
+                options.RunId = run.Operator.RunId;
             }
             try
             {
@@ -3336,6 +3337,15 @@ namespace XMAT.WebServiceCapture
                             requestEvent.ProcessContext,
                             requestEvent.Request
                                 .RequestNumber).Key;
+                    requestEvent.Request.CaptureEditValidator = edited =>
+                        IsRequestBlocked(edited)
+                            ? BreakpointEditDecisionStatus.TargetRefused
+                            : null;
+                    requestEvent.Request.BreakpointEditCommitted = evidence =>
+                        ApplyBreakpointEdit(
+                            requestEvent.ProcessContext,
+                            requestEvent.Request.RowKey,
+                            evidence);
                     return acceptRequest;
                 },
                 requestCancellation);
@@ -3508,6 +3518,46 @@ namespace XMAT.WebServiceCapture
             }
         }
 
+        private void ApplyBreakpointEdit(
+            ClientProcessContext processContext,
+            CaptureRowKey key,
+            BreakpointEditEvidence evidence)
+        {
+            if (evidence.Stage != BreakpointStage.Request)
+            {
+                return;
+            }
+            var fields = new List<IFieldValue>();
+            AddFields(
+                fields,
+                BreakpointEditCaptureProjection.RequestFields(evidence));
+            AddFields(
+                fields,
+                BreakpointEditCaptureProjection.EvidenceFields(evidence));
+            if (!TryUpdateCaptureRecord(
+                    processContext,
+                    key,
+                    () => _dataTable.UpdateRow(key.RowId, fields.ToArray())))
+            {
+                return;
+            }
+            IDataRecord updated = DataRecordFromRow(key.RowId);
+            if (updated != null)
+            {
+                _uiUpdateQueue.TryEnqueue(() => HandleRowUpdated(updated, key));
+            }
+        }
+
+        private static void AddFields(
+            ICollection<IFieldValue> fields,
+            IReadOnlyDictionary<string, string> values)
+        {
+            foreach (KeyValuePair<string, string> value in values)
+            {
+                fields.Add(new FieldValue<string>(value.Key, value.Value));
+            }
+        }
+
         // Records the response as the client received it in its request's row; ENDED records its response time too. A body
         // array that the row already holds is not stored (or encoded) again: the proxy publishes a streamed response's
         // captured prefix once and never changes it. The row is not read before it is updated, since it may hold that
@@ -3521,6 +3571,11 @@ namespace XMAT.WebServiceCapture
             }
 
             byte[] body = response.BodyBytes ?? Array.Empty<byte>();
+            BreakpointEditEvidence editEvidence = responseEvent.Request.BreakpointEditEvidence;
+            ResponseIntervention intervention =
+                BreakpointEditCaptureProjection.InterventionFor(
+                    editEvidence,
+                    responseEvent.CaptureIntervention);
             var fields = new List<IFieldValue>
             {
                 new FieldValue<string>(WebServiceCaptureMethod.FieldKey_RequestStatus, response.Status),
@@ -3531,8 +3586,14 @@ namespace XMAT.WebServiceCapture
                 new FieldValue<long>(WebProxyCaptureSchema.ResponseBodyTruncatedAt, response.CaptureTruncatedAt),
                 new FieldValue<string>(
                     WebProxyCaptureSchema.ResponseInterventionField,
-                    responseEvent.CaptureIntervention.ToStoredValue()),
+                    intervention.ToStoredValue()),
             };
+            if (editEvidence != null)
+            {
+                AddFields(
+                    fields,
+                    BreakpointEditCaptureProjection.EvidenceFields(editEvidence));
+            }
             if (!_storedResponseBodies.TryGetValue(response, out byte[] stored) || !ReferenceEquals(stored, body))
             {
                 fields.Add(new FieldValue<string>(

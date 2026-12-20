@@ -54,7 +54,7 @@ namespace XMAT.Tests
                 model.NotifyCaptureDataRebound(imported, database);
                 var host = new AgentAccessHost(model, Dispatcher.CurrentDispatcher);
                 var queue = new BreakpointCoordinator(BreakpointTarget.Create(BreakpointUrl, BreakpointStage.Request, "url"));
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 var pauses = new List<Task<BreakpointWaitStatus>>();
                 using var ending = new CancellationTokenSource();
                 McpClient client = null;
@@ -238,7 +238,7 @@ namespace XMAT.Tests
                 authorized.Controller.ApplyBreakpointConfiguration(pausing);
                 var host = new AgentAccessHost(model, Dispatcher.CurrentDispatcher);
                 var queue = new BreakpointCoordinator(pausing.Plan);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 var pauses = new List<Task<BreakpointWaitStatus>>();
                 using var ending = new CancellationTokenSource();
                 McpClient client = null;
@@ -337,7 +337,7 @@ namespace XMAT.Tests
                 var host = new AgentAccessHost(model, Dispatcher.CurrentDispatcher, policy: policy,
                     initialLimits: new AgentLimits(responseBytes: Bound));
                 var queue = new BreakpointCoordinator(target);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 var pauses = new List<Task<BreakpointWaitStatus>>();
                 using var ending = new CancellationTokenSource();
                 McpClient client = null;

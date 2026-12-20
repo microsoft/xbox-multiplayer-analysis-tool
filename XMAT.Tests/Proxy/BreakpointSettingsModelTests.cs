@@ -31,7 +31,9 @@ namespace XMAT.Tests.Proxy
             Assert.False(model.SetConfiguration(new(true, true, Target)));
             Assert.Equal([nameof(BreakpointSettingsModel.Configuration)], changes);
 
-            await using var run = new BreakpointOperator(new BreakpointCoordinator(Target));
+            await using var run = new BreakpointOperator(
+                new BreakpointCoordinator(Target),
+                Guid.NewGuid());
             model.BeginRun(run, "127.0.0.1:8888");
             Assert.Throws<InvalidOperationException>(() => model.SetConfiguration(new(true, false, null)));
             Assert.Throws<InvalidOperationException>(() => model.BeginRun(run, "127.0.0.1:8888"));
@@ -60,8 +62,12 @@ namespace XMAT.Tests.Proxy
         public async Task OnlyNewerViewsOfTheArmedRunAreShownUntilItIsRevoked()
         {
             var model = new BreakpointSettingsModel();
-            await using var run = new BreakpointOperator(new BreakpointCoordinator(Target));
-            await using var other = new BreakpointOperator(new BreakpointCoordinator(Target));
+            await using var run = new BreakpointOperator(
+                new BreakpointCoordinator(Target),
+                Guid.NewGuid());
+            await using var other = new BreakpointOperator(
+                new BreakpointCoordinator(Target),
+                Guid.NewGuid());
             Assert.False(model.ApplyView(new(run.Generation, 1, [])));
 
             model.BeginRun(run, "127.0.0.1:8888");

@@ -428,13 +428,21 @@ namespace XMAT.Cli
                 await using (queue)
                 using (var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
                 {
-                    await using var target = new BreakpointOperator(queue);
+                    await using var target = new BreakpointOperator(queue, Guid.NewGuid());
+                    var captureOperation = new CaptureProxyOperation(queue, target);
                     var breakpointSummary = new CliBreakpointSummary(target);
                     var context = new OperationContext(progress: new ReadyProgress(console.Error, lifetime));
-                    Task terminal = CliBreakpointOperator.RunAsync(target, console, lifetime, breakpointSummary);
+                    Task terminal = CliBreakpointOperator.RunAsync(
+                        target,
+                        console,
+                        lifetime,
+                        breakpointSummary,
+                        () => captureOperation.EditTarget);
                     try
                     {
-                        result = await new CaptureProxyOperation(queue).ExecuteAsync(capture, context, lifetime.Token).ConfigureAwait(false);
+                        result = await captureOperation
+                            .ExecuteAsync(capture, context, lifetime.Token)
+                            .ConfigureAwait(false);
                     }
                     finally
                     {

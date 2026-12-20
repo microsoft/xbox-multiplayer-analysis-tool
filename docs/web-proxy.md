@@ -317,7 +317,8 @@ Developers extending this feature can use the [maintainer guide](network-shaping
 Breakpoints pause matched HTTP traffic until you let it continue or answer it yourself. **Exact loopback URL**
 retains one loopback-IP URL and one stage. **Match rule** adds a shared URL/method matcher, optional final-response
 status filter, explicit per-capture authorization, request-then-response chaining and snapshot bulk decisions.
-Neither mode edits traffic. Streaming responses, opaque tunnels, WebSockets and native HTTP/3 are excluded.
+Either mode can edit a paused message before releasing it. Streaming responses, opaque tunnels, WebSockets and native
+HTTP/3 are excluded.
 
 Only live captures of a generic proxy device can pause traffic. Set them up on the capture's **Breakpoints** tab
 while the capture is stopped:
@@ -384,11 +385,28 @@ An upstream gateway keeps Exact loopback URL and loopback-only Match rules ineli
 **Any HTTP origin** selected to authorize arming. XMAT matches the requested origin, never the gateway endpoint.
 The toolbar does not silently start unarmed when a pausing setup is ineligible; it refuses before opening a listener.
 
+Select **Edit and release** to open the paused message as a prefilled strict JSON patch. Edit it, then choose
+**Edit and release** again. Method and target changes are available at Match rule request pauses, which run before
+AutoResponder; Exact loopback URL request pauses refuse them. Method or origin changes require explicit confirmation;
+origin changes strip credentials and revalidate listener, scope, block, bypass, gateway and managed-replay policy.
+HTTP/2 client responses do not expose a reason field. Edits cannot change whether the client's response has a body:
+XMAT refuses method changes to or from HEAD, a body for a response that has none, and status changes to, from or
+between 204, 205 and 304. It refuses any trailer patch when the client or the response uses HTTP/1.0. An edited
+target must be an absolute http or https URL, not an IPv6 address with a zone identifier, and Host follows it. A
+request paused on its way to such an address can be resumed or aborted but not edited. A
+body whose Base64 text is longer than 1 MiB characters is not shown in the patch and is kept unless you choose
+**Replace body from file**; the replacement takes its Content-Type and Content-Encoding from the edited headers.
+Invalid edits leave the pause and capture row unchanged.
+Successful edits become the capture row's effective request or response; the immutable original and effective forms
+are stored as edit evidence, and framing is regenerated from the edited body. The row is marked as edited when XMAT
+writes an edited response, or when an edited request gets an ordinary origin or gateway reply; a later local reply,
+such as a mock or an aborted pause, keeps its own classification.
+
 [`xmat capture`](cli.md) pauses the same traffic in a local terminal with `--break-request URL`,
 `--break-origin-response URL`, or `--break-mock-response URL` with `--autoresponder RULES_FILE` (also `--rules`), and the person at
-the terminal types each decision. [Agent Access](agent-access.md) only observes: `xmat_get_breakpoints` reports the
-state, the stages it pauses at and the pending pauses with each one's stage and egress, and no tool resumes, aborts or
-arms them.
+the terminal types each decision, including edits from a patch file. [Agent Access](agent-access.md) only observes:
+`xmat_get_breakpoints` reports the state, the stages it pauses at and the pending pauses with each one's stage and
+egress, and no tool resumes, aborts, edits or arms them.
 
 ## Mock responses with AutoResponder
 
@@ -624,12 +642,12 @@ pane, both move to a line of their own under the modes. Status codes appear when
 When XMAT answered or ended a request in the server's place, the request's status is followed by a label in
 secondary text, in both looks: **Mock** (an AutoResponder rule), **Unmatched** (the local 404 for requests that no
 rule matches), **Proxy** (a response from XMAT's proxy), **Dropped** or **Reset** (an AutoResponder action without a
-response), **Aborted**, **Expired**, **Pause limit** or **Revoked** (how a breakpoint's pause ended), or **Refused** (a
-managed replay that XMAT answered locally). The status keeps its own meaning, so a mock's 503 still shows as a
-problem, and in a narrow column the label shortens before the status does. Hover the status, or use a screen reader,
-for what XMAT did in full. A request without a recorded intervention shows no label; in a capture saved before XMAT
-recorded them, the tooltip and screen readers say that it isn't known. Sorting, the status filters, `status:`
-searches and copying use the HTTP status alone, and the capture file keeps exactly what it recorded.
+response), **Aborted**, **Expired**, **Pause limit** or **Revoked** (how a breakpoint's pause ended), **Edited** (a
+breakpoint edit), or **Refused** (a managed replay that XMAT answered locally). The status keeps its own meaning, so a
+mock's 503 still shows as a problem, and in a narrow column the label shortens before the status does. Hover the
+status, or use a screen reader, for what XMAT did in full. A request without a recorded intervention shows no label; in
+a capture saved before XMAT recorded them, the tooltip and screen readers say that it isn't known. Sorting, the status
+filters, `status:` searches and copying use the HTTP status alone, and the capture file keeps exactly what it recorded.
 
 ### Body previews
 

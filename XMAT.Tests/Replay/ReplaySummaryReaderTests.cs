@@ -256,10 +256,11 @@ namespace XMAT.Tests.Replay
             Assert.Equal(
                 [
                     "AutoResponder", "AutoResponderDrop", "AutoResponderMiss", "AutoResponderReset", "BreakpointAborted",
-                    "BreakpointExpired", "BreakpointLimit", "BreakpointRevoked", "ManagedReplayRefused", "None",
-                    "ProxyGenerated", "Unknown",
+                    "BreakpointEdited", "BreakpointExpired", "BreakpointLimit", "BreakpointRevoked",
+                    "ManagedReplayRefused", "None", "ProxyGenerated", "Unknown",
                 ],
                 interventions);
+            Assert.Equal("ManagedReplayRefused", Longest(interventions));
 
             var largest = new ReplayResultRow
             {

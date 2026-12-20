@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using System.Windows.Threading;
 using XMAT.Models;
 using XMAT.NetworkTrace;
+using XMAT.Operations.Captures;
 using XMAT.SharedInterfaces;
 using XMAT.WebServiceCapture;
 using XMAT.WebServiceCapture.Models;
@@ -176,6 +177,15 @@ namespace XMAT.ApplicationServices
                     if (running)
                     {
                         await adapter.StartAsync(intent);
+                        if (intent == CaptureStartIntent.ArmBreakpoints &&
+                            target.CaptureController is WebServiceDeviceCaptureController proxy)
+                        {
+                            CaptureDescriptor capture = _model.CaptureCatalog.DescribeTarget(target);
+                            proxy.PublishBreakpointCaptureIdentity(
+                                new BreakpointCaptureIdentity(
+                                    capture.Id,
+                                    capture.CaptureEpoch));
+                        }
                     }
                     else
                     {

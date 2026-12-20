@@ -229,6 +229,7 @@ namespace XMAT
             ResponseInterventionKind.BreakpointLimit => "STATUS_INTERVENTION_BREAKPOINT_LIMIT",
             ResponseInterventionKind.BreakpointRevoked => "STATUS_INTERVENTION_BREAKPOINT_REVOKED",
             ResponseInterventionKind.ManagedReplayRefused => "STATUS_INTERVENTION_MANAGED_REPLAY_REFUSED",
+            ResponseInterventionKind.BreakpointEdited => "STATUS_INTERVENTION_BREAKPOINT_EDITED",
             _ => "STATUS_INTERVENTION_UNKNOWN",
         });
 
@@ -246,6 +247,7 @@ namespace XMAT
                 ResponseInterventionKind.BreakpointLimit => "STATUS_INTERVENTION_BREAKPOINT_LIMIT_DESCRIPTION",
                 ResponseInterventionKind.BreakpointRevoked => "STATUS_INTERVENTION_BREAKPOINT_REVOKED_DESCRIPTION",
                 ResponseInterventionKind.ManagedReplayRefused => "STATUS_INTERVENTION_MANAGED_REPLAY_REFUSED_DESCRIPTION",
+                ResponseInterventionKind.BreakpointEdited => "STATUS_INTERVENTION_BREAKPOINT_EDITED_DESCRIPTION",
                 _ => "STATUS_INTERVENTION_UNKNOWN_DESCRIPTION",
             });
     }

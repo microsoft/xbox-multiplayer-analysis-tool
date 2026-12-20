@@ -445,7 +445,7 @@ namespace XMAT.Tests
                     BreakpointObserverTestData.EveryCheckpoint, BreakpointTargetScope.AnyHttpOrigin);
                 context.Controller.ApplyBreakpointConfiguration(pausing);
                 var queue = new BreakpointCoordinator(pausing.Plan);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 var pauses = new List<Task<BreakpointWaitStatus>>();
                 using var ending = new CancellationTokenSource();
                 try
@@ -517,7 +517,7 @@ namespace XMAT.Tests
                     BreakpointCheckpointFlags.MockResponse | BreakpointCheckpointFlags.ForwardedResponse,
                     BreakpointTargetScope.AnyHttpOrigin);
                 var queue = new BreakpointCoordinator(admitted.Plan);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 try
                 {
                     context.Controller.Breakpoints.BeginRun(run, "127.0.0.1:8124");

@@ -28,7 +28,7 @@ namespace XMAT.Tests
                 BindingFlags.NonPublic).Invoke(method, null);
 
             IFieldDefinition[] fields = method.WebProxyConnectionsTable.Dataset.FieldDefs.ToArray();
-            Assert.Equal(27, fields.Length);
+            Assert.Equal(48, fields.Length);
             Assert.Collection(
                 fields.Skip(16),
                 field => AssertField(field, WebProxyCaptureSchema.ClientProcessName, FieldValueType.String),
@@ -41,7 +41,66 @@ namespace XMAT.Tests
                 field => AssertField(field, "HeadersUninspectable", FieldValueType.Integer),
                 field => AssertField(field, "ManagedReplay", FieldValueType.String),
                 field => AssertField(field, WebProxyCaptureSchema.Egress, FieldValueType.String),
-                field => AssertField(field, WebProxyCaptureSchema.HarMetadata, FieldValueType.String));
+                field => AssertField(field, WebProxyCaptureSchema.HarMetadata, FieldValueType.String),
+                field => AssertField(field, WebProxyCaptureSchema.BreakpointEditStage, FieldValueType.String),
+                field => AssertField(field, WebProxyCaptureSchema.BreakpointEditActor, FieldValueType.String),
+                field => AssertField(field, WebProxyCaptureSchema.BreakpointEditProvenance, FieldValueType.String),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalRequestMethod),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveRequestMethod),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalRequestTarget),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveRequestTarget),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalRequestHeaders),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveRequestHeaders),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalRequestBody),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveRequestBody),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalResponseStatus),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveResponseStatus),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalResponseReason),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveResponseReason),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalResponseHeaders),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveResponseHeaders),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalResponseTrailers),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveResponseTrailers),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointOriginalResponseBody),
+                field => AssertStringField(field, WebProxyCaptureSchema.BreakpointEffectiveResponseBody));
+        }
+
+        [Fact]
+        public void BreakpointEvidenceColumnsAreKnownOptionalText()
+        {
+            string[] names =
+            [
+                WebProxyCaptureSchema.BreakpointEditStage,
+                WebProxyCaptureSchema.BreakpointEditActor,
+                WebProxyCaptureSchema.BreakpointEditProvenance,
+                WebProxyCaptureSchema.BreakpointOriginalRequestMethod,
+                WebProxyCaptureSchema.BreakpointEffectiveRequestMethod,
+                WebProxyCaptureSchema.BreakpointOriginalRequestTarget,
+                WebProxyCaptureSchema.BreakpointEffectiveRequestTarget,
+                WebProxyCaptureSchema.BreakpointOriginalRequestHeaders,
+                WebProxyCaptureSchema.BreakpointEffectiveRequestHeaders,
+                WebProxyCaptureSchema.BreakpointOriginalRequestBody,
+                WebProxyCaptureSchema.BreakpointEffectiveRequestBody,
+                WebProxyCaptureSchema.BreakpointOriginalResponseStatus,
+                WebProxyCaptureSchema.BreakpointEffectiveResponseStatus,
+                WebProxyCaptureSchema.BreakpointOriginalResponseReason,
+                WebProxyCaptureSchema.BreakpointEffectiveResponseReason,
+                WebProxyCaptureSchema.BreakpointOriginalResponseHeaders,
+                WebProxyCaptureSchema.BreakpointEffectiveResponseHeaders,
+                WebProxyCaptureSchema.BreakpointOriginalResponseTrailers,
+                WebProxyCaptureSchema.BreakpointEffectiveResponseTrailers,
+                WebProxyCaptureSchema.BreakpointOriginalResponseBody,
+                WebProxyCaptureSchema.BreakpointEffectiveResponseBody,
+            ];
+
+            Assert.All(names, name =>
+            {
+                SqLtExpectedColumn column = SqLtSchemaProfile.GetKnownOptionalColumn(
+                    WebServiceCaptureMethod.TableName,
+                    name);
+                Assert.NotNull(column);
+                Assert.Equal(SqLtDeclaredType.Text, column.DeclaredType);
+            });
         }
 
         // Any change by a file or a person, or a hop that a name or an empty send would make, reads as no hop.
@@ -79,7 +138,8 @@ namespace XMAT.Tests
             Assert.Throws<ArgumentOutOfRangeException>(() => new ManagedReplayProvenance(Guid.NewGuid(), -1));
             Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object>()));
             Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(null));
-            Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(new Dictionary<string, object> { ["ManagedReplay"] = 7L }));
+            Assert.Null(WebProxyCaptureSchema.ManagedReplayOf(
+                new Dictionary<string, object> { ["ManagedReplay"] = 7L }));
         }
 
         [Theory]
@@ -102,9 +162,12 @@ namespace XMAT.Tests
         [Theory]
         [InlineData("none", "None")]
         [InlineData("proxy-generated", "ProxyGenerated")]
+        [InlineData("breakpoint-edited", "BreakpointEdited")]
         public void ResponseIntervention_ParsesKnownStates(string serialized, string expected)
         {
-            Assert.Equal(expected, ResponseIntervention.ParseStoredValue(serialized).Kind.ToString());
+            ResponseIntervention parsed = ResponseIntervention.ParseStoredValue(serialized);
+            Assert.Equal(expected, parsed.Kind.ToString());
+            Assert.Equal(serialized, parsed.ToStoredValue());
         }
 
         [Fact]
@@ -139,6 +202,9 @@ namespace XMAT.Tests
             Assert.Equal(name, field.Name);
             Assert.Equal(type, field.ValueType);
         }
+
+        private static void AssertStringField(IFieldDefinition field, string name) =>
+            AssertField(field, name, FieldValueType.String);
 
         private sealed class TestAppModel(IDatabase database) : ICaptureAppModel
         {

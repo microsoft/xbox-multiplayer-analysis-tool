@@ -637,7 +637,7 @@ namespace XMAT.Tests
 
                 // A standalone operator stands in for an armed run, which this recording proxy never creates.
                 var queue = new BreakpointCoordinator(Pausing.Target);
-                var run = new BreakpointOperator(queue);
+                var run = new BreakpointOperator(queue, Guid.NewGuid());
                 try
                 {
                     // A running capture cannot be armed after the fact.

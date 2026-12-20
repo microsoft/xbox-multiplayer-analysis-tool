@@ -79,6 +79,16 @@ namespace XMAT.WebServiceCapture.Proxy
 
         internal int Count => _headers.Count;
 
+        internal void ReplaceWith(HeaderCollection source)
+        {
+            ArgumentNullException.ThrowIfNull(source);
+            _headers.Clear();
+            foreach (KeyValuePair<string, IEnumerable<string>> header in source)
+            {
+                _headers.Add(header.Key, new List<string>(header.Value));
+            }
+        }
+
         public override string ToString()
         {
             var sb = new StringBuilder();

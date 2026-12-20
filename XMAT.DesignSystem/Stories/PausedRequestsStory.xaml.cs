@@ -208,7 +208,9 @@ namespace XMAT.DesignSystem
                 Capture = NewCapture();
                 Capture.ApplyBreakpointConfiguration(setup);
                 _queue = queue;
-                _operator = new BreakpointOperator(_queue);
+                _operator = new BreakpointOperator(_queue, Guid.NewGuid());
+                _operator.PublishCaptureIdentity(
+                    new BreakpointCaptureIdentity(Guid.NewGuid(), 1));
                 Capture.Breakpoints.BeginRun(_operator, ListeningEndpoint);
                 Capture.IsRunning = true;
             }

@@ -274,7 +274,23 @@ nothing. Normal duration expiry saves the capture but immediately invalidates pe
 release pending requests. When the capture ends, XMAT closes each paused request without a reply and forwards none
 of them. Some clients resend such a request by themselves, usually one without a body, so treat a resend as a new
 request. Redirected input or standard error is refused before listening.
-This command does not edit traffic or expose an agent control endpoint.
+
+To edit a pause, type `edit ID REVISION PATCH_FILE`, optionally with `--allow-method-change` and
+`--allow-origin-change`. A refusal leaves the pause pending. Method and target changes need a request pause from
+`--breakpoints FILE`, which runs before AutoResponder; `--break-request URL` pauses refuse them. The patch is strict
+UTF-8 version-1 JSON of at most 48 MiB and 16 levels deep, and holds exactly one `request` or `response`. Request
+fields are `method`, `target`, `headers` and `body`; response fields are `statusCode`, `reason`, `headers`, `trailers`
+and `body`. Header patches use `remove` and `set` (`name` plus `values`). Body patches use `representation`
+(`identity` or `raw`), `mediaType`, Base64 `base64` and, for raw bodies, `contentEncoding`. XMAT regenerates framing
+headers. HTTP/2 reason phrases are prohibited. A `target` must be an absolute http or https URL, not an IPv6
+address with a zone identifier, and Host follows it. A request paused on its way to such an address cannot be
+edited.
+Edits cannot change whether the client's response has a body: XMAT refuses method changes to or from HEAD, a body
+for a response that has none, and status changes to, from or between 204, 205 and 304. It refuses any trailer patch
+when the client or the response uses HTTP/1.0. The capture records `breakpoint-edited` when XMAT writes an edited
+response, or when an edited request gets an ordinary origin or gateway reply; a later local reply keeps its own
+classification, and the edit is kept as evidence. The final breakpoint summary also reports `refusedEdits`. This
+command does not expose an agent control endpoint.
 
 To pause a **mock reply** instead, specify `--autoresponder RULES_FILE --break-mock-response URL` (or use
 `--rules RULES_FILE`) in place
@@ -1535,6 +1551,7 @@ authorization and advisory client acknowledgment are separate; trusted automatio
 | Pause mock responses for an Exact loopback URL (`capture.break-mock-response`) | `xmat capture --port N --duration-seconds N --out FILE --autoresponder RULES_FILE --break-mock-response URL`<br>`xmat capture --port N --duration-seconds N --out FILE --rules RULES_FILE --break-mock-response URL` | Supported (S10) |
 | Pause forwarded responses for an Exact loopback URL (`capture.break-origin-response`) | `xmat capture --port N --duration-seconds N --out FILE --break-origin-response URL` | Supported (S10) |
 | Pause requests for an Exact loopback URL (`capture.break-request`) | `xmat capture --port N --duration-seconds N --out FILE --break-request URL` | Supported (S10) |
+| Edit and release a paused HTTP message (`capture.breakpoint-edit`) | `xmat capture --port N --duration-seconds N --out FILE --breakpoints FILE` | Supported (S17) |
 | Pause stages with a Match rule and decide a frozen snapshot (`capture.breakpoints-v2`) | `xmat capture --port N --duration-seconds N --out FILE --breakpoints FILE` | Supported (S13) |
 | Clear captured data (`capture.clear`) | (not available yet) | Planned (S8a, XMAT-021) |
 | Delete sessions from a capture (`capture.delete-sessions`) | (none) | GUI only by policy (S11, XMAT). Policy exception: deleting captured sessions is irreversible, so it stays a confirmed action in the capture list; headless runs export the sessions to keep instead |

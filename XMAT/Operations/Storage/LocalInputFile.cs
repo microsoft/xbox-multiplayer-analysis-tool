@@ -15,6 +15,19 @@ namespace XMAT.Operations.Storage
 
         internal static string ReadBoundedUtf8(string path, int maximumBytes, CancellationToken cancellationToken)
         {
+            byte[] bytes = ReadBoundedBytes(
+                path,
+                maximumBytes,
+                cancellationToken);
+            string text = StrictUtf8.GetString(bytes);
+            return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
+        }
+
+        internal static byte[] ReadBoundedBytes(
+            string path,
+            int maximumBytes,
+            CancellationToken cancellationToken)
+        {
             ArgumentException.ThrowIfNullOrWhiteSpace(path);
             ArgumentOutOfRangeException.ThrowIfLessThan(maximumBytes, 1);
             cancellationToken.ThrowIfCancellationRequested();
@@ -50,8 +63,7 @@ namespace XMAT.Operations.Storage
                     }
                     buffer.Write(chunk, 0, read);
                 }
-                string text = StrictUtf8.GetString(buffer.GetBuffer(), 0, checked((int)buffer.Length));
-                return text.Length > 0 && text[0] == '\uFEFF' ? text[1..] : text;
+                return buffer.ToArray();
             }
         }
     }
