@@ -187,6 +187,35 @@ namespace XMAT.ApplicationServices
                 beforePublish, overwrite: null, cancellationToken: cancellationToken);
         }
 
+        public async Task ValidateCodeAsync(
+            CaptureLocalDestination destination, string extension, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            if (destination.Overwrite != null)
+                throw new CaptureFileException(CaptureFileFailure.DestinationExists);
+            var protectedFiles = protectedPaths == null ? [] : await protectedPaths();
+            await Task.Run(async () =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using var directory = OpenFolder(destination.FolderId);
+                ValidatePath(directory, destination.FileName, extension, protectedFiles);
+                await CaptureFilePublication.ValidateAsync(
+                    directory, destination.FileName, expected: null, cancellationToken: cancellationToken);
+            }, cancellationToken);
+        }
+
+        public Task<long> SaveCodeAsync(
+            ReadOnlyMemory<byte> code, CaptureLocalDestination destination, string extension,
+            Func<CancellationToken, Task> beforePublish, CancellationToken cancellationToken = default)
+        {
+            ArgumentNullException.ThrowIfNull(destination);
+            if (destination.Overwrite != null)
+                throw new CaptureFileException(CaptureFileFailure.DestinationExists);
+            return WriteNewFileAsync(destination.FolderId, destination.FileName, extension, Math.Max(1, code.Length),
+                (file, token) => file.WriteAsync(code, token).AsTask(), beforePublish, overwrite: null,
+                cancellationToken: cancellationToken);
+        }
+
         public async Task<long> SaveCaptureAsync(
             ICaptureArchive archive, CaptureFileDestination destination, long maximumBytes,
             Func<CancellationToken, Task> beforePublish, CancellationToken cancellationToken = default)

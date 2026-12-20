@@ -447,6 +447,7 @@ namespace XMAT.WebServiceCapture
             CurlWarningText.Text = Localization.GetLocalizedString("COMPOSER_CURL_WARNING");
             AutomationProperties.SetHelpText(CopyCurlButton, CurlWarningText.Text);
             AutomationProperties.SetHelpText(SaveCurlButton, CurlWarningText.Text);
+            InitializeCodeExport();
             SendButton.Content = Localization.GetLocalizedString("COMPOSER_SEND");
             CancelSendButton.Content = Localization.GetLocalizedString("COMPOSER_CANCEL_SEND");
             CloseButton.Content = Localization.GetLocalizedString("COMPOSER_CLOSE");
@@ -1894,6 +1895,7 @@ namespace XMAT.WebServiceCapture
             HistoryMenu.IsOpen = false;
             CloseHistoryView();
             SendOptionsMenu.IsOpen = false;
+            ExportCodeMenu.IsOpen = false;
             _compositions.Clear();
             // The response's preview stops now, not when the view is unloaded later: a closed window shows nothing.
             ResponseView.StopPreview();
@@ -2045,6 +2047,7 @@ namespace XMAT.WebServiceCapture
             CopyCurlButton.ToolTip = notCopied;
             SaveCurlButton.IsEnabled = idle && notSaved == null;
             SaveCurlButton.ToolTip = notSaved;
+            UpdateCodeAvailability();
         }
 
         private string CurlUnavailableText(bool copying) =>
@@ -2409,8 +2412,8 @@ namespace XMAT.WebServiceCapture
             }
 
             double buttonRow = Math.Max(
-                CopyCurlButton.DesiredSize.Height,
-                SaveCurlButton.DesiredSize.Height);
+                Math.Max(CopyCurlButton.DesiredSize.Height, SaveCurlButton.DesiredSize.Height),
+                ExportCodeButton.DesiredSize.Height);
             double curlHard =
                 buttonRow + gap +
                 EffectiveLineHeight(CurlWarningText.FontFamily, CurlWarningText.FontSize);
@@ -2508,9 +2511,10 @@ namespace XMAT.WebServiceCapture
             double warningNaturalWidth = NaturalTextWidth(CurlWarningText);
             bool stackCurl = largeText ||
                 curlButtonsWidth + Math.Min(warningNaturalWidth, 240) + gap > curlWidth;
+            double codeWidth = PlaceExportCodeButton(stackCurl, gap, curlWidth, curlButtonsWidth, warningNaturalWidth);
             CurlWarningText.Width = Math.Max(
                 0,
-                stackCurl ? curlWidth : curlWidth - curlButtonsWidth - gap);
+                stackCurl ? curlWidth : curlWidth - curlButtonsWidth - codeWidth - gap);
             CurlWarningText.Margin = stackCurl
                 ? new Thickness(0, gap, 0, 0)
                 : new Thickness(gap, 0, 0, 0);

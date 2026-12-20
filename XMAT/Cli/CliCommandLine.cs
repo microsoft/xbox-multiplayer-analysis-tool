@@ -24,6 +24,7 @@ namespace XMAT.Cli
     internal static class CliCommands
     {
         internal const string Analyze = "analyze";
+        internal const string Code = "code";
         internal const string Compose = "compose";
         internal const string Curl = "curl";
         internal const string Doctor = "doctor";
@@ -41,7 +42,11 @@ namespace XMAT.Cli
 
         // The commands xmat.exe runs. Each one needs a Supported capability in the registry (XMAT.Tests/Cli checks it).
         internal static IReadOnlyList<string> Implemented { get; } =
-            new[] { Agent, Analyze, AutoResponder, Capture, Compose, Curl, Doctor, Export, Gateway, MarkCaptureText, Replay, ReplayRoutes, SaveRequest };
+            new[]
+            {
+                Agent, Analyze, AutoResponder, Capture, Code, Compose, Curl, Doctor, Export, Gateway, MarkCaptureText,
+                Replay, ReplayRoutes, SaveRequest,
+            };
     }
 
     internal sealed record CliRequest(
@@ -71,7 +76,8 @@ namespace XMAT.Cli
         Guid? ReplayRouteInstanceId = null,
         CliGatewayRequest Gateway = null,
         HarTimingPolicy HarTimingPolicy =
-            global::XMAT.Operations.Export.HarTimingPolicy.PreserveOrRefuse);
+            global::XMAT.Operations.Export.HarTimingPolicy.PreserveOrRefuse,
+        CodeLanguage? Language = null);
 
     internal sealed record CliGatewayRequest(
         string Action,
@@ -235,6 +241,7 @@ namespace XMAT.Cli
         internal const string AcceptStoredTextSwitch = "--accept-stored-text";
         internal const string ExpandIncludesSwitch = "--expand-includes";
         internal const string AllowIncludeOption = "--allow-include";
+        internal const string LanguageOption = "--language";
 
         internal const string HttpVersionMessage = "--http-version takes auto, 1.1 or 2.";
 
@@ -575,6 +582,9 @@ namespace XMAT.Cli
 
         private static readonly HashSet<string> CurlReadNames = new(CurlReadOptions.Concat(CurlReadSwitches), StringComparer.Ordinal);
 
+        private static readonly HashSet<string> CodeReadNames =
+            new(CurlReadNames.Append(LanguageOption), StringComparer.Ordinal);
+
         internal const string CurlSendOnlyMessage =
             "xmat curl exports each request with curl's default transport and sends nothing: --repeat, --parallel, " +
             "--timeout, --max-response-mib, --follow-redirects, --connect-to, --allow-connect-to, --proxy, --allow-proxy, " +
@@ -584,6 +594,19 @@ namespace XMAT.Cli
 
         internal const string CurlHttpVersionMessage =
             "xmat curl takes --http-version auto or 1.1: curl's HTTP/2-only mode is not known to send the same request.";
+
+        internal const string CodeSendOnlyMessage =
+            "xmat code exports each request as a program that sends it directly and sends nothing itself: --repeat, " +
+            "--parallel, --timeout, --max-response-mib, --follow-redirects, --connect-to, --allow-connect-to, " +
+            "--proxy, --allow-proxy, --managed-proxy, --allow-managed-proxy, --client-cert, --allow-client-cert, " +
+            "--windows-auth, --allow-windows-auth, --sequence, --allow-unsafe-methods, --verify, --verify-diff and " +
+            "--origin do not apply.";
+
+        internal const string CodeLanguageMessage = "code needs --language powershell, csharp or python.";
+
+        internal const string PythonHttpVersionMessage =
+            "xmat code --language python takes --http-version auto or 1.1: Python's http.client sends only HTTP/1.1.";
+
         private static readonly HashSet<string> MarkCaptureTextOptions =
             new(StringComparer.Ordinal)
             {
@@ -691,6 +714,11 @@ namespace XMAT.Cli
             if (first == CliCommands.Curl)
             {
                 return ParseExport(args, CliCommands.Curl);
+            }
+
+            if (first == CliCommands.Code)
+            {
+                return ParseExport(args, CliCommands.Code);
             }
 
             if (first.StartsWith('-'))
@@ -1379,21 +1407,18 @@ namespace XMAT.Cli
                 }));
         }
 
-        // xmat save-request and xmat curl: one source (an INPUT capture file with --request, a request file, or --url for
-        // a new request), the edits and completions that compose takes, and whether to export captured content. Nothing is
-        // sent, so they take no transport option but --http-version: curl refuses the options that only a send uses, and
-        // HTTP/2 only. curl always exports captured content, so its missing consent is a policy refusal (exit code 3,
-        // CliCurlCommand), not a usage error.
         private static CliParseResult ParseExport(IReadOnlyList<string> args, string command)
         {
+            bool code = command == CliCommands.Code;
             bool curl = command == CliCommands.Curl;
+            bool runnable = curl || code;
             var arguments = new CliArguments();
             CliParseResult error = arguments.Read(
                 args,
                 command,
-                curl ? CurlReadNames : SaveRequestOptionNames,
+                code ? CodeReadNames : curl ? CurlReadNames : SaveRequestOptionNames,
                 RepeatableOptions,
-                curl ? CurlReadSwitches : SaveRequestSwitches);
+                runnable ? CurlReadSwitches : SaveRequestSwitches);
             if (error != null)
             {
                 return error;
@@ -1404,9 +1429,28 @@ namespace XMAT.Cli
                 return HelpFor(command);
             }
 
-            if (curl && (CurlSendOnlyOptions.Any(name => Has(arguments, name)) || CurlSendOnlySwitches.Any(name => Has(arguments, name))))
+            if (runnable &&
+                (CurlSendOnlyOptions.Any(name => Has(arguments, name)) ||
+                    CurlSendOnlySwitches.Any(name => Has(arguments, name))))
             {
-                return CliParseResult.UsageError(command, "cli.usage.unsupported-option", CurlSendOnlyMessage);
+                return CliParseResult.UsageError(
+                    command, "cli.usage.unsupported-option", code ? CodeSendOnlyMessage : CurlSendOnlyMessage);
+            }
+
+            CodeLanguage? language = null;
+            if (code)
+            {
+                if (!arguments.Options.TryGetValue(LanguageOption, out string languageName))
+                {
+                    return CliParseResult.UsageError(command, "cli.usage.missing-option", CodeLanguageMessage);
+                }
+
+                if (!RequestCodeExportOperation.TryParse(languageName, out CodeLanguage parsed))
+                {
+                    return CliParseResult.UsageError(command, "cli.usage.invalid-value", CodeLanguageMessage);
+                }
+
+                language = parsed;
             }
 
             if (arguments.Positionals.Count > 1)
@@ -1457,7 +1501,7 @@ namespace XMAT.Cli
                     command, "cli.usage.missing-option", "--clear-headers and --empty-body need --request-file.");
             }
 
-            if (!curl && Has(arguments, AllowOriginChangeSwitch) && !Has(arguments, IncludeSensitiveSwitch))
+            if (!runnable && Has(arguments, AllowOriginChangeSwitch) && !Has(arguments, IncludeSensitiveSwitch))
             {
                 return CliParseResult.UsageError(
                     command,
@@ -1477,7 +1521,7 @@ namespace XMAT.Cli
                 return error;
             }
 
-            if (!curl && expandIncludes && !Has(arguments, IncludeSensitiveSwitch))
+            if (!runnable && expandIncludes && !Has(arguments, IncludeSensitiveSwitch))
             {
                 return CliParseResult.UsageError(command, "cli.usage.missing-option", SaveRequestIncludesMessage);
             }
@@ -1555,6 +1599,11 @@ namespace XMAT.Cli
                 return CliParseResult.UsageError(command, "cli.usage.invalid-value", CurlHttpVersionMessage);
             }
 
+            if (language == CodeLanguage.Python && httpVersion == ReplayHttpVersion.Http2)
+            {
+                return CliParseResult.UsageError(command, "cli.usage.invalid-value", PythonHttpVersionMessage);
+            }
+
             error = ReadRemoveHeaders(command, arguments, out List<string> removeHeaders);
             if (error != null)
             {
@@ -1592,7 +1641,8 @@ namespace XMAT.Cli
                     Form: form,
                     AcceptStoredText: Has(arguments, AcceptStoredTextSwitch),
                     ExpandIncludes: expandIncludes,
-                    AllowIncludes: allowIncludes)));
+                    AllowIncludes: allowIncludes),
+                Language: language));
         }
 
         // Whether the command line gave an option, a repeated option or a switch.

@@ -593,6 +593,23 @@ namespace XMAT.Operations.Capabilities
                     Click(ComposerXaml, "SaveCurl_Click"),
                 }),
 
+            Capability.Supported(
+                "request.code-export", "Export requests as PowerShell, C# or Python code, without sending them", "S16",
+                cli: "code INPUT --request SPEC | --request-file FILE | --url URL --out DIR " +
+                    "--language powershell|csharp|python [--include-sensitive] [--device ID] [--method METHOD] " +
+                    "[--header \"NAME: VALUE\"]... [--remove-header NAME]... [--clear-headers] [--body-file FILE] " +
+                    "[--expand-includes] [--allow-include FILE]... [--empty-body] [--form NAME=VALUE|NAME=@FILE]... " +
+                    "[--form-string NAME=VALUE]... [--form-type N=TYPE]... [--unconditional] " +
+                    "[--http-version auto|1.1|2] [--allow-origin-change] [--accept-stored-text] [--max-input-mib N] " +
+                    "[--max-data-mib N] [--max-record-mib N] [--max-records N]",
+                operation: "XMAT.Operations.Replay.RequestCodeExportOperation",
+                gui: new[]
+                {
+                    Click(ComposerXaml, "ExportCode_Click"),
+                    Click(ComposerXaml, "CopyCode_Click"),
+                    Click(ComposerXaml, "SaveCode_Click"),
+                }),
+
             // Fiddler's <@INCLUDE@> tokens, resolved only when asked for: the composer's Resolve include tokens, and
             // --expand-includes with the files that --allow-include allows, for every command that takes a --body-file.
             // The files are read once, into the bytes that a send, a save and an export then use.
@@ -616,6 +633,9 @@ namespace XMAT.Operations.Capabilities
                             "[--allow-include FILE]...",
                         "curl INPUT --request SPEC | --request-file FILE | --url URL --out DIR --include-sensitive " +
                             "--body-file FILE --expand-includes --allow-include FILE [--allow-include FILE]...",
+                        "code INPUT --request SPEC | --request-file FILE | --url URL --out DIR " +
+                            "--language powershell|csharp|python --include-sensitive --body-file FILE " +
+                            "--expand-includes --allow-include FILE [--allow-include FILE]...",
                     ],
                 },
 

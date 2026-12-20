@@ -18,7 +18,7 @@ namespace XMAT.WebServiceCapture
     {
         // The most characters that a path shows with (UntrustedText): every character of the longest path can be an
         // escape, so a path always shows whole.
-        internal const int MaxShownPathChars = IncludeTemplate.MaxPathChars * 6;
+        internal const int MaxShownPathChars = IncludeTemplate.MaxPathChars * UntrustedText.MaxShownCharsPerUnit;
 
         // How many files it reads, such as "Read 2 files?", which its button says again.
         internal string Question => Paths.Count == 1

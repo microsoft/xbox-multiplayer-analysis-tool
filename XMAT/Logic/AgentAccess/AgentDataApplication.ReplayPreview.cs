@@ -334,7 +334,7 @@ namespace XMAT.AgentAccess
 
         // Strict closed JSON shapes: exact names/types, no duplicates/coercion,
         // canonical nonempty GUIDs, and pre-allocation bounds.
-        private sealed class PreviewReader(CancellationToken cancellationToken)
+        private sealed partial class PreviewReader(CancellationToken cancellationToken)
         {
             // What would end a header's line, or its name: such a header is refused, never joined into header text.
             private static readonly SearchValues<char> NameBreaks = SearchValues.Create("\r\n\0:");

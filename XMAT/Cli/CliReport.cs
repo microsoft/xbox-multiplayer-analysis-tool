@@ -313,6 +313,8 @@ namespace XMAT.Cli
 
         internal CliCurlReport Curl { get; set; }
 
+        internal CliCodeReport Code { get; set; }
+
         internal CliDoctorReport Doctor { get; set; }
 
         internal CliMarkCaptureTextReport MarkCaptureText { get; set; }

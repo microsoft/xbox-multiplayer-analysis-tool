@@ -27,6 +27,7 @@ namespace XMAT.Operations.Storage
         BeforeWrite,
         BeforeRename,
         AfterCommit,
+        RenameRefused,
     }
 
     // Test seams. Production uses cryptographic staging names, the real admission check and handle deletion.
@@ -275,7 +276,7 @@ namespace XMAT.Operations.Storage
 
         // The writer sees only this non-owning, write-only view. Disposing it does not close the publisher's handle, and
         // Stop makes every later operation fail before the file is flushed or committed.
-        private sealed class PublisherWriteStream : Stream
+        internal sealed class PublisherWriteStream : Stream
         {
             private readonly FileStream _stream;
             private readonly object _gate = new();
@@ -398,14 +399,14 @@ namespace XMAT.Operations.Storage
             }
         }
 
-        private static string NewStagingName()
+        internal static string NewStagingName()
         {
             Span<byte> random = stackalloc byte[RandomBytes];
             RandomNumberGenerator.Fill(random);
             return StagingPrefix + Convert.ToHexString(random) + StagingSuffix;
         }
 
-        private static bool IsStagingName(string name)
+        internal static bool IsStagingName(string name)
         {
             if (name == null ||
                 name.Length != StagingNameLength ||
