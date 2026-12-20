@@ -118,6 +118,13 @@ namespace XMAT.Cli
                     signals = CliSignals.Register(cancellation);
                     report = await CliCurlCommand.RunAsync(parsed.Request, runId, cancellation.Token).ConfigureAwait(false);
                 }
+                else if (parsed.Request.Command == CliCommands.Code)
+                {
+                    var cancellation = new CancellationTokenSource();
+                    signals = CliSignals.Register(cancellation);
+                    report = await CliCodeCommand.RunAsync(parsed.Request, runId, cancellation.Token)
+                        .ConfigureAwait(false);
+                }
                 else if (parsed.Request.Command == CliCommands.Capture)
                 {
                     var cancellation = new CancellationTokenSource();

@@ -908,13 +908,14 @@ control, shown as `\uXXXX`; the request is sent with the whole method and URL as
 entered them. CONNECT and WebSocket handshakes cannot be resent.
 
 XMAT sends no request to an IPv6 address with a zone identifier, such as `fe80::1%12` or
-`fe80::1%Ethernet`, and exports no cURL command for one. A request keeps such a
+`fe80::1%Ethernet`, and exports no cURL command or code for one. A request keeps such a
 destination as data: **Edit and resend**, dragging a request into a composer, **Open
 request**, and **Save request as** keep its URL, zone included. **Send**, **Copy as
-cURL**, and **Save as cURL script** refuse it before anything is asked, sent, copied, or
-saved; the status line says why, and the request in the composer stays as it was. To
-send the request, replace its URL with another destination: that changes the captured
-origin, which XMAT asks about as always, and the request keeps its captured origin.
+cURL**, **Save as cURL script**, and the rows of **Export as code** refuse it before
+anything is asked, sent, copied, or saved; the status line says why, and the request in
+the composer stays as it was. To send the request, replace its URL with another
+destination: that changes the captured origin, which XMAT asks about as always, and the
+request keeps its captured origin.
 
 A request of the **XMAT Replays** tab keeps, as its captured origin, the origin that its
 request was captured or saved for, or first sent to, in Parsed and Raw mode alike; a
@@ -933,8 +934,8 @@ Windows' automatic root update may still ask Windows Update about an unknown roo
 
 Use **Cancel request** to stop waiting. Sending has a 30-second timeout and a 16 MiB
 response limit for each request. Cancelling or timing out cannot undo changes already
-processed by the server. To send the request outside XMAT, use **Copy as cURL** or
-**Save as cURL script** (see below).
+processed by the server. To send the request outside XMAT, use **Copy as cURL**, **Save
+as cURL script**, or **Export as code** (see below).
 
 Before anything is asked or sent, the composer checks the request in the background, as
 it was when you clicked **Send**, and the status line says so. **Cancel request** stops
@@ -1110,8 +1111,8 @@ be used together, since the proxy chooses where it connects.
 - **Never kept.** Dragging a request into the composer, **Open request**, and **Load**
   turn **Explicit proxy** off and clear its proxy, so they ask first when you have
   changed it. Request files, the history, and the **XMAT Replays** tab never keep the
-  proxy. **Copy as cURL** and **Save as cURL script** are not available with it, since
-  curl would send the request directly.
+  proxy. **Copy as cURL**, **Save as cURL script**, and the rows of **Export as code**
+  are not available with it, since curl and the code would send the request directly.
 
 ### Send through a running capture
 
@@ -1248,8 +1249,8 @@ accepts for the origin, and identifies the user to that server.
   XMAT runs, the TLS layer of .NET and Windows in its process may still hold a
   credential made for it, until that credential is evicted or XMAT exits; only a later
   send that offers the same certificate, after your confirmation and the same checks,
-  can use it. **Copy as cURL** and **Save as cURL script** are not available with it:
-  XMAT never exports a certificate.
+  can use it. **Copy as cURL**, **Save as cURL script**, and the rows of **Export as
+  code** are not available with it: XMAT never exports a certificate.
 
 ### Authenticate with Windows
 
@@ -1288,8 +1289,9 @@ steer the Kerberos service name through CNAMEs, while HTTPS still proves the hos
   turn **Automatically authenticate with Windows** off, so they ask first when you have
   turned it on. Request files and the history never keep it, and the **XMAT Replays**
   tab notes only that it was configured, never whether a challenge was answered.
-  **Copy as cURL** and **Save as cURL script** are not available with it: XMAT never
-  exports a command that answers challenges with your Windows credentials.
+  **Copy as cURL**, **Save as cURL script**, and the rows of **Export as code** are not
+  available with it: XMAT never exports a command or code that answers challenges with
+  your Windows credentials.
 - **With a client certificate.** **Client certificate** and **Automatically
   authenticate with Windows** can be used together, under the rules of both: HTTPS, one
   origin, no proxy, no other endpoint, HTTP/1.1, and no `Authorization` header of the
@@ -1400,12 +1402,12 @@ sent, sends nothing that breaks one, and adds no field and changes none.
   complete final status line came, even after interim responses or part of a response.
   When the connection ends while XMAT reads a response's body, the response may be
   incomplete, and the status line says so.
-- **Not available in Raw mode.** **Copy as cURL** and **Save as cURL script**, since
-  curl would build a request of its own, and **Save request as**, since a request file
-  holds a parsed request: edit as parsed first. Dragging a request in, **Open
-  request**, and **Load** load it in Parsed mode; in Raw mode, the request in the
-  editors always counts as edited, so they ask first, and declining keeps the raw text
-  exactly.
+- **Not available in Raw mode.** **Copy as cURL**, **Save as cURL script**, and the rows
+  of **Export as code**, since curl and the code would build a request of their own, and
+  **Save request as**, since a request file holds a parsed request: edit as parsed first.
+  Dragging a request in, **Open request**, and **Load** load it in Parsed mode; in Raw
+  mode, the request in the editors always counts as edited, so they ask first, and
+  declining keeps the raw text exactly.
 - **No guarantee.** Raw mode's checks make a request well formed by its rules, not
   safe. A front end and the server behind it can read the same bytes differently, and
   a raw request can affect other requests on a connection that they share. Send raw
@@ -1465,6 +1467,64 @@ script can use them.
 - **In the background.** XMAT prepares the command or script without holding up the
   composer. **Cancel request**, or closing the composer, stops it before anything is
   copied or saved. A script that was already saved by then stays saved.
+
+### Export as code
+
+**Export as code**, beside the cURL buttons, opens a menu that copies or saves the request
+in the composer as a program in **PowerShell**, **C#**, or **Python**: **Copy as
+PowerShell**, **Copy as C#**, and **Copy as Python** copy it, and **Save as
+PowerShell...**, **Save as C#...**, and **Save as Python...** save it. The program sends
+the request with that language's own HTTP client; XMAT itself sends and runs nothing.
+**The code holds the full request, credentials and body included**, as the note at the
+top of the menu says before any of its rows is chosen: anyone who gets the code can use
+them.
+
+- **What it needs to run.** PowerShell code needs PowerShell 7.4 or later; Windows
+  PowerShell refuses it. C# code is a file-based app for the .NET 10 SDK: run it with
+  `dotnet run --file`. Python code needs Python 3.10 or later. Nothing else is installed
+  or needed. The code writes the response's status code and then its body to the
+  console.
+- **What is sent.** One request, with the method, URL, headers, and body as XMAT sends
+  them: over HTTP/1.1, the same request line, `Host`, header lines in the same order,
+  and body bytes, with `Content-Length` from the body; over HTTP/2, the same method,
+  path, fields, and body. **HTTP/1.1 only** and **HTTP/2 only** are sent exactly, never
+  as another version, and with **Automatic** the code chooses the version as XMAT does.
+  Python code sends HTTP/1.1 only.
+- **How the code runs.** Directly, never through a proxy, whatever Windows or the
+  environment says; it follows no redirect, keeps no cookies of its own, decompresses no
+  response, and offers no client certificate or Windows credentials. PowerShell and C#
+  code check the server's certificate as **Send** does. Python code trusts only the root
+  certificates of the Windows root store, checks the chain with OpenSSL rather than
+  Windows, and checks the host name; it checks no revocation and fetches no missing
+  intermediate certificate, so a certificate can pass in one and fail in the other.
+- **When its rows are not available.** In Raw mode, while a part that a request file
+  left out is not supplied, for a numbered URL (see below), through a running capture,
+  and with **Follow same-origin redirects**, **Connect to another endpoint**, **Explicit
+  proxy**, **Client certificate**, or **Automatically authenticate with Windows**. For
+  Python, also with **HTTP/2 only**, and with **Automatic** for an `https://` URL, since
+  XMAT would send HTTP/2 to a server that offers it: choose **HTTP/1.1 only**. Each row
+  says why. A request with a Fiddler control header, a HEAD request with a body, a URL to
+  an IPv6 address with a zone, or a header value with non-ASCII characters is refused
+  when you select a row, before anything is asked, copied, or saved, and the status line
+  says why.
+- **Another origin.** As with the cURL exports, XMAT asks whether to export the request
+  for another origin than it was captured or loaded for, every time, No by default.
+- **Copy as** copies code that holds its body, of at most 64 KiB; save a larger one with
+  **Save as**. XMAT never clears the clipboard: when nothing is copied, the clipboard
+  keeps what it had.
+- **Save as** asks for a folder and creates a new folder in it, named
+  `xmat-code-` with the date, the time, and a random part. XMAT names that folder by its
+  whole path when it asks whether to save the full request at all, No by default, for
+  every save. The folder holds the program in `code\00001.ps1`, `.cs`, or `.py`, and a
+  body that is not empty, up to 64 MiB, in `bodies\00001.bin`, which the program checks
+  by its length and SHA-256 before it sends anything, from whatever folder it runs. The
+  folder is saved like a request file: privately, only on a local NTFS drive, whole or
+  not at all, and never in place of another. Its path is at most 240 characters, so the
+  folder that you choose has a path of at most 205; for a longer one, nothing is asked
+  or saved.
+- **In the background.** XMAT prepares the code without holding up the composer.
+  **Cancel request**, or closing the composer, stops it before anything is copied or
+  saved. A folder that was already saved by then stays saved.
 
 ### Numbered URLs
 
@@ -1589,8 +1649,9 @@ and HEAD, which usually have no body, the dialog says so. Add the parts, then se
   File**, **Clear body**, **Empty body**, **Open request**, **Load**, and a dragged
   request, and so does closing the composer. **Use this body** keeps them.
 - **Before it is sent or saved.** While the body is a form, **Send**, **Copy as cURL**,
-  **Save as cURL script**, and **Save request as** refuse when a `Connection` header
-  names `Content-Type`, and change no header: remove `Content-Type` from it first.
+  **Save as cURL script**, the rows of **Export as code**, and **Save request as**
+  refuse when a `Connection` header names `Content-Type`, and change no header: remove
+  `Content-Type` from it first.
   Otherwise the form is sent, exported, and saved as its exact bytes, like an uploaded
   file.
 
@@ -1637,12 +1698,13 @@ that view can differ from the bytes that XMAT prepared.
   If you have edited the request or changed these options, XMAT asks first, No by
   default. The request is prepared in the background: **Cancel request**, or closing
   the composer, stops it and loads nothing. A body larger than 64 KiB is kept as its
-  exact bytes and shown only by its size: **Copy as cURL** does not copy it, and **Save
-  as cURL script** saves it whole. **Load** is not available for CONNECT tunnels,
-  protocol upgrades, requests recorded without their body, scoped IPv6 destinations,
-  destinations that are malformed or exceed the size limit (see
-  [Replay requests](#replay-requests)), or requests whose international host name XMAT
-  cannot convert to ASCII (punycode), which it never sends; its tooltip says which.
+  exact bytes and shown only by its size: **Copy as cURL** and the **Copy as** rows of
+  **Export as code** do not copy it, and **Save as cURL script** and the **Save as** rows
+  save it whole. **Load** is not available for CONNECT tunnels, protocol upgrades,
+  requests recorded without their body, scoped IPv6 destinations, destinations that are
+  malformed or exceed the size limit (see [Replay requests](#replay-requests)), or
+  requests whose international host name XMAT cannot convert to ASCII (punycode), which
+  it never sends; its tooltip says which.
 - **Show in Replays** selects the request in its tab, also when it cannot be loaded.
 - **Clear history** empties the history in every composer. The requests stay in the
   **XMAT Replays** tab, and a request that you loaded stays in its composer.
@@ -1717,14 +1779,15 @@ available in Raw mode, so edit the request as parsed to save it.
 - **A large body is not shown.** The editor shows a body of at most 64 KiB from a
   request file. A larger body is kept as its exact bytes, which the composer sends and
   saves as they are, and shown only by the file's name and the body's size, never as
-  text or Base64. **Copy as cURL** does not copy it, and **Save as cURL script** saves
-  it whole. **Upload File** replaces it and **Clear body** removes it.
+  text or Base64. **Copy as cURL** and the **Copy as** rows of **Export as code** do not
+  copy it, and **Save as cURL script** and the **Save as** rows save it whole. **Upload
+  File** replaces it and **Clear body** removes it.
 - **Parts left out.** A template leaves parts out. The composer lists them above the
-  editors, and nothing is sent, exported for curl, or saved with its content until each
-  one is supplied. Typing in an editor does not supply a part: enter it, then select its
-  button, **Use this method**, **Use this URL**, **Use these headers** or **No
-  headers**, and **Use this body** or **Empty body**. **Use this body** reads the body
-  in the background, and **Cancel request** stops it without supplying anything.
+  editors, and nothing is sent, exported for curl or as code, or saved with its content
+  until each one is supplied. Typing in an editor does not supply a part: enter it, then
+  select its button, **Use this method**, **Use this URL**, **Use these headers** or
+  **No headers**, and **Use this body** or **Empty body**. **Use this body** reads the
+  body in the background, and **Cancel request** stops it without supplying anything.
   **Upload File** and **Clear body** do not supply the body either. A part that is not
   valid is not supplied, and the status says why. Saving the request as a template
   keeps the parts that are still left out.

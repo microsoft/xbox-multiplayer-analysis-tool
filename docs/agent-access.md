@@ -491,6 +491,39 @@ sent gives `LimitExceeded`. A preview takes at most 60 seconds, or the session's
 (`QueryTimeout`), and every reply, errors included, is counted as complete JSON-RPC output against the session's response
 limit and never more than 1 MiB.
 
+### Request code export
+
+Under the configured global policy, `xmat_export_request_code` exports one request as a program that sends it, in a new
+file, once a person approves it; a host without that policy has no such tool. Nothing ever runs the program, sends the
+request, resolves a name or installs anything, and the tool grants no permission to send. It takes `request`, `language`
+(`powershell`, `csharp` or `python`), `outputPath` and `idempotencyKey`:
+
+- `request` holds exactly one source and an optional `httpVersion` (`auto`, the default, `1.1` or `2`), and nothing
+  else. `candidate.parsed` is a whole new request, as `xmat_preview_replay` takes it, an `includeTemplate` body
+  included, whose tokens resolve from its own `includes` alone, never from a disk; the program holds the resolved
+  bytes. `candidate.raw` is refused (`replay.code.unsupported`, reason `raw`): code never sends a raw request's bytes.
+  `projectedRecord` names a record of this connection's own Web Proxy search or analysis result, as for
+  `xmat_preview_replay`. Its request is read once, before the approval, from the host's own raw snapshot of that result,
+  never from text of the caller's: it needs Complete sharing (`PermissionDenied` under Redacted sharing) and
+  exact-source `SummaryRead`, `RawDataRead` and `CaptureExport`. Later changes to the capture never reach the program.
+- `outputPath` is the absolute path of a new file with the language's extension (`.ps1`, `.cs` or `.py`) on a local
+  NTFS or ReFS drive, as the other typed output paths are: never relative, shared, a device, a stream or through a
+  reparse point (`InvalidPath`), and never an existing file (`DestinationExists`). Its folder needs `FileWrite`.
+- The program is what `xmat code` writes, its body inside it, at most 64 KiB (`LimitExceeded`), with the same runtimes,
+  transport and trust (see [Command line](cli.md)). A request that the language's code is not known to send as XMAT
+  sends it is `InvalidRequest` with a fixed `code`, and for `replay.code.unsupported` a `reason` (`http2Exact`,
+  `http2Negotiated`, `numberedUrl` or `raw`); the other codes are `replay.code.head-body`,
+  `replay.http-version.https-required`, `replay.request.control-header`, `replay.destination.scoped-ipv6` and
+  `replay.request.invalid`. Every refusal comes before the approval and writes nothing.
+- The confirmation names the language, the full admitted path, the body's size, the runtime and its minimum version,
+  the HTTP version and the source, never the request. Before the file is published, the grants, the sharing policy, the
+  record and the destination folder's identity are checked again: a revoked grant, a changed policy, a replaced or
+  relinked folder, or a file that appeared at the path ends the export as `SourceChanged`, with nothing written. The
+  file is published create-only, at once.
+- The result holds `language`, `fileName`, `folderId`, `length`, `bodyBytes`, `httpVersion`, `runtime`,
+  `minimumVersion` and `published`, never the request. The same call with the same `idempotencyKey` is the same
+  operation.
+
 ## Tool categories, paging and ownership
 
 After connecting, call `xmat_get_session` and discover the server's live schemas. The MCP schema is
@@ -506,6 +539,7 @@ examples, while a newer client should tolerate added tools and fields.
 | Export admitted native AutoResponder rules as create-only FARX | `xmat_export_autoresponder_farx` |
 | Read recorded replay results | `xmat_open_replay_summary`, `xmat_get_data_page` (section `ReplayResults`), `xmat_release_data_result` |
 | Check a replay candidate without sending it | `xmat_preview_replay` |
+| Export a request as PowerShell, C# or Python code, without running it | `xmat_export_request_code` |
 | Inspect the breakpoint pauses of a local test capture | `xmat_get_breakpoints` |
 | Run and read-only SQL | `xmat_run_query`, `xmat_get_query_page`, `xmat_get_query_value`, `xmat_release_query_result` |
 | Export exact results or application artifacts | `xmat_export_query_result`, `xmat_get_query_export_chunk`, `xmat_release_query_export`, `xmat_save_query_result`, `xmat_export_analysis_report`, `xmat_export_diagnostics` |
@@ -603,6 +637,7 @@ Confirmation is reserved for actual consequences:
 - Lossy HAR timing placeholders, even for sanitized HAR, bound to the exact source and export arguments.
 - Shutdown that loses unsaved work, disconnects other clients, overwrites files, saves raw output under Redacted, or changes console proxies.
 - Reading a local replay summary into the session with `xmat_open_replay_summary`, which shares that file's metadata: the confirmation names the exact admitted file, its size and SHA-256.
+- Exporting a request as code with `xmat_export_request_code`, whose new file holds the full request, credentials included: the confirmation names the exact admitted file, the language and runtime, and the body's size.
 
 Successful script activation/capture acknowledgments remember the exact script ID/source hash in the
 current host, shared across eligible clients. Unchanged accepted code does not ask again on capture

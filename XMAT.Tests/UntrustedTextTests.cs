@@ -103,6 +103,23 @@ namespace XMAT.Tests
             Assert.Equal("\\u0001" + Ellipsis, UntrustedText.Show("\u0001b", 6));
         }
 
+        [Fact]
+        public void Show_ShowsEachCodeUnitWithinMaxShownCharsPerUnit()
+        {
+            string[] escaped = ["\u0001", "\u0085", "\u202E", "\u0301", "\uE000", "\uD800", "\uDC00", "\uDB80\uDC00"];
+            foreach (string piece in escaped)
+            {
+                string text = string.Concat(Enumerable.Repeat(piece, 40));
+                Assert.Equal(
+                    text.Length * UntrustedText.MaxShownCharsPerUnit, UntrustedText.Show(text, int.MaxValue).Length);
+            }
+
+            string mixed = "a\u00A0\uD83D\uDE00\u0001b\uDB80\uDC00\uD800";
+            Assert.Equal(
+                UntrustedText.Show(mixed, int.MaxValue),
+                UntrustedText.Show(mixed, mixed.Length * UntrustedText.MaxShownCharsPerUnit));
+        }
+
         private static string[] Split(string text, Random random)
         {
             var parts = new List<string>();

@@ -737,9 +737,10 @@ namespace XMAT.Tests.Cli
             Assert.Equal(
                 new[]
                 {
-                    CliCommands.Agent, CliCommands.Analyze, CliCommands.AutoResponder, CliCommands.Capture, CliCommands.Compose,
-                    CliCommands.Curl, CliCommands.Doctor, CliCommands.Export, CliCommands.Gateway,
-                    CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.ReplayRoutes, CliCommands.SaveRequest,
+                    CliCommands.Agent, CliCommands.Analyze, CliCommands.AutoResponder, CliCommands.Capture,
+                    CliCommands.Code, CliCommands.Compose, CliCommands.Curl, CliCommands.Doctor, CliCommands.Export,
+                    CliCommands.Gateway, CliCommands.MarkCaptureText, CliCommands.Replay, CliCommands.ReplayRoutes,
+                    CliCommands.SaveRequest,
                 },
                 report.Commands.Select(command => command.Name));
             foreach (string route in CapabilityRegistry.All

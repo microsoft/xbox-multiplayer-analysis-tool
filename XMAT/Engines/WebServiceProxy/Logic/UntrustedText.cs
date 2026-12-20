@@ -17,6 +17,8 @@ namespace XMAT.WebServiceCapture
     // shown is cut after a whole character or escape, and ends with an ellipsis.
     internal static class UntrustedText
     {
+        internal const int MaxShownCharsPerUnit = 6;
+
         private const char Ellipsis = '\u2026';
 
         internal static string Show(string text, int maxChars)
@@ -143,7 +145,7 @@ namespace XMAT.WebServiceCapture
 
         private static string Escaped(ReadOnlySpan<char> units)
         {
-            var escaped = new StringBuilder(units.Length * 6);
+            var escaped = new StringBuilder(units.Length * MaxShownCharsPerUnit);
             foreach (char unit in units)
                 escaped.Append("\\u").Append(((int)unit).ToString("X4", CultureInfo.InvariantCulture));
             return escaped.ToString();

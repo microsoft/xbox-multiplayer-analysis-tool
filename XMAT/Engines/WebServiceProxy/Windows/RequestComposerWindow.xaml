@@ -278,6 +278,38 @@
                 Margin="{app:Look NewToken=InlineGap, Original=4}"
                 Padding="{app:Look NewToken=ButtonPadding, Original='8,4'}" Click="SaveCurl_Click"
                 ToolTipService.ShowOnDisabled="True"/>
+        <Button x:Name="ExportCodeButton" Margin="{app:Look NewToken=InlineGap, Original=4}"
+                Padding="{app:Look NewToken=ButtonPadding, Original='8,4'}" Click="ExportCode_Click"
+                ToolTip="{x:Static local:RequestComposerWindow.ExportCodeHint}"
+                AutomationProperties.Name="{x:Static local:RequestComposerWindow.ExportCodeLabel}">
+          <StackPanel Orientation="Horizontal">
+            <TextBlock x:Name="ExportCodeText" Text="{x:Static local:RequestComposerWindow.ExportCodeLabel}"
+                       VerticalAlignment="Center"/>
+            <Path Width="{DynamicResource SpaceM}" Height="{DynamicResource SpaceM}"
+                  Margin="{app:Look NewToken='SpaceXS,0,0,0', Original='4,0,0,0'}" VerticalAlignment="Center"
+                  Data="M2.5,4.5 L6,8 L9.5,4.5"
+                  Stroke="{Binding Path=(TextElement.Foreground), RelativeSource={RelativeSource Self}}"
+                  StrokeThickness="1.25" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+          </StackPanel>
+          <Button.ContextMenu>
+            <ContextMenu x:Name="ExportCodeMenu" Placement="Top">
+              <app:MenuNote x:Name="CodeWarningNote"/>
+              <MenuItem x:Name="CodeWarningItem" IsEnabled="False">
+                <MenuItem.Header>
+                  <TextBlock x:Name="CodeWarningItemText" MaxWidth="320" TextWrapping="Wrap"/>
+                </MenuItem.Header>
+              </MenuItem>
+              <Separator/>
+              <MenuItem x:Name="CopyPowerShellCodeItem" Click="CopyCode_Click" ToolTipService.ShowOnDisabled="True"/>
+              <MenuItem x:Name="CopyCSharpCodeItem" Click="CopyCode_Click" ToolTipService.ShowOnDisabled="True"/>
+              <MenuItem x:Name="CopyPythonCodeItem" Click="CopyCode_Click" ToolTipService.ShowOnDisabled="True"/>
+              <Separator/>
+              <MenuItem x:Name="SavePowerShellCodeItem" Click="SaveCode_Click" ToolTipService.ShowOnDisabled="True"/>
+              <MenuItem x:Name="SaveCSharpCodeItem" Click="SaveCode_Click" ToolTipService.ShowOnDisabled="True"/>
+              <MenuItem x:Name="SavePythonCodeItem" Click="SaveCode_Click" ToolTipService.ShowOnDisabled="True"/>
+            </ContextMenu>
+          </Button.ContextMenu>
+        </Button>
         <TextBlock x:Name="CurlWarningText"
                    Margin="{app:Look NewToken='SpaceS,0,0,0', Original='8,0,0,0'}"
                    VerticalAlignment="Center" TextWrapping="Wrap"/>

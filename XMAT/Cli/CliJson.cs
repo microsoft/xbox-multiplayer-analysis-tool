@@ -26,7 +26,7 @@ namespace XMAT.Cli
     // limits and options, the validated process selectors of the command line, an export's format and its published
     // file's size and SHA-256, codes and fixed messages. Never AnalysisResult.Legacy, captured content or paths other
     // than artifact paths.
-    internal static class CliJson
+    internal static partial class CliJson
     {
         // summary.json in a published --out folder.
         internal const string SummarySchema = "xmat-analysis/1";
@@ -140,6 +140,11 @@ namespace XMAT.Cli
                 if (report.Curl != null)
                 {
                     WriteCurl(writer, report.Curl, includeFiles: report.Artifacts.Count != 0);
+                }
+
+                if (report.Code != null)
+                {
+                    WriteCode(writer, report.Code, includeFiles: report.Artifacts.Count != 0);
                 }
 
                 if (report.Doctor != null)

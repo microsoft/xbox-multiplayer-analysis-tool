@@ -97,6 +97,8 @@ namespace XMAT.AgentAccess
                 OpenReplaySummaryTool, "AGENT_TOOL_OPEN_REPLAY_SUMMARY", true));
             tools.Add(Tool((Func<JsonElement, CancellationToken, Task<CallToolResult>>)PreviewReplayAsync,
                 PreviewReplayTool, "AGENT_TOOL_PREVIEW_REPLAY", true));
+            foreach (var tool in new AgentCodeExportMcpTools(data, session, runtime, Wrap).Create())
+                tools.Add(tool);
             foreach (var tool in new AgentResourceApplication(runtime).Create(session, Wrap))
                 tools.Add(tool);
             foreach (var tool in new AgentStartupRecoveryApplication(runtime, new()).Create(session, Wrap))

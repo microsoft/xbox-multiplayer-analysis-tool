@@ -29,7 +29,7 @@ namespace XMAT.Tests.HeadlessParity
             Assert.Equal(new[] { resolve, review }, includes.GuiEntryPoints);
             Assert.Equal(CliCommands.Compose, CliCatalog.CommandOf(includes.CliRoute));
             Assert.Equal(
-                new[] { CliCommands.Compose, CliCommands.Curl, CliCommands.Replay, CliCommands.SaveRequest },
+                new[] { "code", CliCommands.Compose, CliCommands.Curl, CliCommands.Replay, CliCommands.SaveRequest },
                 includes.CliRoutes.Select(CliCatalog.CommandOf).Order(StringComparer.Ordinal));
             Assert.All(includes.CliRoutes, route =>
             {

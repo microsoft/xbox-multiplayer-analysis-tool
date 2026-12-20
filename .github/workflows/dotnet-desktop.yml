@@ -16,6 +16,11 @@ jobs:
     strategy:
       matrix:
         configuration: [Debug, Release]
+        include:
+          - configuration: Debug
+            python: '3.10'
+          - configuration: Release
+            python: '3.12'
 
     runs-on: windows-latest  # For a list of available runner types, refer to
                              # https://help.github.com/en/actions/reference/workflow-syntax-for-github-actions#jobsjob_idruns-on
@@ -62,6 +67,45 @@ jobs:
       uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
       with:
         dotnet-version: 10.0.x
+
+    - name: Install Python for exported-code tests
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ matrix.python }}
+        architecture: x64
+
+    - name: Install PowerShell 7.4 for exported-code tests
+      shell: pwsh
+      run: |
+        $version = '7.4.22'
+        $expected = '5F89F51860A1A3B07937945663AFD7CBD44387361FF9985F5758939CB9BD6359'
+        $zip = Join-Path $env:RUNNER_TEMP "PowerShell-$version-win-x64.zip"
+        $uri = "https://github.com/PowerShell/PowerShell/releases/download/v$version/PowerShell-$version-win-x64.zip"
+        Invoke-WebRequest -Uri $uri -OutFile $zip
+        $actual = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash
+        if ($actual -ne $expected) {
+          throw "PowerShell $version has SHA-256 $actual, not $expected."
+        }
+
+        $folder = Join-Path $env:RUNNER_TEMP "pwsh-$version"
+        Expand-Archive -LiteralPath $zip -DestinationPath $folder
+        $pwsh = Join-Path $folder 'pwsh.exe'
+        $reported = & $pwsh -NoLogo -NoProfile -NonInteractive -Command '$PSVersionTable.PSVersion.ToString()'
+        if ($LASTEXITCODE -ne 0 -or $reported -ne $version) {
+          throw "The provisioned pwsh.exe reports PowerShell $reported, not $version."
+        }
+
+        $folder >> $env:GITHUB_PATH
+
+    - name: Show the runtimes for exported-code tests
+      shell: pwsh
+      run: |
+        foreach ($name in @('pwsh.exe', 'python.exe', 'dotnet.exe')) {
+          $command = Get-Command $name -CommandType Application -ErrorAction Stop | Select-Object -First 1
+          '{0}: {1} ({2})' -f $name, $command.Source, $command.FileVersionInfo.ProductVersion
+        }
+        python -c "import ssl, sys; print(sys.version); print(ssl.OPENSSL_VERSION)"
+        dotnet --list-sdks
 
     # Restore the solution
     - name: Restore the application
