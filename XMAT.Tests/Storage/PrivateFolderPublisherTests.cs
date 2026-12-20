@@ -2,6 +2,7 @@
 // Licensed under the MIT License.
 // SPDX-License-Identifier: MIT
 
+using System.ComponentModel;
 using System.Text;
 using XMAT.Operations.Storage;
 using XMAT.Tests.Cli;
@@ -10,6 +11,8 @@ namespace XMAT.Tests.Storage
 {
     public sealed class PrivateFolderPublisherTests
     {
+        private const int ErrorAlreadyExists = 183;
+
         public static TheoryData<string> Paths => new("relative", "dot-dot", "line-break", "nul", "network", "device");
 
         public static TheoryData<string, string> Names => new()
@@ -532,7 +535,7 @@ namespace XMAT.Tests.Storage
                 PrivateFilePublication result = Publish(target, Bundle(), hooks);
 
                 Assert.Equal(PrivateFilePublication.Published, result);
-                Assert.InRange(refused, 1, PrivateFolderPublisher.RenameAttempts - 1);
+                Assert.InRange(refused, 1, RenameRetry.Attempts - 1);
                 Assert.Equal(new[] { "bundle" }, directory.Entries());
                 Assert.Equal("print(1)", File.ReadAllText(Path.Join(target, "code", "00001.py")));
                 Assert.Equal("body", File.ReadAllText(Path.Join(target, "bodies", "00001.bin")));
@@ -598,7 +601,7 @@ namespace XMAT.Tests.Storage
                         scanner = OpenAsAScannerWould(staging);
                     }
                     else if (checkpoint == PrivateFilePublisherCheckpoint.RenameRefused &&
-                        ++refused == PrivateFolderPublisher.RenameAttempts)
+                        ++refused == RenameRetry.Attempts)
                     {
                         scanner.Dispose();
                     }
@@ -607,7 +610,7 @@ namespace XMAT.Tests.Storage
             {
                 PrivateFilePublication result = Publish(target, Bundle(), hooks);
 
-                Assert.Equal((PrivateFilePublication.Failed, PrivateFolderPublisher.RenameAttempts), (result, refused));
+                Assert.Equal((PrivateFilePublication.Failed, RenameRetry.Attempts), (result, refused));
                 Assert.False(Directory.Exists(target));
                 Assert.Empty(directory.Entries());
             }
@@ -616,6 +619,57 @@ namespace XMAT.Tests.Storage
                 scanner?.Dispose();
             }
         }
+
+        [Fact]
+        public void RenameRetry_ReportsANameTakenDuringTheRename_WithoutRetrying()
+        {
+            int existsCalls = 0;
+            int renames = 0;
+            int checkpoints = 0;
+
+            bool committed = RenameRetry.TryCommit(
+                () =>
+                {
+                    renames++;
+                    throw AlreadyExists();
+                },
+                _ => false,
+                () => ++existsCalls > 1,
+                _ => checkpoints++,
+                CancellationToken.None);
+
+            Assert.Equal((false, 1, 0, 2), (committed, renames, checkpoints, existsCalls));
+        }
+
+        [Fact]
+        public void RenameRetry_PropagatesARenameFailure_WhileTheNameIsStillFree()
+        {
+            int existsCalls = 0;
+            int renames = 0;
+            int checkpoints = 0;
+            IOException failure = AlreadyExists();
+
+            IOException thrown = Assert.Throws<IOException>(() => RenameRetry.TryCommit(
+                () =>
+                {
+                    renames++;
+                    throw failure;
+                },
+                _ => false,
+                () =>
+                {
+                    existsCalls++;
+                    return false;
+                },
+                _ => checkpoints++,
+                CancellationToken.None));
+
+            Assert.Same(failure, thrown);
+            Assert.Equal((1, 0, 2), (renames, checkpoints, existsCalls));
+        }
+
+        private static IOException AlreadyExists() =>
+            new("The test destination appeared during the rename.", new Win32Exception(ErrorAlreadyExists));
 
         private static FileStream OpenAsAScannerWould(string staging) => new(
             Path.Join(staging, "code", "00001.py"), FileMode.Open, FileAccess.Read,
